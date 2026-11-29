@@ -32,18 +32,24 @@ use crate::driver::Driver;
 
 const PRELUDE: &str = include_str!("../../js/realm.js");
 
-fn text(body: &str) -> Result<Value, RuntimeError> {
+pub(crate) fn text(body: &str) -> Result<Value, RuntimeError> {
     let body =
         JsString::try_from_utf8(body).map_err(|error| RuntimeError::Internal(error.to_string()))?;
     Ok(Value::String(body))
 }
 
-/// `esm.js` and 3 become `esm#3.js`: one run out of many, still named as what it is.
-fn counted(name: &str, run: u64) -> String {
+/// `esm.js`, realm 2 and run 3 become `esm#r2-3.js`: one run of one realm, still named as what
+/// it is.
+///
+/// The realm goes into the name because the module table belongs to the driver, not to a realm: two
+/// realms evaluating `esm.js` are two modules, and a name that says only which run it was would
+/// make the second realm answer with the first one's module -- a record that already exists is
+/// handed back as it is.
+fn counted(name: &str, realm: usize, run: u64) -> String {
     match name.rfind('.') {
         // A dot at 0 is a dotfile, not an extension: `.env` must not become `#1.env`.
-        Some(dot) if dot > 0 => format!("{}#{run}{}", &name[..dot], &name[dot..]),
-        _ => format!("{name}#{run}"),
+        Some(dot) if dot > 0 => format!("{}#r{realm}-{run}{}", &name[..dot], &name[dot..]),
+        _ => format!("{name}#r{realm}-{run}"),
     }
 }
 
@@ -152,7 +158,7 @@ impl Realms {
 }
 
 /// An object's own string keys and their values, as a module definition takes them.
-fn entries(scope: &mut Scope<'_>, object: &Value) -> Result<Vec<(String, Value)>, String> {
+pub(crate) fn entries(scope: &mut Scope<'_>, object: &Value) -> Result<Vec<(String, Value)>, String> {
     let Value::Object(object) = object else {
         return Err("provide: exports must be an object".into());
     };
@@ -320,6 +326,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__realm_end: {error}"))?;
     }
 
+    // __realm_load(id, name, source) -> the name the module was filed under.
+    //
+    // The loader answers a name already in the table before it tries resolution against the disk, so
+    // what is registered here is imported as this name and is never looked for as a file.
     {
         let modules = driver.host.modules.clone();
         let counter = counter.clone();
@@ -328,16 +338,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__realm_load",
-                2,
-                move |scope: &mut Scope<'_>, name: String, source: String| {
+                3,
+                move |scope: &mut Scope<'_>, id: f64, name: String, source: String| {
                     if name.is_empty() {
                         return Err(super::throw(scope, "evaluate: a module needs a name"));
                     }
                     counter.set(counter.get() + 1);
-                    let specifier = counted(&name, counter.get());
-                    // The loader answers a name already in the table before it tries resolution
-                    // against the disk, so what is registered here is imported as this name and
-                    // is never looked for as a file.
+                    let specifier = counted(&name, id.max(0.0) as usize, counter.get());
                     match modules.load(&specifier, &specifier, &source) {
                         Ok(_) => text(&specifier),
                         Err(reason) => Err(super::throw(scope, &reason)),
@@ -345,6 +352,86 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 },
             )
             .map_err(|error| format!("__realm_load: {error}"))?;
+    }
+
+    // __realm_compile(id, identifier, source) -> the name the module was filed under.
+    //
+    // The difference from __realm_load is the second argument: the identifier is the path the source
+    // claims, so the compiler picks TypeScript or JavaScript by its extension and a relative import
+    // inside it resolves against its directory. A module a linker answered with is compiled here
+    // rather than registered under whatever the import wrote.
+    {
+        let modules = driver.host.modules.clone();
+        let counter = counter.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__realm_compile",
+                3,
+                move |scope: &mut Scope<'_>, id: f64, identifier: String, source: String| {
+                    if identifier.is_empty() {
+                        return Err(super::throw(scope, "evaluate: a module needs an identifier"));
+                    }
+                    counter.set(counter.get() + 1);
+                    let name = counted(&identifier, id.max(0.0) as usize, counter.get());
+                    match modules.load(&name, &identifier, &source) {
+                        Ok(_) => text(&name),
+                        Err(reason) => Err(super::throw(scope, &reason)),
+                    }
+                },
+            )
+            .map_err(|error| format!("__realm_compile: {error}"))?;
+    }
+
+    // __realm_values(id, identifier, exports) -> the name the values were filed under.
+    //
+    // Values, not source: the loader answers an import of this name with them and compiles nothing.
+    // This is how a linker hands over a module that is not a file -- a host module, a provider, a
+    // namespace the caller made up.
+    {
+        let modules = driver.host.modules.clone();
+        let counter = counter.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__realm_values",
+                3,
+                move |scope: &mut Scope<'_>, id: f64, identifier: String, exports: Value| {
+                    if identifier.is_empty() {
+                        return Err(super::throw(scope, "evaluate: a module needs an identifier"));
+                    }
+                    let list = match entries(scope, &exports) {
+                        Ok(list) => list,
+                        Err(reason) => return Err(super::throw(scope, &reason)),
+                    };
+                    counter.set(counter.get() + 1);
+                    let name = counted(&identifier, id.max(0.0) as usize, counter.get());
+                    modules.provide(&name, list);
+                    text(&name)
+                },
+            )
+            .map_err(|error| format!("__realm_values: {error}"))?;
+    }
+
+    // __realm_alias(referrer, specifier, name): the linker's decision, in the table the loader reads
+    // first. Nothing else has to know it: the engine asks for the specifier as written and is
+    // answered with the module the linker chose.
+    {
+        let modules = driver.host.modules.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__realm_alias",
+                3,
+                move |_: &mut Scope<'_>, referrer: String, specifier: String, name: String| {
+                    modules.alias(&referrer, &specifier, &name);
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__realm_alias: {error}"))?;
     }
 
     driver

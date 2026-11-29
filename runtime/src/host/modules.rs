@@ -36,6 +36,14 @@ pub struct Modules {
     /// `provide` followed by an `evaluate` in one turn loads the entry module while the engine is
     /// still entered, and this is what answers it.
     provided: Rc<RefCell<BTreeMap<String, Vec<(String, Value)>>>>,
+    /// Specifiers somebody else already resolved, keyed by the module that wrote them.
+    ///
+    /// A module compiled from a string (xmas:realm, whose caller linked the graph itself) does not
+    /// have its imports resolved by `crate::resolve`: the caller says which module each specifier
+    /// stands for. That is what this table is, and it is asked before anything else, because the
+    /// specifier may well name a real file or a module this runtime ships and the answer must still
+    /// be the caller's.
+    aliases: Rc<RefCell<BTreeMap<(String, String), String>>>,
     /// What `import.meta` needs beyond a module's own path: the entry, and the environment.
     /// Shared, so the answer does not change between the first module and the last one compiled.
     context: Rc<RefCell<crate::meta::Context>>,
@@ -53,6 +61,7 @@ impl Modules {
             sources: Rc::new(RefCell::new(BTreeMap::new())),
             native: Rc::new(RefCell::new(BTreeSet::new())),
             provided: Rc::new(RefCell::new(BTreeMap::new())),
+            aliases: Rc::new(RefCell::new(BTreeMap::new())),
             context: Rc::new(RefCell::new(crate::meta::Context::default())),
         }
     }
@@ -75,6 +84,22 @@ impl Modules {
     /// means a name cannot be given back.
     pub fn provide(&self, name: &str, exports: Vec<(String, Value)>) {
         self.provided.borrow_mut().insert(name.to_owned(), exports);
+    }
+
+    /// Records that `specifier`, written in the module `referrer`, stands for the module `name`.
+    pub fn alias(&self, referrer: &str, specifier: &str, name: &str) {
+        self.aliases.borrow_mut().insert(
+            (referrer.to_owned(), specifier.to_owned()),
+            name.to_owned(),
+        );
+    }
+
+    /// The module `specifier` stands for, when a caller resolved it itself.
+    pub fn aliased(&self, referrer: &str, specifier: &str) -> Option<String> {
+        self.aliases
+            .borrow()
+            .get(&(referrer.to_owned(), specifier.to_owned()))
+            .cloned()
     }
 
     /// Whether `name` was handed over rather than found on disk or in the engine.
@@ -214,6 +239,11 @@ impl ModuleLoader for Loader {
         specifier: &str,
         _attributes: &ModuleImportAttributes,
     ) -> Result<String, Value> {
+        // A specifier somebody resolved already answers from that decision first: it may name a
+        // file, or a module this runtime ships, and either way the caller's answer is the one meant.
+        if let Some(name) = self.modules.aliased(referrer, specifier) {
+            return Ok(name);
+        }
         if self.modules.is_native(specifier)
             || self.modules.is_provided(specifier)
             || self.modules.get(specifier).is_some()

@@ -317,3 +317,90 @@ fn provide_rejects_a_name_that_is_not_a_module() {
     );
     assert!(out.contains("needs a name"), "{out}");
 }
+
+// ---- the linker -------------------------------------------------------------------------------
+//
+// Without one, an import is the loader's to resolve: a path on the disk, a builtin, a provided name.
+// With one, the source's imports are read as text, the caller is asked what each specifier means,
+// and the answer is recorded before the engine links anything -- the engine's own linker is
+// synchronous, so it is the only order in which an async answer can exist.
+
+#[test]
+fn a_linker_decides_what_an_import_means() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    let body = r#"globalThis.__r.evaluate(
+        'import a from "./a.ts"; import { tag } from "host:x"; export default a + tag;',
+        {
+          identifier: "./main.ts",
+          linker: function (specifier, from) {
+            globalThis.__asked = (globalThis.__asked || []).concat([specifier + " from " + from]);
+            if (specifier === "./a.ts")
+              return globalThis.__r.source('import { one } from "host:y"; export default 40 + one;', "./a.ts");
+            if (specifier === "host:x") return globalThis.__r.values({ tag: 2 });
+            if (specifier === "host:y") return globalThis.__r.values({ one: 0 });
+            return undefined;
+          },
+        },
+      )"#;
+    assert_eq!(settled(&mut h, body), "value:42");
+    // Depth first, in the order the specifiers are written, and the second argument is the
+    // identifier of the module that wrote it -- not the specifier.
+    assert_eq!(
+        run(&mut h, "return globalThis.__asked.join(', ');"),
+        "./a.ts from ./main.ts, host:y from ./a.ts, host:x from ./main.ts"
+    );
+}
+
+#[test]
+fn a_linker_may_answer_with_a_module_that_imports_back() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    // A cycle terminates because a module is its identifier: the walk comes back to a name it has
+    // already started rather than compiling the same path a second time.
+    let body = r#"globalThis.__r.evaluate(
+        'import b from "./b.ts"; export default b;',
+        {
+          identifier: "./a.ts",
+          linker: function (specifier) {
+            if (specifier === "./b.ts")
+              return globalThis.__r.source('import "./a.ts"; export default 7;', "./b.ts");
+            if (specifier === "./a.ts")
+              return globalThis.__r.source('export default 1;', "./a.ts");
+            return undefined;
+          },
+        },
+      )"#;
+    assert_eq!(settled(&mut h, body), "value:7");
+}
+
+#[test]
+fn a_linker_that_answers_nothing_leaves_the_name_to_the_loader() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__r = createRealm({ name: 'agent' });
+         globalThis.__r.provide('host:kept', { v: 5 });
+         return 'ok';",
+    );
+    let body = r#"globalThis.__r.evaluate(
+        'import { v } from "host:kept"; export default v + 1;',
+        { identifier: "main.js", linker: function () { return undefined; } },
+      )"#;
+    assert_eq!(settled(&mut h, body), "value:6");
+}
+
+#[test]
+fn a_specifier_inside_a_comment_or_a_string_is_not_an_import() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    // The scan is a token stream, not a regular expression, so what is quoted or commented out is
+    // not a specifier. A linker that is asked about one would be asked about text that never
+    // reaches the loader.
+    let source = "// import 'from:comment';\nconst s = \"import x from 'from:string'\";\nexport default 3;";
+    let body = format!(
+        r#"globalThis.__r.evaluate({source:?}, {{ identifier: "main.js", linker: function (specifier) {{ globalThis.__asked = (globalThis.__asked || []).concat([specifier]); return undefined; }} }})"#
+    );
+    assert_eq!(settled(&mut h, &body), "value:3");
+    assert_eq!(run(&mut h, "return String(globalThis.__asked);"), "undefined");
+}
