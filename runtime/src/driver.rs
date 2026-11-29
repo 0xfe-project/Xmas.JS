@@ -21,9 +21,60 @@ use crate::host::{Host, Level, PromiseSlot, sleep};
 pub const SLICE: Duration = Duration::from_micros(200);
 const CLOCK_EVERY: u64 = 32;
 
-/// The default heap limit per realm. The default value is unlimited (usize::MAX),
-/// A memory bomb in one realm can drag down the entire process, so there must be a number here.
-pub const DEFAULT_HEAP: usize = 64 * 1024 * 1024;
+/// The heap limit per realm when nothing asks for a different one.
+///
+/// The engine's own default is unlimited (usize::MAX). A memory bomb in one realm can drag down the
+/// entire process, so there is a number here. It has to be big enough for real programs, not just
+/// for scripts: eta's module graph holds several bundled dependencies, and 64MB ran out while it
+/// was still being evaluated. Node's default is around 2GB on a 64-bit machine; this is smaller on
+/// purpose, because the JS heap is only one of a process's costs, and it can be raised three ways:
+///
+///   xmas --max-old-space-size=2048 script.mjs   (Node's flag, in megabytes)
+///   XMAS_MAX_HEAP_MB=2048 xmas script.mjs       (the same number, from the environment)
+///   XMAS_MAX_HEAP_BYTES=n                       (bytes, for a caller that has them)
+pub const DEFAULT_HEAP: usize = 512 * 1024 * 1024;
+
+/// The heap cap this process was asked for: the flag, then the environment, then the default.
+///
+/// The flag is read out of argv rather than parsed by clap because it is a runtime number, not a
+/// subcommand: an entry of the form 'xmas script.mjs --max-old-space-size=2048' keeps the flag and
+/// the script's own arguments separate without either parser having to know about the other.
+pub fn heap_from_env() -> usize {
+    let mut args = std::env::args();
+    while let Some(arg) = args.next() {
+        if let Some(value) = arg.strip_prefix("--max-old-space-size=") {
+            if let Some(bytes) = megabytes(value) {
+                return bytes;
+            }
+        } else if arg == "--max-old-space-size" {
+            if let Some(bytes) = args.next().as_deref().and_then(megabytes) {
+                return bytes;
+            }
+        }
+    }
+    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_BYTES") {
+        if let Some(bytes) = text.trim().parse::<usize>().ok().filter(|bytes| *bytes > 0) {
+            return bytes;
+        }
+    }
+    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_MB") {
+        if let Some(bytes) = megabytes(text.trim()) {
+            return bytes;
+        }
+    }
+    DEFAULT_HEAP
+}
+
+/// A megabyte count as bytes, refusing zero and nonsense rather than capping a realm at nothing.
+fn megabytes(text: &str) -> Option<usize> {
+    let megabytes = text.parse::<f64>().ok().filter(|value| *value > 0.0)?;
+    let bytes = megabytes * 1024.0 * 1024.0;
+    if bytes.is_finite() && bytes < usize::MAX as f64 {
+        Some(bytes as usize)
+    } else {
+        None
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Slice {
@@ -53,7 +104,7 @@ pub struct Driver {
 
 impl Driver {
     pub fn new(host: Host) -> Result<Self, String> {
-        Self::with_heap(host, DEFAULT_HEAP)
+        Self::with_heap(host, heap_from_env())
     }
 
     pub fn with_heap(host: Host, max_bytes: usize) -> Result<Self, String> {

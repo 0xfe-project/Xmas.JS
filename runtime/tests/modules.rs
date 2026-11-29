@@ -910,7 +910,11 @@ fn process_memory_usage_reports_the_heap() {
     let mut h = Harness::with_modules();
     h.eval("globalThis.usage = process.memoryUsage()").unwrap();
     assert!(h.expect_number("usage.heapUsed") > 0.0);
-    assert_eq!(h.expect_number("usage.heapTotal"), 64.0 * 1024.0 * 1024.0);
+    // The cap the process was built with, whatever it is: the flag, the environment or the default.
+    assert_eq!(
+        h.expect_number("usage.heapTotal"),
+        xmas_runtime::driver::heap_from_env() as f64
+    );
     assert!(h.expect_number("usage.rss") > 0.0);
 }
 
