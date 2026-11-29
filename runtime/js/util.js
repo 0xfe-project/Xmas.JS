@@ -313,6 +313,54 @@
     return { values, positionals };
   };
 
+  // Node answers this from libc. There is no libc here, so the map is the set of codes this
+  // runtime's own host calls can produce -- fs (src/modules/fs.rs, `describe`), net, spawn -- and
+  // nothing else. A caller uses it to recognize a code it was handed, and a code that cannot be
+  // thrown does not need recognizing.
+  const SYSTEM_ERRORS = new Map([
+    [-1, ['EPERM', 'operation not permitted']],
+    [-2, ['ENOENT', 'no such file or directory']],
+    [-5, ['EIO', 'input/output error']],
+    [-9, ['EBADF', 'bad file descriptor']],
+    [-11, ['EAGAIN', 'resource temporarily unavailable']],
+    [-12, ['ENOMEM', 'cannot allocate memory']],
+    [-13, ['EACCES', 'permission denied']],
+    [-16, ['EBUSY', 'resource busy or locked']],
+    [-17, ['EEXIST', 'file already exists']],
+    [-20, ['ENOTDIR', 'not a directory']],
+    [-21, ['EISDIR', 'illegal operation on a directory']],
+    [-22, ['EINVAL', 'invalid argument']],
+    [-23, ['ENFILE', 'file table overflow']],
+    [-24, ['EMFILE', 'too many open files']],
+    [-27, ['EFBIG', 'file too large']],
+    [-28, ['ENOSPC', 'no space left on device']],
+    [-30, ['EROFS', 'read-only file system']],
+    [-32, ['EPIPE', 'broken pipe']],
+    [-36, ['ENAMETOOLONG', 'name too long']],
+    [-38, ['ENOSYS', 'function not implemented']],
+    [-39, ['ENOTEMPTY', 'directory not empty']],
+    [-40, ['ELOOP', 'too many symbolic links encountered']],
+    [-98, ['EADDRINUSE', 'address already in use']],
+    [-99, ['EADDRNOTAVAIL', 'address not available']],
+    [-101, ['ENETUNREACH', 'network is unreachable']],
+    [-104, ['ECONNRESET', 'connection reset by peer']],
+    [-110, ['ETIMEDOUT', 'connection timed out']],
+    [-111, ['ECONNREFUSED', 'connection refused']],
+  ]);
+
+  const getSystemErrorMap = () => new Map(SYSTEM_ERRORS);
+
+  const getSystemErrorName = (errno) => {
+    const entry = SYSTEM_ERRORS.get(Number(errno));
+    return entry === undefined ? 'Unknown system error ' + errno : entry[0];
+  };
+
+  const getSystemErrorMessage = (errno) => {
+    const entry = SYSTEM_ERRORS.get(Number(errno));
+    if (entry === undefined) throw new RangeError('Unknown system error ' + errno);
+    return entry[1];
+  };
+
   const utils = {
     format,
     formatWithOptions,
@@ -346,6 +394,9 @@
     toUSVString,
     parseArgs,
     getCallSites: () => [],
+    getSystemErrorMap,
+    getSystemErrorName,
+    getSystemErrorMessage,
   };
 
   globalThis.__util_module = utils;

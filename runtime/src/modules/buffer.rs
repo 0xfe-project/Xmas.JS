@@ -72,7 +72,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     let exports = super::collect(
         driver,
         &module,
-        &["Buffer", "Blob", "atob", "btoa", "default"],
+        &["Buffer", "Blob", "atob", "btoa", "isAscii", "isUtf8", "default"],
     )?;
     super::define_with_alias(driver, "buffer", exports.clone())?;
     let blob = super::collect(driver, &module, &["Blob"])?;

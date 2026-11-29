@@ -161,10 +161,78 @@
     return __bytes_to_text(new Uint8Array(__text_to_bytes(source, 'latin1')), 'base64');
   };
 
+  // Node's `isUtf8` and `isAscii`: asked about bytes, answering whether they are that text. UTF-8 is
+  // checked strictly -- no overlong form, no surrogate, nothing past U+10FFFF -- because the caller
+  // is usually deciding whether a file is text, and a lenient answer says yes about binary.
+  const bytesOfView = (input) => {
+    if (input instanceof ArrayBuffer) return new Uint8Array(input);
+    if (ArrayBuffer.isView(input)) {
+      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    }
+    if (typeof input === 'string') return new Uint8Array(__text_to_bytes(input, 'utf8'));
+    throw new TypeError('the input must be an ArrayBuffer, a TypedArray or a DataView');
+  };
+
+  const isAscii = (input) => {
+    const bytes = bytesOfView(input);
+    for (let index = 0; index < bytes.length; index += 1) {
+      if (bytes[index] > 0x7f) return false;
+    }
+    return true;
+  };
+
+  const isUtf8 = (input) => {
+    const bytes = bytesOfView(input);
+    let index = 0;
+    while (index < bytes.length) {
+      const lead = bytes[index];
+      if (lead < 0x80) {
+        index += 1;
+        continue;
+      }
+      let width;
+      let point;
+      let least;
+      if (lead >= 0xc2 && lead <= 0xdf) {
+        width = 2;
+        point = lead & 0x1f;
+        least = 0x80;
+      } else if (lead >= 0xe0 && lead <= 0xef) {
+        width = 3;
+        point = lead & 0x0f;
+        least = 0x800;
+      } else if (lead >= 0xf0 && lead <= 0xf4) {
+        width = 4;
+        point = lead & 0x07;
+        least = 0x10000;
+      } else {
+        return false;
+      }
+      if (index + width > bytes.length) return false;
+      for (let step = 1; step < width; step += 1) {
+        const next = bytes[index + step];
+        if ((next & 0xc0) !== 0x80) return false;
+        point = (point << 6) | (next & 0x3f);
+      }
+      if (point < least || point > 0x10ffff) return false;
+      if (point >= 0xd800 && point <= 0xdfff) return false;
+      index += width;
+    }
+    return true;
+  };
+
   globalThis.Buffer = Buffer;
   globalThis.Blob = Blob;
   globalThis.atob = atob;
   globalThis.btoa = btoa;
 
-  globalThis.__buffer_module = { Buffer, Blob, atob, btoa, default: { Buffer, Blob, atob, btoa } };
+  globalThis.__buffer_module = {
+    Buffer,
+    Blob,
+    atob,
+    btoa,
+    isAscii,
+    isUtf8,
+    default: { Buffer, Blob, atob, btoa, isAscii, isUtf8 },
+  };
 })();

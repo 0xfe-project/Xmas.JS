@@ -110,6 +110,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "getCallSites",
         "isArray",
         "parseArgs",
+        "getSystemErrorMap",
+        "getSystemErrorName",
+        "getSystemErrorMessage",
     ];
     let mut exports = vec![("default".to_string(), util.clone())];
     exports.extend(super::collect(driver, &util, &names)?);
