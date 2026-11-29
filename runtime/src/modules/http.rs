@@ -265,6 +265,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             "ClientRequest",
             "STATUS_CODES",
             "METHODS",
+            // A default export, so `import http from "node:http"` resolves the way it does in Node.
+            "default",
         ],
     )?;
     super::define_with_alias(driver, "http", exports)

@@ -83,10 +83,13 @@
   // belongs to Rust, so this is a description of it, not a handle on it.
   function remoteSocket(peer) {
     const [address, port] = splitPeer(peer);
+    // A client-side response has no peer of its own: the connection belongs to fetch. The family is
+    // then unknown rather than guessed, and .address() reports the same nothing.
+    const family = address === undefined ? undefined : address.indexOf(':') === -1 ? 'IPv4' : 'IPv6';
     return {
       remoteAddress: address,
       remotePort: port,
-      remoteFamily: address.indexOf(':') === -1 ? 'IPv4' : 'IPv6',
+      remoteFamily: family,
       localAddress: undefined,
       localPort: undefined,
       encrypted: false,
@@ -94,7 +97,7 @@
       readable: true,
       writable: true,
       address() {
-        return { address, family: address.indexOf(':') === -1 ? 'IPv4' : 'IPv6', port };
+        return { address, family, port };
       },
       setNoDelay() { return this; },
       setKeepAlive() { return this; },
