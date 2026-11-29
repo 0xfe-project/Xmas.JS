@@ -169,9 +169,9 @@ fn a_node_module_this_runtime_does_not_ship_says_so() {
     // import nobody reads says nothing about whether it could be found.
     let error = refused(&[(
         "app.ts",
-        "import http from 'node:http';\nexport default {\n  fetch(): Response {\n    return new Response(String(http));\n  },\n};\n",
+        "import cluster from 'node:cluster';\nexport default {\n  fetch(): Response {\n    return new Response(String(cluster));\n  },\n};\n",
     )]);
-    assert!(error.contains("'node:http' is not a module this runtime ships"), "{error}");
+    assert!(error.contains("'node:cluster' is not a module this runtime ships"), "{error}");
 }
 
 #[test]

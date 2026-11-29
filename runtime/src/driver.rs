@@ -31,6 +31,8 @@ pub struct Slice {
     pub timers: usize,
     /// Host async work (fs, etc.) settled during this slice.
     pub settled: usize,
+    /// The realm's own async work (sockets, accept loops) that ran or was answered in this slice.
+    pub woken: usize,
 }
 
 pub struct Driver {
@@ -317,10 +319,15 @@ impl Driver {
         // Results coming back from host async work must be settled on this thread (resolve needs &mut Js)
         let settled = self.host.pending.drain(&mut self.context)?;
         let timers = self.host.timers.fire_due(now, &mut self.context)?;
+        // The realm's own sockets: run their futures, then let the realm answer what they posted.
+        // Last, so a handler that answers immediately is already waiting when its connection next
+        // wakes; the connection is a future like any other and does not need the engine.
+        let woken = self.host.bridge.tick(&mut self.context)?;
         Ok(Slice {
             jobs,
             timers,
             settled,
+            woken,
         })
     }
 
@@ -332,7 +339,7 @@ impl Driver {
                 .runtime
                 .is_job_pending()
                 .map_err(|error| format!("{error}"))?;
-            if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 {
+            if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
                 continue;
             }
             match self.host.timers.next_deadline() {
@@ -342,7 +349,11 @@ impl Driver {
                         smol::Timer::after(wait).await;
                     }
                 }
-                // No timers, but host work is still in flight: wait for it to report back.
+                // A listed socket is not idle: wait for its next byte, or for host work to land.
+                None if self.host.bridge.has_work() => {
+                    self.host.bridge.wait(&self.host.pending).await;
+                }
+                // No timers, no sockets, but host work is still in flight: wait for it to report back.
                 None if self.host.pending.outstanding() > 0 => {
                     self.host.pending.wait().await;
                 }
@@ -359,7 +370,7 @@ impl Driver {
                 .runtime
                 .is_job_pending()
                 .map_err(|error| format!("{error}"))?;
-            if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 {
+            if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
                 continue;
             }
             match self.host.timers.next_deadline() {
@@ -368,6 +379,9 @@ impl Driver {
                     if wait > Duration::ZERO {
                         std::thread::sleep(wait);
                     }
+                }
+                None if self.host.bridge.has_work() => {
+                    smol::block_on(self.host.bridge.wait(&self.host.pending));
                 }
                 None if self.host.pending.outstanding() > 0 => {
                     self.host.pending.wait_blocking();
@@ -398,7 +412,7 @@ impl Driver {
                         for rejection in driver.take_rejections() {
                             eprintln!("unhandled rejection: {rejection}");
                         }
-                        slice.jobs > 0 || slice.timers > 0 || slice.settled > 0
+                        slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0
                     }
                     Err(error) => {
                         eprintln!("realm: {error}");

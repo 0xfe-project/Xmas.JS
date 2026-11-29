@@ -1,0 +1,283 @@
+//! node:http: Node's server shape, on trillium, driven by a real realm and a real socket.
+//!
+//! The realm is booted on its own thread and sliced in a loop, because that is where a listening
+//! server lives: the connections run on the realm's thread (host/bridge.rs), so nothing here can
+//! answer while the loop is not turning. A failure in these tests points at the request path --
+//! dispatch, IncomingMessage, ServerResponse -- and not at the realm being started wrongly.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use xmas_runtime::entry;
+use xmas_runtime::host::Host;
+
+/// A realm running the given script, sliced until this is dropped.
+struct Running {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run(script: String) -> Running {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        let mut driver = match entry::realm(Host::capture(), "") {
+            Ok(driver) => driver,
+            Err(error) => panic!("realm: {error}"),
+        };
+        if let Err(error) = entry::evaluate_named(&mut driver, "app.ts", &script) {
+            panic!("the script runs: {error}");
+        }
+        while !flag.load(Ordering::Relaxed) {
+            if let Err(error) = driver.slice() {
+                panic!("slice: {error}");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    Running {
+        stop,
+        handle: Some(handle),
+    }
+}
+
+/// A port nothing is listening on, picked now and used a moment later by the script.
+fn free_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port");
+    let port = listener.local_addr().expect("address").port();
+    drop(listener);
+    port
+}
+
+/// Connect, retrying while the realm thread is still booting.
+fn connect(port: u16) -> TcpStream {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(stream) => {
+                stream.set_nodelay(true).ok();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("a read timeout");
+                return stream;
+            }
+            Err(error) => {
+                if Instant::now() > deadline {
+                    panic!("could not connect to 127.0.0.1:{port}: {error}");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+/// Where a complete response ends, or None while the head or the body is still short.
+fn complete_response(buffer: &[u8]) -> Option<(usize, usize)> {
+    let end = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")?
+        + 4;
+    let head = String::from_utf8_lossy(&buffer[..end]).to_string();
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            if name.eq_ignore_ascii_case("content-length") {
+                value.trim().parse::<usize>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+    (buffer.len() >= end + length).then_some((end, end + length))
+}
+
+/// Read one whole response: its head, then a body of the length the head states.
+fn response(stream: &mut TcpStream) -> (String, String) {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        if let Some((head_end, end)) = complete_response(&buffer) {
+            let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+            let body = String::from_utf8_lossy(&buffer[head_end..end]).to_string();
+            return (head, body);
+        }
+        let read = stream.read(&mut chunk).expect("read");
+        if read == 0 {
+            return (String::from_utf8_lossy(&buffer).to_string(), String::new());
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+}
+
+#[test]
+fn a_request_arrives_with_its_method_target_headers_and_body() {
+    let port = free_port();
+    let script = format!(
+        r#"
+import {{ createServer }} from "node:http";
+
+const server = createServer(async (request, response) => {{
+  let body = "";
+  for await (const chunk of request) body += chunk.toString();
+  response.writeHead(200, {{ "content-type": "application/json" }}).end(JSON.stringify({{
+    method: request.method,
+    url: request.url,
+    body,
+    agent: request.headers["user-agent"] ?? null,
+  }}));
+}});
+server.once("error", (error) => {{ throw error; }});
+server.listen(%PORT%, "127.0.0.1", () => {{
+  if (server.address().port !== %PORT%) throw new Error("address() reported the wrong port");
+}});
+"#
+    )
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut stream = connect(port);
+    stream
+        .write_all(
+            b"POST /a/b?q=1 HTTP/1.1\r\nHost: t\r\nUser-Agent: probe\r\nContent-Length: 5\r\n\r\nhello",
+        )
+        .expect("write the request");
+    let (head, body) = response(&mut stream);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(
+        head.to_lowercase().contains("content-type: application/json"),
+        "{head}"
+    );
+    assert_eq!(
+        body,
+        r#"{"method":"POST","url":"/a/b?q=1","body":"hello","agent":"probe"}"#
+    );
+}
+
+#[test]
+fn flush_headers_sends_the_head_before_the_body_is_written() {
+    // A server-sent event stream: the client must see the 200 and the content-type before any
+    // event, which is what flushHeaders exists for.
+    let port = free_port();
+    let script = format!(
+        r#"
+import {{ createServer }} from "node:http";
+
+createServer((request, response) => {{
+  response.writeHead(200, {{ "content-type": "text/event-stream" }});
+  response.flushHeaders();
+  response.write("data: one\n\n");
+  setTimeout(() => response.end("data: two\n\n"), 20);
+}}).listen(%PORT%, "127.0.0.1");
+"#
+    )
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut stream = connect(port);
+    stream
+        .write_all(b"GET /events HTTP/1.1\r\nHost: t\r\nAccept: text/event-stream\r\n\r\n")
+        .expect("write the request");
+
+    // The head alone arrives first: read until the blank line and stop there.
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 1024];
+    while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+        let read = stream.read(&mut chunk).expect("read the head");
+        assert!(read > 0, "the connection closed before the head");
+        buffer.extend_from_slice(&chunk[..read]);
+    }
+    let head_end = buffer
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the head ended")
+        + 4;
+    let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.to_lowercase().contains("text/event-stream"), "{head}");
+    assert!(
+        head.to_lowercase().contains("transfer-encoding: chunked"),
+        "{head}"
+    );
+
+    // Then the events, in the order they were written. Whatever followed the head in the same
+    // read is the start of the body.
+    let mut body = String::from_utf8_lossy(&buffer[head_end..]).to_string();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !body.contains("data: two") {
+        assert!(
+            Instant::now() < deadline,
+            "the stream never finished: {body:?}"
+        );
+        let read = stream.read(&mut chunk).expect("read the body");
+        assert!(read > 0, "the stream ended early: {body:?}");
+        body.push_str(&String::from_utf8_lossy(&chunk[..read]));
+    }
+    assert!(body.contains("data: one"), "{body:?}");
+    assert!(
+        body.find("data: one") < body.find("data: two"),
+        "the events came out of order: {body:?}"
+    );
+}
+
+#[test]
+fn a_handler_that_throws_answers_500() {
+    let port = free_port();
+    let script = format!(
+        r#"
+import {{ createServer }} from "node:http";
+
+createServer(async () => {{
+  throw new Error("nope");
+}}).listen(%PORT%, "127.0.0.1");
+"#
+    )
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut stream = connect(port);
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: t\r\n\r\n")
+        .expect("write the request");
+    let (head, body) = response(&mut stream);
+    assert!(head.starts_with("HTTP/1.1 500"), "{head}");
+    assert_eq!(body, "nope");
+}
+
+#[test]
+fn two_requests_share_one_connection() {
+    let port = free_port();
+    let script = format!(
+        r#"
+import {{ createServer }} from "node:http";
+
+createServer((request, response) => {{
+  response.writeHead(200, {{ "content-type": "text/plain" }}).end(request.url);
+}}).listen(%PORT%, "127.0.0.1");
+"#
+    )
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut stream = connect(port);
+    stream
+        .write_all(b"GET /one HTTP/1.1\r\nHost: t\r\n\r\n")
+        .expect("write the first request");
+    let (head, body) = response(&mut stream);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, "/one");
+    stream
+        .write_all(b"GET /two HTTP/1.1\r\nHost: t\r\n\r\n")
+        .expect("write the second request");
+    let (head, body) = response(&mut stream);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, "/two");
+}

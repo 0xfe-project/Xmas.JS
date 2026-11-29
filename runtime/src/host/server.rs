@@ -192,6 +192,22 @@ impl State {
         )
     }
 
+    /// Start a streaming answer whose writer is never blocked. node:http's res.write() answers
+    /// with a boolean and cannot wait for room, so a chunk the connection has not taken yet sits
+    /// in the queue instead of being refused.
+    pub fn open_stream_nowait(&self, id: u64) -> (smol::channel::Sender<Vec<u8>>, ChunkReader) {
+        let (sender, receiver) = smol::channel::unbounded();
+        self.streams.borrow_mut().insert(id, sender.clone());
+        (
+            sender,
+            ChunkReader {
+                chunks: Box::pin(receiver),
+                current: Vec::new(),
+                offset: 0,
+            },
+        )
+    }
+
     /// The writing end of a streaming answer, if it is still open.
     pub fn stream(&self, id: u64) -> Option<smol::channel::Sender<Vec<u8>>> {
         self.streams.borrow().get(&id).cloned()

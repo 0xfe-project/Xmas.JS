@@ -4,6 +4,7 @@
 //! Everything is single-threaded (Rc), just like a quickjs-oxide realm: one thread, one world.
 //! No trait objects: to swap implementations, replace the whole Host; swapping in a fake one in tests follows the same path.
 
+pub mod bridge;
 pub mod clock;
 pub mod console;
 pub mod env;
@@ -17,6 +18,7 @@ pub mod server;
 pub mod timer;
 pub mod websocket;
 
+pub use bridge::Bridge;
 pub use clock::{CancelHandle, Clock};
 pub use console::{Console, Level};
 pub use env::Env;
@@ -42,6 +44,9 @@ pub struct Host {
     pub pending: Pending,
     /// Which realms exist and which of them is being evaluated; the interrupt reads it.
     pub realms: crate::modules::realm::Realms,
+    /// The realm's own async work (connections, accept loops) and the events it posts for the
+    /// loop to answer. Realm-thread-local, like everything else here.
+    pub bridge: Bridge,
 }
 
 impl Default for Host {
@@ -71,6 +76,7 @@ impl Host {
             modules: Modules::new(),
             pending: Pending::new(),
             realms: crate::modules::realm::Realms::default(),
+            bridge: Bridge::new(),
         }
     }
 
