@@ -25,6 +25,7 @@ pub mod path;
 pub mod perf_hooks;
 pub mod process;
 pub mod realm;
+pub mod semver;
 pub mod server;
 pub mod sockets;
 #[cfg(feature = "sqlite")]
@@ -90,6 +91,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     websocket::install(driver)?;
     // realm evaluates a source string as a module; it needs the module table and nothing above it
     realm::install(driver)?;
+    semver::install(driver)?;
     #[cfg(feature = "sqlite")]
     sqlite::install(driver)?;
     #[cfg(feature = "image-module")]

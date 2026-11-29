@@ -285,6 +285,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "brotliDecompressSync",
         "crc32",
         "constants",
+        "zstdCompress",
+        "zstdCompressSync",
+        "zstdDecompress",
+        "zstdDecompressSync",
+        "createZstdDecompress",
         "default",
     ];
     let exports = super::collect(driver, &module, &names)?;

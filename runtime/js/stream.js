@@ -549,7 +549,8 @@
 
   const pipeline = (...args) => {
     const callback = typeof args[args.length - 1] === 'function' ? args.pop() : null;
-    const streams = args;
+    // Node takes the streams spread out or as one array: pipeline([a, b, c], callback).
+    const streams = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
     const promise = new Promise((resolve, reject) => {
       if (streams.length === 0) {
         resolve();

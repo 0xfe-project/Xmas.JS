@@ -150,6 +150,32 @@
     module[name] = zstd(compress);
     module[name + 'Sync'] = zstdSync(compress);
   }
+  
+  // createZstdDecompress: stream Transform for pipeline-based decompression.
+  // Uses node:stream's Transform and calls __zstd_run on accumulated chunks.
+  const createZstdDecompress = (options) => {
+    // Lazy-load Transform to avoid circular dependency
+    const { Transform } = globalThis.__stream_module || require('node:stream');
+    const limit = limitOf(options);
+    const chunks = [];
+    return new Transform({
+      transform(chunk, encoding, done) {
+        chunks.push(chunk);
+        done();
+      },
+      flush(done) {
+        try {
+          const input = Buffer.concat(chunks);
+          const output = __zstd_run(false, input, limit);
+          done(null, Buffer.from(output));
+        } catch (thrown) {
+          done(convert(thrown));
+        }
+      }
+    });
+  };
+  module.createZstdDecompress = createZstdDecompress;
+
   module.default = module;
 
   globalThis.__zlib_module = module;
