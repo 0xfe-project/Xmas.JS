@@ -1,4 +1,19 @@
 (function () {
+  // sysfs publishes link-layer addresses on Linux; nothing else here reads them, and a placeholder
+  // would be worse than null because callers use it to tell interfaces apart.
+  const macs = {};
+  const macOf = (name) => {
+    if (name in macs) return macs[name];
+    let mac = null;
+    try {
+      const text = __os_mac(name);
+      if (typeof text === 'string' && text.length > 0) mac = text;
+    } catch (error) {
+      mac = null;
+    }
+    macs[name] = mac;
+    return mac;
+  };
   const facts = JSON.parse(__os_static());
   const cpus = [];
   for (let i = 0; i < facts.cpus; i += 1) {
@@ -23,6 +38,24 @@
     freemem: () => __os_freemem(),
     uptime: () => __os_uptime(),
     loadavg: () => JSON.parse(__os_loadavg()),
+    // The shape Node returns: name -> array of entries. A second address on the same interface
+    // becomes a second entry, and 'mac' is null where the host does not publish one.
+    networkInterfaces: () => {
+      const out = {};
+      for (const entry of JSON.parse(__os_interfaces())) {
+        const list = out[entry.name] || (out[entry.name] = []);
+        list.push({
+          address: entry.address,
+          netmask: entry.netmask,
+          family: entry.family,
+          mac: macOf(entry.name),
+          internal: entry.internal,
+          cidr: entry.family === 'IPv4' ? entry.address + '/' + entry.prefix : entry.address + '/' + entry.prefix,
+          scopeid: entry.family === 'IPv6' ? entry.scopeid : undefined,
+        });
+      }
+      return out;
+    },
     userInfo: () => ({
       uid: facts.uid,
       gid: facts.gid,

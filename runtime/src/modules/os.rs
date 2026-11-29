@@ -1,10 +1,15 @@
 //! os: what this runtime knows about itself, shaped after Node's os module.
 //!
-//! It reports the runtime, not the machine. Nothing here asks the kernel
-//! anything: no libc, no sysctl, no /proc. A script therefore cannot learn the
-//! host's memory, its load, its kernel version, its hostname or its user ids,
-//! which is what makes running unfamiliar code here defensible when there is no
+//! It reports the runtime, not the machine. Almost nothing here asks the kernel
+//! anything: no libc, no sysctl, no /proc, so a script cannot learn the host's
+//! memory, its load, its kernel version, its hostname or its user ids, which is
+//! what makes running unfamiliar code here defensible when there is no
 //! permission model to gate it with.
+//!
+//! networkInterfaces is the one exception, and it is deliberate: a host that
+//! serves on a port has to be able to say which addresses it is serving on, and
+//! that answer only exists in the kernel. It reads addresses and prefixes
+//! (getifaddrs) and link-layer addresses (sysfs on Linux); nothing else.
 //!
 //! The names and shapes stay Node's so code written against Node keeps running.
 //! The numbers are ours:
@@ -92,6 +97,93 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         })
         .map_err(|error| format!("__os_loadavg: {error}"))?;
 
+    // The link-layer address of one interface, where the kernel publishes it (Linux sysfs).
+    driver
+        .context()
+        .define_function(&global, "__os_mac", 1, move |_: &mut Scope<'_>, name: String| {
+            #[cfg(target_os = "linux")]
+            {
+                // The name comes from getifaddrs, so it cannot contain a path separator; it is
+                // still spliced into a path and read as text, and the answer is undefined when
+                // the file is not there, which is what "this host does not publish it" means.
+                let text = std::fs::read_to_string(format!("/sys/class/net/{name}/address"));
+                match text {
+                    Ok(mac) => match JsString::try_from_utf8(mac.trim()) {
+                        Ok(mac) => Ok(Value::String(mac)),
+                        Err(_) => Ok(Value::Undefined),
+                    },
+                    Err(_) => Ok(Value::Undefined),
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = name;
+                Ok(Value::Undefined)
+            }
+        })
+        .map_err(|error| format!("__os_mac: {error}"))?;
+
+    // os.networkInterfaces: every address on the host, as JSON the prelude shapes into Node's map.
+    // A link-layer address is only read where the kernel publishes it (sysfs); elsewhere it is null
+    // rather than a made-up constant, and the prelude says so.
+    driver
+        .context()
+        .define_function(&global, "__os_interfaces", 0, move |_: &mut Scope<'_>| {
+            let mut entries = String::new();
+            match if_addrs::get_if_addrs() {
+                Ok(list) => {
+                    for interface in list {
+                        // prefixlen is what getifaddrs reports, so the cidr is the kernel's answer
+                        // rather than a count of bits done here.
+                        let (address, netmask, family, prefix) = match &interface.addr {
+                            if_addrs::IfAddr::V4(v4) => (
+                                v4.ip.to_string(),
+                                v4.netmask.to_string(),
+                                "IPv4",
+                                u32::from(v4.prefixlen),
+                            ),
+                            if_addrs::IfAddr::V6(v6) => (
+                                v6.ip.to_string(),
+                                v6.netmask.to_string(),
+                                "IPv6",
+                                u32::from(v6.prefixlen),
+                            ),
+                        };
+                        let internal = address
+                            .parse::<std::net::IpAddr>()
+                            .map(|address| address.is_loopback())
+                            .unwrap_or(false);
+                        // The zone id of a link-local address is not reported by getifaddrs, so
+                        // the field is 0 rather than a guess; the prelude only includes it for IPv6.
+                        let scope = 0;
+                        if !entries.is_empty() {
+                            entries.push(',');
+                        }
+                        entries.push_str(&format!(
+                            "{{\"name\":{},\"address\":{},\"netmask\":{},\"family\":{},\"prefix\":{},\"internal\":{},\"scopeid\":{}}}",
+                            quote(&interface.name),
+                            quote(&address),
+                            quote(&netmask),
+                            quote(family),
+                            prefix,
+                            internal,
+                            scope
+                        ));
+                    }
+                }
+                Err(error) => {
+                    return Err(quickjs_oxide::engine::api::core::RuntimeError::Internal(format!(
+                        "__os_interfaces: {error}"
+                    )));
+                }
+            }
+            match quickjs_oxide::engine::api::core::JsString::try_from_utf8(&format!("[{entries}]")) {
+                Ok(text) => Ok(Value::String(text)),
+                Err(_) => Ok(Value::Undefined),
+            }
+        })
+        .map_err(|error| format!("__os_interfaces: {error}"))?;
+
     driver
         .eval(PRELUDE)
         .map_err(|error| format!("os prelude: {error}"))?;
@@ -100,6 +192,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .eval("globalThis.__os")
         .map_err(|error| format!("os object: {error}"))?;
     let names = [
+        "networkInterfaces",
         "platform",
         "arch",
         "type",
