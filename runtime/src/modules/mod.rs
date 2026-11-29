@@ -45,6 +45,9 @@ pub mod wasm;
 pub mod websocket;
 pub mod zlib;
 pub mod zstd;
+pub mod net;
+pub mod http;
+pub mod readline;
 
 use crate::driver::Driver;
 use quickjs_oxide::engine::api::core::Value;
@@ -99,6 +102,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     // $ runs a command through the platform shell, and needs nothing above it.
     exec::install(driver)?;
     // child_process builds Readables and Writables out of the same host, so it comes after stream
+    // node:net/http/readline for @botiverse/oar compatibility
+    net::install(driver)?;
+    readline::install(driver)?;
+    http::install(driver)?;
     child_process::install(driver)?;
     Ok(())
 }

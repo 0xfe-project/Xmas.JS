@@ -52,7 +52,7 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
     // 'node:' name that reaches here is one it does not have.
     if let Some(rest) = specifier.strip_prefix("node:") {
         return Err(format!(
-            "'node:{rest}' is not a module this runtime ships (see docs/modules.md)"
+            "'node:{rest}' is not a module this runtime ships (see docs/modules.md), imported by {referrer}"
         ));
     }
 
