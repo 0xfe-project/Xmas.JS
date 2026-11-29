@@ -48,6 +48,13 @@ pub mod zstd;
 pub mod net;
 pub mod http;
 pub mod readline;
+pub mod dns;
+pub mod https;
+pub mod querystring;
+pub mod util_types;
+pub mod tls;
+pub mod worker_threads;
+pub mod readline_promises;
 
 use crate::driver::Driver;
 use quickjs_oxide::engine::api::core::Value;
@@ -106,6 +113,18 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     net::install(driver)?;
     readline::install(driver)?;
     http::install(driver)?;
+    // dns is the platform resolver behind node:dns/promises, and needs nothing above it
+    dns::install(driver)?;
+    // https wraps http, so it comes after it
+    https::install(driver)?;
+    // string work with no host behind it: querystring and util/types are answered in JS
+    querystring::install(driver)?;
+    util_types::install(driver)?;
+    // tls and worker_threads exist for their names: what they cannot do is said at the call
+    tls::install(driver)?;
+    worker_threads::install(driver)?;
+    // readline/promises wraps node:readline, so it comes after it
+    readline_promises::install(driver)?;
     child_process::install(driver)?;
     Ok(())
 }
