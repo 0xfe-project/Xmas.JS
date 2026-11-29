@@ -8,7 +8,9 @@
 //! The package manager is in this process already (the CLI is both halves), so nothing has to be
 //! spawned and nothing leaves the machine except the registry request. See docs/modules.md.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// What asking the package manager for a missing specifier came to.
 pub enum Outcome {
@@ -74,4 +76,63 @@ pub fn project_root(referrer: &str) -> Option<PathBuf> {
         }
         directory = directory.parent()?;
     }
+}
+
+/// Whether the package that wrote `require(specifier)` declares it optional.
+///
+/// Two declarations mean the same thing to Node, and both say "this may not be here": an entry in
+/// `optionalDependencies` (nice to have, a platform's native addon usually) and a peer with
+/// `optional: true` (the caller may bring one). Neither is installed on the import's behalf: the
+/// require that asks for it fails on the spot, which a `try/catch` takes -- that is how a library
+/// reaches for an addon it works without.
+pub fn declared_optional(referrer: &str, specifier: &str) -> bool {
+    let Some(package) = package_of(specifier) else {
+        return false;
+    };
+    let Some(root) = project_root(referrer) else {
+        return false;
+    };
+    optional_in(&root).contains(&package)
+}
+
+/// The packages `directory`'s package.json declares optional.
+///
+/// Cached per directory: a program requires thousands of files from the same package, and what a
+/// package.json says cannot change while it runs.
+fn optional_in(directory: &Path) -> Arc<HashSet<String>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<HashSet<String>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(set) = cache.lock().unwrap().get(directory) {
+        return Arc::clone(set);
+    }
+    let set = Arc::new(read_optional(directory));
+    cache
+        .lock()
+        .unwrap()
+        .insert(directory.to_path_buf(), Arc::clone(&set));
+    set
+}
+
+fn read_optional(directory: &Path) -> HashSet<String> {
+    let mut set = HashSet::new();
+    let Ok(text) = std::fs::read_to_string(directory.join("package.json")) else {
+        return set;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return set;
+    };
+    if let Some(map) = json.get("optionalDependencies").and_then(|value| value.as_object()) {
+        set.extend(map.keys().cloned());
+    }
+    if let Some(meta) = json
+        .get("peerDependenciesMeta")
+        .and_then(|value| value.as_object())
+    {
+        for (name, entry) in meta {
+            if entry.get("optional").and_then(|value| value.as_bool()) == Some(true) {
+                set.insert(name.clone());
+            }
+        }
+    }
+    set
 }

@@ -135,9 +135,14 @@ impl Modules {
             compile(path, source, &self.context.borrow())?
         };
         // A CommonJS file gets its shell: require, module, exports, __filename and __dirname.
-        let code = crate::cjs::wrap(path, &code, &|name| {
-            self.is_native(name) || self.get(name).is_some()
-        })
+        let code = crate::cjs::wrap(
+            path,
+            &code,
+            &|name| self.is_native(name) || self.get(name).is_some(),
+            // A require the requiring package declares it can live without is not linked, so its
+            // failure is the call's to catch rather than the whole graph's.
+            &|specifier| crate::deps::declared_optional(path, specifier),
+        )
         .unwrap_or(code);
         let compiled = kind != Kind::Js;
         let module = Rc::new(Module {

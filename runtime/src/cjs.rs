@@ -166,9 +166,19 @@ fn quote(text: &str) -> String {
 }
 
 /// The shell around `code` when it is a CommonJS file, or just a `require` when it is a module that
-/// calls one; nothing when it needs neither. `keep` says which specifiers are names the engine already
-/// knows (the shipped modules), which are imported as written.
-pub fn wrap(path: &str, code: &str, keep: &dyn Fn(&str) -> bool) -> Option<String> {
+/// calls one; nothing when it needs neither.
+///
+/// `keep` says which specifiers are names the engine already knows (the shipped modules), which are
+/// imported as written. `optional` says which ones the requiring package declares it can live
+/// without: those get no static import at all, and the `require` that asks for one throws where it
+/// is written, which is the only place a `try/catch` can take it -- a static import is linked
+/// before any of the file runs.
+pub fn wrap(
+    path: &str,
+    code: &str,
+    keep: &dyn Fn(&str) -> bool,
+    optional: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let cjs_name = path.ends_with(".cjs");
     if !cjs_name && !NAMES.iter().any(|name| code.contains(name)) {
         return None;
@@ -216,16 +226,31 @@ pub fn wrap(path: &str, code: &str, keep: &dyn Fn(&str) -> bool) -> Option<Strin
 
     let mut shell = String::new();
     let mut table = Vec::new();
-    for (index, spec) in scan.requires.iter().enumerate() {
-        // A file that resolves is imported by its path, so the key is the same whoever asks. A name
-        // that does not resolve is left to the loader, which may install the package.
+    // Specifiers with no static import, and why: the call site throws this, so a file that guards a
+    // require with try/catch keeps working when the package is not installed.
+    let mut absent = Vec::new();
+    let mut index = 0;
+    for spec in scan.requires.iter() {
         let key = if keep(spec) {
             spec.clone()
         } else {
-            crate::resolve::resolve_require(path, spec).unwrap_or_else(|_| spec.clone())
+            match crate::resolve::resolve_require(path, spec) {
+                Ok(target) => target,
+                // Declared optional by the package that wrote it: nothing is installed for it and
+                // nothing is linked, because the require is allowed to fail.
+                Err(reason) if optional(spec) => {
+                    if !absent.iter().any(|entry: &(String, String)| &entry.0 == spec) {
+                        absent.push((spec.clone(), reason));
+                    }
+                    continue;
+                }
+                // Not optional: left to the loader, which may install the package on demand.
+                Err(_) => spec.clone(),
+            }
         };
         shell.push_str(&format!("import * as __d{index} from {};", quote(&key)));
         table.push(format!("[{},[__d{index},{}]]", quote(spec), quote(&key)));
+        index += 1;
     }
     let quoted = quote(path);
     shell.push_str(concat!(
@@ -241,9 +266,15 @@ pub fn wrap(path: &str, code: &str, keep: &dyn Fn(&str) -> bool) -> Option<Strin
         ));
     }
     shell.push_str(&format!("const __deps=new Map([{}]);", table.join(",")));
+    let absent: Vec<String> = absent
+        .iter()
+        .map(|(spec, reason)| format!("[{},{}]", quote(spec), quote(reason)))
+        .collect();
+    shell.push_str(&format!("const __absent=new Map([{}]);", absent.join(",")));
     shell.push_str(concat!(
         "const require=s=>{const d=__deps.get(s);",
-        "if(!d)throw Object.assign(new Error(`Cannot find module '${s}': require is resolved by static scan, so the specifier must be a string literal`),{code:'MODULE_NOT_FOUND'});",
+        "if(!d){const why=__absent.get(s);",
+        "throw Object.assign(new Error(why??`Cannot find module '${s}': require is resolved by static scan, so the specifier must be a string literal`),{code:'MODULE_NOT_FOUND'});}",
         "const[ns,k]=d;const m=__r.get(k);if(m&&m.cjs)return m.exports;",
         "if(k.endsWith('.json'))return ns.default;",
         "if(k[0]!=='/'&&k[1]!==':')return ns.default??ns;",
