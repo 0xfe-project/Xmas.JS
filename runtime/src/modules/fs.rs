@@ -909,7 +909,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "open",
         "constants",
     ]);
-    let promise_names = names[2..].to_vec();
+    let mut promise_names = names[2..].to_vec();
     // The synchronous family, which node's `fs` has next to the callback and promise ones.
     names.extend([
         "readdirSync",
@@ -948,6 +948,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "watch",
     ]);
     names.extend(["readlink", "symlink", "link", "cp", "opendir", "Dir"]);
+    // The promise names were taken before that line, so the ones promises shares have to be added
+    // again here: readlink, symlink, link, cp and opendir live on both objects.
+    promise_names.extend(["readlink", "symlink", "link", "cp", "opendir"]);
     let exports = super::collect(driver, &module, &names)?;
     super::define_with_alias(driver, "fs", exports)?;
     let mut promise_exports = super::collect(driver, &promises, &promise_names)?;

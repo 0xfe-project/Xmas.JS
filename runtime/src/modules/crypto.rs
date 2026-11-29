@@ -487,6 +487,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "createDecipheriv",
         "getCiphers",
     ];
-    let exports = super::collect(driver, &module, &names)?;
+    let mut exports = super::collect(driver, &module, &names)?;
+    // Node's core modules are CJS, so each one carries a default that is the whole object. A caller
+    // that writes `import crypto from 'node:crypto'` is reaching for that.
+    exports.push(("default".to_string(), module.clone()));
     super::define_with_alias(driver, "crypto", exports)
 }
