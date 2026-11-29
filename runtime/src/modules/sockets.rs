@@ -376,6 +376,50 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     }
 
     {
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sockets_nodelay",
+                2,
+                move |_scope: &mut Scope<'_>, id: f64, on: bool| {
+                    // Nagle is a TCP option. A pipe has none, and node treats the call as a
+                    // no-op there, so only a Tcp stream is reached.
+                    if let Some(Stream::Tcp(stream)) = state.sockets.borrow().get(&(id as u64)) {
+                        let _ = stream.get_ref().set_nodelay(on);
+                    }
+                    Ok(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__sockets_nodelay: {error}"))?;
+    }
+
+    {
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sockets_keepalive",
+                3,
+                move |_scope: &mut Scope<'_>, id: f64, on: bool, delay: f64| {
+                    if let Some(Stream::Tcp(stream)) = state.sockets.borrow().get(&(id as u64)) {
+                        let socket = socket2::SockRef::from(stream.get_ref());
+                        let _ = socket.set_keepalive(on);
+                        if on && delay > 0.0 {
+                            let keepalive = socket2::TcpKeepalive::new()
+                                .with_time(std::time::Duration::from_secs(delay.max(1.0) as u64));
+                            let _ = socket.set_tcp_keepalive(&keepalive);
+                        }
+                    }
+                    Ok(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__sockets_keepalive: {error}"))?;
+    }
+
+    {
         let pending = pending.clone();
         let state = Rc::clone(&state);
         driver

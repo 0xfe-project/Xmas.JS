@@ -293,8 +293,22 @@ pub fn wrap(
     // these go through a local first.
     if !scan.exports.is_empty() {
         shell.push_str("const __exports=module.exports;\n");
-        for name in &scan.exports {
-            shell.push_str(&format!("export const {name}=__exports[{}];\n", quote(name)));
+        // The name a CommonJS file exports is not a name this shell may declare. `export const
+        // String = __exports.String` puts a module-scoped String in scope for the rest of the
+        // module, and the file's own body has already run by the time these initialize -- so every
+        // read of String in that body is the start of its temporal dead zone, not the global.
+        // linkedom's cjs/shared/utils.js exports exactly that name, and requiring it failed with
+        // "String is not initialized". Numbered locals exported as aliases declare nothing in the
+        // module's scope, so no name a CommonJS file happens to export can shadow a global again.
+        for (index, name) in scan.exports.iter().enumerate() {
+            shell.push_str(&format!("const __e{index}=__exports[{}];\n", quote(name)));
+        }
+        for (index, name) in scan.exports.iter().enumerate() {
+            // `export default module.exports` below is the default this shell already gives.
+            if name == "default" {
+                continue;
+            }
+            shell.push_str(&format!("export {{__e{index} as {name}}};\n"));
         }
     }
     shell.push_str("export default module.exports;\n");

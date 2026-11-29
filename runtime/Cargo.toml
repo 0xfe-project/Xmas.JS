@@ -35,6 +35,9 @@ socket2 = { version = "0.6", features = ["all"] }
 # os.networkInterfaces walks the host's interfaces.
 if-addrs = "0.13"
 url = { version = "2", features = ["serde"] }
+# The IDNA tables behind node:url domainToASCII / domainToUnicode. url already
+# depends on this crate, so naming it costs nothing new in the lock file.
+idna = "1"
 sha1 = "0.10"
 sha2 = "0.10"
 md-5 = "0.10"

@@ -126,5 +126,29 @@
     return new URL('file://' + encodeURI(absolute).replace(/[?#]/g, encodeURIComponent));
   };
   const format = (url) => (typeof url === 'string' ? url : url.href);
-  globalThis.__url_module = { URL, URLSearchParams, fileURLToPath, pathToFileURL, format, default: { URL, URLSearchParams, fileURLToPath, pathToFileURL, format } };
+  // The two IDNA entry points. Node answers the empty string for an invalid domain and does not
+  // throw, so the native side does the same and there is nothing to catch here.
+  const domainToASCII = (domain) => (String(domain) ? __url_domain_to_ascii(String(domain)) : '');
+  const domainToUnicode = (domain) => (String(domain) ? __url_domain_to_unicode(String(domain)) : '');
+  // urlToHttpOptions is the bridge http.request/Agent use to turn a URL into request options. The
+  // one detail worth naming is the brackets: URL.hostname keeps them around an IPv6 literal and
+  // http wants the bare address.
+  const urlToHttpOptions = (input) => {
+    const url = input instanceof URL ? input : new URL(String(input));
+    const options = {
+      protocol: url.protocol,
+      hostname: url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname,
+      hash: url.hash,
+      search: url.search,
+      pathname: url.pathname,
+      path: (url.pathname || '') + (url.search || ''),
+      href: url.href,
+      port: url.port === '' ? undefined : Number(url.port),
+    };
+    if (url.username || url.password) {
+      options.auth = decodeURIComponent(url.username) + ':' + decodeURIComponent(url.password);
+    }
+    return options;
+  };
+  globalThis.__url_module = { URL, URLSearchParams, fileURLToPath, pathToFileURL, format, domainToASCII, domainToUnicode, urlToHttpOptions, default: { URL, URLSearchParams, fileURLToPath, pathToFileURL, format, domainToASCII, domainToUnicode, urlToHttpOptions } };
 })();

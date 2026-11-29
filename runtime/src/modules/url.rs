@@ -63,13 +63,55 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         )
         .map_err(|error| format!("__url_set: {error}"))?;
 
+    // domainToASCII and domainToUnicode are the two entry points that do not go through URL at
+    // all: they take a bare domain and apply the IDNA rules. The name this runtime already trusts
+    // for those rules is the one behind the url crate's own host parser, so both answers come from
+    // the same table rather than from a second opinion in JS. An invalid domain is the empty
+    // string, which is what Node answers; it is not an exception.
+    driver
+        .context()
+        .define_function(
+            &global,
+            "__url_domain_to_ascii",
+            1,
+            |_scope: &mut Scope<'_>, domain: String| -> Result<Value, RuntimeError> {
+                let answer = idna::domain_to_ascii(&domain).unwrap_or_default();
+                Ok(Value::String(text(&answer)?))
+            },
+        )
+        .map_err(|error| format!("__url_domain_to_ascii: {error}"))?;
+
+    driver
+        .context()
+        .define_function(
+            &global,
+            "__url_domain_to_unicode",
+            1,
+            |_scope: &mut Scope<'_>, domain: String| -> Result<Value, RuntimeError> {
+                let (answer, errors) = idna::domain_to_unicode(&domain);
+                let answer = if errors.is_ok() { answer } else { String::new() };
+                Ok(Value::String(text(&answer)?))
+            },
+        )
+        .map_err(|error| format!("__url_domain_to_unicode: {error}"))?;
+
     driver
         .eval(PRELUDE)
         .map_err(|error| format!("url prelude: {error}"))?;
     let module = driver
         .eval("globalThis.__url_module")
         .map_err(|error| format!("url module: {error}"))?;
-    let exports = super::collect(driver, &module, &["URL", "URLSearchParams", "fileURLToPath", "pathToFileURL", "format", "default"])?;
+    let exports = super::collect(driver, &module, &[
+        "URL",
+        "URLSearchParams",
+        "fileURLToPath",
+        "pathToFileURL",
+        "format",
+        "domainToASCII",
+        "domainToUnicode",
+        "urlToHttpOptions",
+        "default",
+    ])?;
     super::define_with_alias(driver, "url", exports)
 }
 
