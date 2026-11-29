@@ -34,7 +34,80 @@ const PRELUDE: &str = include_str!("../../js/sockets.js");
 /// What a read resolves with when the other side has nothing more to say.
 const EOF: &str = "eof";
 
-type Stream = Arc<smol::Async<std::net::TcpStream>>;
+/// A connected stream: TCP, or on Unix a domain socket named by a path. Both are smol::Async
+/// over the std type, so a read and a write are the same code for either.
+#[derive(Clone)]
+enum Stream {
+    Tcp(Arc<smol::Async<std::net::TcpStream>>),
+    #[cfg(unix)]
+    Unix(Arc<smol::Async<std::os::unix::net::UnixStream>>),
+}
+
+impl Stream {
+    async fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::Tcp(stream) => (&**stream).read(buf).await,
+            #[cfg(unix)]
+            Stream::Unix(stream) => (&**stream).read(buf).await,
+        }
+    }
+
+    async fn write_all(&self, buf: &[u8]) -> std::io::Result<()> {
+        match self {
+            Stream::Tcp(stream) => (&**stream).write_all(buf).await,
+            #[cfg(unix)]
+            Stream::Unix(stream) => (&**stream).write_all(buf).await,
+        }
+    }
+
+    fn shutdown(&self, how: Shutdown) -> std::io::Result<()> {
+        match self {
+            Stream::Tcp(stream) => stream.get_ref().shutdown(how),
+            #[cfg(unix)]
+            Stream::Unix(stream) => stream.get_ref().shutdown(how),
+        }
+    }
+}
+
+
+/// A bound TCP or Unix domain socket listener.
+#[derive(Clone)]
+enum ListenerSocket {
+    Tcp(Arc<smol::Async<std::net::TcpListener>>),
+    #[cfg(unix)]
+    Unix(Arc<smol::Async<std::os::unix::net::UnixListener>>),
+}
+
+struct Listener {
+    socket: ListenerSocket,
+    stop: smol::channel::Sender<()>,
+    stopped: smol::channel::Receiver<()>,
+}
+
+
+
+impl ListenerSocket {
+    async fn accept(&self) -> std::io::Result<(Stream, String)> {
+        match self {
+            ListenerSocket::Tcp(listener) => {
+                let (stream, remote) = listener.accept().await?;
+                Ok((Stream::Tcp(Arc::new(stream)), remote.to_string()))
+            }
+            #[cfg(unix)]
+            ListenerSocket::Unix(listener) => {
+                let (stream, _) = listener.accept().await?;
+                let remote = stream
+                    .get_ref()
+                    .peer_addr()
+                    .ok()
+                    .and_then(|a| a.as_pathname().map(|p| p.display().to_string()))
+                    .unwrap_or_else(|| "(unnamed)".to_string());
+                Ok((Stream::Unix(Arc::new(stream)), remote))
+            }
+        }
+    }
+}
+
 
 /// The largest payload a UDP datagram can carry over IPv4.
 const MAX_DATAGRAM: usize = 65_507;
@@ -63,6 +136,11 @@ struct State {
     datagrams: RefCell<BTreeMap<u64, Datagram>>,
     /// Datagram sockets still being bound, for the same reason.
     binding: RefCell<BTreeMap<u64, smol::channel::Receiver<Opened>>>,
+    listeners: RefCell<BTreeMap<u64, Listener>>,
+    /// Listeners still being bound, for the same reason as `opening`.
+    listening: RefCell<BTreeMap<u64, smol::channel::Receiver<ListenerSocket>>>,
+    /// Accepted connections on their way to `sockets`, keyed by the id JS gave the connection.
+    accepting: RefCell<BTreeMap<u64, smol::channel::Receiver<Stream>>>,
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
@@ -126,6 +204,57 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__sockets_connect: {error}"))?;
     }
 
+{
+        let pending = pending.clone();
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sockets_connect_pipe",
+                2,
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      path: String|
+                      -> Result<Value, RuntimeError> {
+                    let key = id as u64;
+                    let capability = scope.new_promise()?;
+                    let promise = capability.promise.clone();
+
+                    let (stream_tx, stream_rx) = smol::channel::unbounded::<Stream>();
+                    state.opening.borrow_mut().insert(key, stream_rx.clone());
+
+                    let state_of_settle = Rc::clone(&state);
+                    let parked =
+                        pending.park(Box::new(move |context: &mut Context, reply: Reply| {
+                            let opening = state_of_settle.opening.borrow_mut().remove(&key);
+                            if reply.is_ok() {
+                                if let Some(opening) = opening {
+                                    if let Ok(stream) = opening.try_recv() {
+                                        state_of_settle.sockets.borrow_mut().insert(key, stream);
+                                    }
+                                }
+                            }
+                            settle(context, capability, reply);
+                        }));
+
+                    smol::spawn(async move {
+                        match open_pipe(&path).await {
+                            Ok((stream, remote, local)) => {
+                                let _ = stream_tx.send(stream).await;
+                                parked.finish(Ok(Payload::Text(format!("{remote}\0{local}"))));
+                            }
+                            Err(message) => parked.finish(Err(message)),
+                        }
+                    })
+                    .detach();
+
+                    Ok(Value::Object(promise))
+                },
+            )
+            .map_err(|error| format!("__sockets_connect_pipe: {error}"))?;
+    }
+
     {
         let pending = pending.clone();
         let state = Rc::clone(&state);
@@ -148,8 +277,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
                     smol::spawn(async move {
                         let mut buffer = vec![0u8; 16 * 1024];
-                        let mut source = &*stream;
-                        let reply = match source.read(&mut buffer).await {
+                        let reply = match stream.read(&mut buffer).await {
                             Ok(0) => Ok(Payload::Text(EOF.to_string())),
                             Ok(read) => {
                                 buffer.truncate(read);
@@ -194,8 +322,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         }));
 
                     smol::spawn(async move {
-                        let mut sink = &*stream;
-                        let reply = match sink.write_all(&data).await {
+                        let reply = match stream.write_all(&data).await {
                             Ok(()) => Ok(Payload::Text(String::new())),
                             Err(error) => Err(error.to_string()),
                         };
@@ -221,7 +348,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     if let Some(stream) = state.sockets.borrow().get(&(id as u64)).cloned() {
                         // A half close: the other side sees the end of the body while anything it
                         // sends is still readable here.
-                        let _ = stream.get_ref().shutdown(Shutdown::Write);
+                        let _ = stream.shutdown(Shutdown::Write);
                     }
                     Ok(Value::Undefined)
                 },
@@ -239,7 +366,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |_scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
                     if let Some(stream) = state.sockets.borrow_mut().remove(&(id as u64)) {
-                        let _ = stream.get_ref().shutdown(Shutdown::Both);
+                        let _ = stream.shutdown(Shutdown::Both);
                     }
                     state.opening.borrow_mut().remove(&(id as u64));
                     Ok(Value::Undefined)
@@ -449,6 +576,216 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__udp_close: {error}"))?;
     }
 
+    {
+        let pending = pending.clone();
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sockets_listen",
+                3,
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      hostname: String,
+                      port: f64|
+                      -> Result<Value, RuntimeError> {
+                    let key = id as u64;
+                    let capability = scope.new_promise()?;
+                    let promise = capability.promise.clone();
+
+                    let (bound_tx, bound_rx) = smol::channel::unbounded();
+                    state.listening.borrow_mut().insert(key, bound_rx);
+
+                    let state_of_settle = Rc::clone(&state);
+                    let parked =
+                        pending.park(Box::new(move |context: &mut Context, reply: Reply| {
+                            let listening = state_of_settle.listening.borrow_mut().remove(&key);
+                            if reply.is_ok() {
+                                if let Some(listening) = listening {
+                                    if let Ok(socket) = listening.try_recv() {
+                                        let (stop, stopped) = smol::channel::unbounded();
+                                        state_of_settle.listeners.borrow_mut().insert(
+                                            key,
+                                            Listener {
+                                                socket,
+                                                stop,
+                                                stopped,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            settle(context, capability, reply);
+                        }));
+
+                    smol::spawn(async move {
+                        match bind(&hostname, port as u16).await {
+                            Ok((socket, local)) => {
+                                let _ = bound_tx.send(socket).await;
+                                parked.finish(Ok(Payload::Text(local)));
+                            }
+                            Err(message) => parked.finish(Err(message)),
+                        }
+                    })
+                    .detach();
+
+                    Ok(Value::Object(promise))
+                },
+            )
+            .map_err(|error| format!("__sockets_listen: {error}"))?;
+    }
+
+{
+        let pending = pending.clone();
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sockets_listen_pipe",
+                2,
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      path: String|
+                      -> Result<Value, RuntimeError> {
+                    let key = id as u64;
+                    let capability = scope.new_promise()?;
+                    let promise = capability.promise.clone();
+
+                    let (bound_tx, bound_rx) = smol::channel::unbounded();
+                    state.listening.borrow_mut().insert(key, bound_rx);
+
+                    let state_of_settle = Rc::clone(&state);
+                    let parked =
+                        pending.park(Box::new(move |context: &mut Context, reply: Reply| {
+                            let listening = state_of_settle.listening.borrow_mut().remove(&key);
+                            if reply.is_ok() {
+                                if let Some(listening) = listening {
+                                    if let Ok(socket) = listening.try_recv() {
+                                        let (stop, stopped) = smol::channel::unbounded();
+                                        state_of_settle.listeners.borrow_mut().insert(
+                                            key,
+                                            Listener {
+                                                socket,
+                                                stop,
+                                                stopped,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            settle(context, capability, reply);
+                        }));
+
+                    smol::spawn(async move {
+                        match bind_pipe(&path).await {
+                            Ok((socket, local)) => {
+                                let _ = bound_tx.send(socket).await;
+                                parked.finish(Ok(Payload::Text(local)));
+                            }
+                            Err(message) => parked.finish(Err(message)),
+                        }
+                    })
+                    .detach();
+
+                    Ok(Value::Object(promise))
+                },
+            )
+            .map_err(|error| format!("__sockets_listen_pipe: {error}"))?;
+    }
+
+    {
+        let pending = pending.clone();
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sockets_accept",
+                2,
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      connection: f64|
+                      -> Result<Value, RuntimeError> {
+                    let Some((socket, stopped)) =
+                        state.listeners.borrow().get(&(id as u64)).map(|listener| {
+                            (listener.socket.clone(), listener.stopped.clone())
+                        })
+                    else {
+                        return Err(bytes::error(scope, "the listener is closed"));
+                    };
+                    let key = connection as u64;
+                    let capability = scope.new_promise()?;
+                    let promise = capability.promise.clone();
+
+                    let (stream_tx, stream_rx) = smol::channel::unbounded::<Stream>();
+                    state.accepting.borrow_mut().insert(key, stream_rx);
+
+                    let state_of_settle = Rc::clone(&state);
+                    let parked =
+                        pending.park(Box::new(move |context: &mut Context, reply: Reply| {
+                            let accepting = state_of_settle.accepting.borrow_mut().remove(&key);
+                            if let Some(accepting) = accepting {
+                                if let Ok(stream) = accepting.try_recv() {
+                                    state_of_settle.sockets.borrow_mut().insert(key, stream);
+                                }
+                            }
+                            settle(context, capability, reply);
+                        }));
+
+                    smol::spawn(async move {
+                        let reply = match future::or(
+                            async move { socket.accept().await.map(Some) },
+                            async move {
+                                let _ = stopped.recv().await;
+                                Ok(None)
+                            },
+                        )
+                        .await
+                        {
+                            Ok(None) => Ok(Payload::Text(EOF.to_string())),
+                            Ok(Some((stream, remote))) => {
+                                let local = match &stream {
+                                    Stream::Tcp(s) => s.get_ref().local_addr().ok().map(|a| a.to_string()).unwrap_or_default(),
+                                    #[cfg(unix)]
+                                    Stream::Unix(s) => s.get_ref().local_addr().ok().and_then(|a| a.as_pathname().map(|p| p.display().to_string())).unwrap_or_default(),
+                                };
+                                let _ = stream_tx.send(stream).await;
+                                Ok(Payload::Text(format!("{remote}\0{local}")))
+                            }
+                            Err(e) => Err(e.to_string()),
+                        };
+                        parked.finish(reply);
+                    })
+                    .detach();
+
+                    Ok(Value::Object(promise))
+                },
+            )
+            .map_err(|error| format!("__sockets_accept: {error}"))?;
+    }
+
+    {
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sockets_unlisten",
+                1,
+                move |_scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
+                    if let Some(listener) = state.listeners.borrow_mut().remove(&(id as u64)) {
+                        // Wake an accept that is waiting; dropping the last Arc closes the socket.
+                        let _ = listener.stop.try_send(());
+                    }
+                    state.listening.borrow_mut().remove(&(id as u64));
+                    Ok(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__sockets_unlisten: {error}"))?;
+    }
+
     driver
         .context()
         .eval(PRELUDE)
@@ -457,7 +794,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .context()
         .eval("__sockets_module")
         .map_err(|error| format!("__sockets_module: {error}"))?;
-    let exports = super::collect(driver, &module, &["connect", "UDPSocket", "default"])?;
+    let exports = super::collect(driver, &module, &["connect", "listen", "UDPSocket", "default"])?;
     // Two names, no node: alias: this is a web API that Cloudflare spells cloudflare:sockets.
     super::define_name(driver, "sockets", exports.clone())?;
     super::define_name(driver, "cloudflare:sockets", exports)
@@ -482,9 +819,72 @@ async fn open(hostname: &str, port: u16) -> Result<(Stream, String, String), Str
                     .local_addr()
                     .map(|address| address.to_string())
                     .unwrap_or_default();
-                return Ok((Arc::new(stream), remote, local));
+                return Ok((Stream::Tcp(Arc::new(stream)), remote, local));
             }
             Err(error) => last = error.to_string(),
+        }
+    }
+    Err(last)
+}
+
+/// Connect to a Unix domain socket or Windows named pipe.
+#[cfg(unix)]
+async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
+    use std::os::unix::net::UnixStream as StdUnixStream;
+    let stream = smol::Async::<StdUnixStream>::connect(path)
+        .await
+        .map_err(|error| format!("{path}: {error}"))?;
+    let local = stream
+        .get_ref()
+        .local_addr()
+        .ok()
+        .and_then(|a| a.as_pathname().map(|p| p.display().to_string()))
+        .unwrap_or_default();
+    Ok((Stream::Unix(Arc::new(stream)), path.to_string(), local))
+}
+
+#[cfg(windows)]
+async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
+    Err(format!("{path}: named pipes are not supported on Windows yet"))
+}
+
+/// Bind a Unix domain socket or Windows named pipe listener.
+#[cfg(unix)]
+async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
+    use std::os::unix::net::UnixListener as StdUnixListener;
+    // Remove existing socket file if present
+    let _ = std::fs::remove_file(path);
+    let listener = smol::Async::<StdUnixListener>::bind(path)
+        .map_err(|error| format!("bind {path}: {error}"))?;
+    Ok((ListenerSocket::Unix(Arc::new(listener)), path.to_string()))
+}
+
+#[cfg(windows)]
+async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
+    Err(format!("{path}: named pipes are not supported on Windows yet"))
+}
+
+/// Bind a TCP listener on every address the name resolves to until one takes, and report the
+/// address it actually got (port 0 asks the kernel for one).
+async fn bind(
+    hostname: &str,
+    port: u16,
+) -> Result<(ListenerSocket, String), String> {
+    let addresses = smol::net::resolve((hostname, port))
+        .await
+        .map_err(|error| format!("{hostname}: {error}"))?;
+    let mut last = format!("{hostname}: {port} did not resolve to anything");
+    for address in addresses {
+        match smol::Async::<std::net::TcpListener>::bind(address) {
+            Ok(listener) => {
+                let local = listener
+                    .get_ref()
+                    .local_addr()
+                    .map(|address| format!("{}\u{0}{}", address.ip(), address.port()))
+                    .unwrap_or_default();
+                return Ok((ListenerSocket::Tcp(Arc::new(listener)), local));
+            }
+            Err(error) => last = format!("bind {address}: {error}"),
         }
     }
     Err(last)

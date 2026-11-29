@@ -12,24 +12,35 @@ const EOF = 'eof';
 
 const typeError = (message) => new TypeError(message);
 
-const readAddress = (address) => {
+// lowest is the smallest port allowed: 1 for connect, 0 for listen (0 asks the kernel for one).
+const readAddress = (address, lowest) => {
   if (address === null || typeof address !== 'object') {
-    throw typeError('connect() takes an object with hostname and port');
+    throw typeError('address must be an object');
   }
+  const hasPath = typeof address.path === 'string' && address.path.length > 0;
+  const hasHostname = typeof address.hostname === 'string' && address.hostname.length > 0;
+  
+  if (hasPath && hasHostname) {
+    throw typeError('specify path or hostname+port, not both');
+  }
+  if (!hasPath && !hasHostname) {
+    throw typeError('address needs path or hostname');
+  }
+  
+  if (hasPath) {
+    return { type: 'path', path: address.path };
+  }
+  
   const hostname = address.hostname;
-  if (typeof hostname !== 'string' || hostname.length === 0) {
-    throw typeError('hostname must be a non-empty string');
-  }
   const port = address.port;
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw typeError('port must be an integer between 1 and 65535');
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < lowest || port > 65535) {
+    throw typeError('port must be an integer between ' + lowest + ' and 65535');
   }
-  return hostname;
+  return { type: 'tcp', hostname, port };
 };
 
 const connect = (address, options) => {
-  const hostname = readAddress(address);
-  const port = address.port;
+  const addr = readAddress(address, 1);
   if (options !== undefined && options !== null) {
     const transport = options.secureTransport;
     if (transport !== undefined && transport !== 'off') {
@@ -53,7 +64,10 @@ const connect = (address, options) => {
     resolveClosed();
   };
 
-  const opened = __sockets_connect(id, hostname, port).then((text) => {
+  const opened = (addr.type === 'path'
+    ? __sockets_connect_pipe(id, addr.path)
+    : __sockets_connect(id, addr.hostname, addr.port)
+  ).then((text) => {
     const parts = String(text).split('\0');
     return { remoteAddress: parts[0], localAddress: parts[1] };
   });
@@ -271,4 +285,121 @@ class UDPSocket {
   }
 }
 
-globalThis.__sockets_module = { connect, UDPSocket, default: { connect, UDPSocket } };
+const listen = (address, options) => {
+  const addr = readAddress(address, 0);
+  if (options !== undefined && options !== null) {
+    const transport = options.secureTransport;
+    if (transport !== undefined && transport !== 'off') {
+      throw typeError('secureTransport is not supported: this socket is plain TCP');
+    }
+  }
+
+  const id = nextSocket;
+  nextSocket += 1;
+
+  let running = true;
+  let resolveClosed;
+  const closed = new Promise((resolve) => {
+    resolveClosed = resolve;
+  });
+  const finish = () => {
+    if (!running) {
+      return;
+    }
+    running = false;
+    resolveClosed();
+  };
+
+  const opened = (addr.type === 'path'
+    ? __sockets_listen_pipe(id, addr.path)
+    : __sockets_listen(id, addr.hostname, addr.port)
+  ).then((text) => {
+    // A path listener has no port: the path is its whole address.
+    if (addr.type === 'path') return { localAddress: String(text) };
+    const parts = String(text).split('\0');
+    return { localAddress: parts[0], localPort: Number(parts[1]) };
+  });
+  opened.catch(() => {
+    finish();
+    __sockets_unlisten(id);
+  });
+  const ready = opened.then(
+    () => undefined,
+    () => undefined,
+  );
+
+  const accept = async () => {
+    await ready;
+    if (!running) {
+      return null;
+    }
+    const connectionId = nextSocket;
+    nextSocket += 1;
+    const text = await __sockets_accept(id, connectionId);
+    if (typeof text === 'string' && text === EOF) {
+      finish();
+      __sockets_unlisten(id);
+      return null;
+    }
+    const parts = String(text).split('\0');
+    const remoteAddress = parts[0];
+    const localAddress = parts[1];
+
+    const readable = new ReadableStream(
+      {
+        async pull(controller) {
+          const chunk = await __sockets_read(connectionId);
+          if (typeof chunk === 'string') {
+            controller.close();
+            __sockets_close(connectionId);
+            return;
+          }
+          controller.enqueue(new Uint8Array(chunk));
+        },
+        cancel() {
+          __sockets_close(connectionId);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+
+    const writable = new WritableStream(
+      {
+        async write(chunk) {
+          await __sockets_write(connectionId, chunk);
+        },
+        async close() {
+          __sockets_end(connectionId);
+        },
+        async abort() {
+          __sockets_close(connectionId);
+        },
+      },
+      { highWaterMark: 0 },
+    );
+
+    return {
+      readable,
+      writable,
+      remoteAddress,
+      localAddress,
+      close() {
+        __sockets_close(connectionId);
+        return Promise.resolve();
+      },
+    };
+  };
+
+  return {
+    accept,
+    opened,
+    closed,
+    close() {
+      finish();
+      __sockets_unlisten(id);
+      return Promise.resolve();
+    },
+  };
+};
+
+globalThis.__sockets_module = { connect, listen, UDPSocket, default: { connect, listen, UDPSocket } };
