@@ -101,25 +101,17 @@ fn report(path: &str, source: &str, offset: Option<usize>, message: &str) -> Str
     }
 }
 
-/// Compile a piece of source code. Kind::Js is returned directly as-is, without even creating an allocator.
+/// The parse, in the one place that decides what a diagnostic says.
 ///
-/// Two things happen before the engine sees a file, and neither needs an allocator when the file
-/// asks for neither: `import.meta` is rewritten from the module's own path (crate::meta), and
-/// everything else goes through TypeScript and JSX. A plain JavaScript file that uses
-/// `import.meta` therefore pays one parse; one that does not is passed through untouched.
-pub fn compile(
+/// `compile` and `check` differ in what they do with the program, not in how it is read, so the
+/// options and the wording of a failure are here rather than in both.
+fn parse<'a>(
+    allocator: &'a Allocator,
     path: &str,
-    source: &str,
-    context: &crate::meta::Context,
-) -> Result<String, String> {
-    let kind = kind_of(path);
-    if kind == Kind::Js {
-        return Ok(crate::meta::rewrite(source, path, context)?.unwrap_or_else(|| source.to_owned()));
-    }
-    COMPILES.fetch_add(1, Ordering::Relaxed);
-
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type(kind))
+    source: &'a str,
+    kind: Kind,
+) -> Result<oxc::ast::ast::Program<'a>, String> {
+    let parsed = Parser::new(allocator, source, source_type(kind))
         .with_options(ParseOptions {
             // Parse regex literals on demand; do not run through every /.../ during the parse phase.
             parse_regular_expression: false,
@@ -141,7 +133,39 @@ pub fn compile(
     if parsed.panicked {
         return Err(format!("{path}: the parser gave up without a diagnostic"));
     }
-    let mut program = parsed.program;
+    Ok(parsed.program)
+}
+
+/// Whether `source` is a module the engine could compile, without compiling it.
+///
+/// A plain JavaScript source is not compiled here -- `compile` hands it to the engine as it stands
+/// -- so asking whether it can be read at all is a parse and nothing else. A caller trying one
+/// reading of a snippet against another is the caller this exists for; nothing about loading
+/// changes, and nothing is cached.
+pub fn check(path: &str, source: &str) -> Result<(), String> {
+    let allocator = Allocator::default();
+    parse(&allocator, path, source, kind_of(path)).map(|_| ())
+}
+
+/// Compile a piece of source code. Kind::Js is returned directly as-is, without even creating an allocator.
+///
+/// Two things happen before the engine sees a file, and neither needs an allocator when the file
+/// asks for neither: `import.meta` is rewritten from the module's own path (crate::meta), and
+/// everything else goes through TypeScript and JSX. A plain JavaScript file that uses
+/// `import.meta` therefore pays one parse; one that does not is passed through untouched.
+pub fn compile(
+    path: &str,
+    source: &str,
+    context: &crate::meta::Context,
+) -> Result<String, String> {
+    let kind = kind_of(path);
+    if kind == Kind::Js {
+        return Ok(crate::meta::rewrite(source, path, context)?.unwrap_or_else(|| source.to_owned()));
+    }
+    COMPILES.fetch_add(1, Ordering::Relaxed);
+
+    let allocator = Allocator::default();
+    let mut program = parse(&allocator, path, source, kind)?;
 
     let scoping = SemanticBuilder::new()
         .build(&program)

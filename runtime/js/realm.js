@@ -461,6 +461,28 @@
     }
 
     /**
+     * Whether `source` compiles as a module. Nothing is linked and nothing runs.
+     *
+     * A boolean rather than a compile that throws, because the caller this exists for has a snippet
+     * it can read two ways and wants to try the second once the first is refused. Which readings
+     * are tried is the caller's question; this only says whether one of them is a module.
+     *
+     * `options.identifier` names the source for the compiler -- its extension picks the language,
+     * as it does everywhere else here.
+     */
+    parses(source, options) {
+      const id = ID.get(this);
+      if (!__realm_alive(id)) {
+        throw new Error('realm "' + NAME.get(this) + '" was killed');
+      }
+      if (typeof source !== 'string') {
+        throw new TypeError('parses: source must be a string');
+      }
+      const name = (options && options.identifier) || 'parse.js';
+      return __realm_parses(id, name, source) === undefined;
+    }
+
+    /**
      * Makes `exports` the module `specifier`: an import of that name inside this realm sees each
      * value under its own name, and `default` as the default export.
      *

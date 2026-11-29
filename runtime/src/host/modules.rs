@@ -158,6 +158,23 @@ impl Modules {
         Ok(module)
     }
 
+    /// Whether `source` compiles, compiled the way {@link load} would compile it, and installed
+    /// nowhere.
+    ///
+    /// A caller with one reading of a snippet and a second one to try wants the answer rather than
+    /// an exception, and wants it without a module: nothing lands in the table, so the same probe
+    /// can be made as often as the caller likes.
+    pub fn check(&self, path: &str, source: &str) -> Result<(), String> {
+        // JSON is a module whose only export is the value, so the compile is of that shorter source
+        // -- the same one `load` makes of it, which is what the answer has to be about.
+        let code = if path.ends_with(".json") {
+            format!("export default {};", source.trim_start_matches('\u{feff}'))
+        } else {
+            source.to_owned()
+        };
+        crate::compile::check(path, &code)
+    }
+
     /// The module at `path`, read from disk the first time and from the table after that.
     ///
     /// One realm reads and compiles its own copy: the code sits in that realm's heap, and a table is

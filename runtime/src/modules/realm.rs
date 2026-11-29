@@ -384,6 +384,32 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__realm_compile: {error}"))?;
     }
 
+    // __realm_parses(id, identifier, source) -> the reason it will not compile, or undefined.
+    //
+    // Compiling is how a caller finds out, but that answer arrives as an exception, and a caller
+    // with a second reading of a snippet to try wants to ask again rather than catch. Nothing is
+    // registered either, so a probe leaves no module behind to be confused with a real one.
+    {
+        let modules = driver.host.modules.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__realm_parses",
+                3,
+                move |scope: &mut Scope<'_>, _id: f64, identifier: String, source: String| {
+                    if identifier.is_empty() {
+                        return Err(super::throw(scope, "parses: a module needs an identifier"));
+                    }
+                    match modules.check(&identifier, &source) {
+                        Ok(()) => Ok(Value::Undefined),
+                        Err(reason) => text(&reason),
+                    }
+                },
+            )
+            .map_err(|error| format!("__realm_parses: {error}"))?;
+    }
+
     // __realm_values(id, identifier, exports) -> the name the values were filed under.
     //
     // Values, not source: the loader answers an import of this name with them and compiles nothing.

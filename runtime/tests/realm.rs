@@ -404,3 +404,45 @@ fn a_specifier_inside_a_comment_or_a_string_is_not_an_import() {
     assert_eq!(settled(&mut h, &body), "value:3");
     assert_eq!(run(&mut h, "return String(globalThis.__asked);"), "undefined");
 }
+
+#[test]
+fn parses_answers_whether_a_source_is_a_module() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    // A question, not an evaluation: nothing runs, so an expression that would loop forever is
+    // still parseable, and asking twice costs nothing.
+    assert_eq!(run(&mut h, "return String(globalThis.__r.parses('export default 1;'));"), "true");
+    assert_eq!(run(&mut h, "return String(globalThis.__r.parses('export default ;'));"), "false");
+    assert_eq!(
+        run(&mut h, "return String(globalThis.__r.parses('while (true) {}'));"),
+        "true"
+    );
+    // The identifier picks the language, as it does everywhere else: a type annotation is a
+    // syntax error in JavaScript and not in TypeScript.
+    assert_eq!(
+        run(
+            &mut h,
+            r#"return String(globalThis.__r.parses('const n: number = 1; export default n;', { identifier: 'a.ts' }));"#
+        ),
+        "true"
+    );
+    assert_eq!(
+        run(
+            &mut h,
+            r#"return String(globalThis.__r.parses('const n: number = 1; export default n;', { identifier: 'a.js' }));"#
+        ),
+        "false"
+    );
+}
+
+#[test]
+fn parses_registers_nothing() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    // A probe that left a module in the table would be a module the next import of the same
+    // identifier answers with; asking the same question twice must not be two modules.
+    let before = h.driver().host.modules.len();
+    run(&mut h, "globalThis.__r.parses('export default 1;'); return 'ok';");
+    run(&mut h, "globalThis.__r.parses('export default 1;'); return 'ok';");
+    assert_eq!(h.driver().host.modules.len(), before);
+}
