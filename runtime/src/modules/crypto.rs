@@ -9,6 +9,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use aes_gcm::aead::Aead;
+use aes_gcm::{Aes256Gcm, Nonce};
 use hmac::{Hmac, Mac};
 use md5::Md5;
 use sha1::Sha1;
@@ -18,6 +20,7 @@ use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::bytes;
+use crate::modules::throw;
 
 const PRELUDE: &str = include_str!("../../js/crypto.js");
 
@@ -390,6 +393,79 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         })
         .map_err(|error| format!("__random_uuid: {error}"))?;
 
+    // AES-256-GCM, in one shot per call. eta seals its MCP OAuth credentials with
+    // createCipheriv('aes-256-gcm'), and GCM is the one cipher where a streaming API would only
+    // move bytes around: the tag is over the whole message, so the prelude collects the plaintext
+    // and hands it over once. decrypt refuses a tag that does not verify, which is the entire point
+    // of the mode -- a blob from another host's key reads as nothing rather than as garbage.
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__crypto_gcm_encrypt",
+                3,
+                move |scope: &mut Scope<'_>, key: Value, iv: Value, data: Value| {
+                    let key = bytes::take(scope, &key)?;
+                    let iv = bytes::take(scope, &iv)?;
+                    let data = bytes::take(scope, &data)?;
+                    if key.len() != 32 {
+                        return Err(throw(
+                            scope,
+                            &format!("aes-256-gcm: the key must be 32 bytes, got {}", key.len()),
+                        ));
+                    }
+                    if iv.len() != 12 {
+                        return Err(throw(
+                            scope,
+                            &format!("aes-256-gcm: the iv must be 12 bytes, got {}", iv.len()),
+                        ));
+                    }
+                    let cipher = match <Aes256Gcm as aes_gcm::KeyInit>::new_from_slice(&key) {
+                        Ok(cipher) => cipher,
+                        Err(_) => return Err(throw(scope, "aes-256-gcm: unusable key")),
+                    };
+                    match cipher.encrypt(Nonce::from_slice(&iv), data.as_slice()) {
+                        // rustcrypto appends the 16-byte tag, which is the layout Node's getAuthTag()
+                        // splits off again, so no reassembly is needed on either side.
+                        Ok(sealed) => bytes::give(scope, &sealed),
+                        Err(_) => Err(throw(scope, "aes-256-gcm: encryption failed")),
+                    }
+                },
+            )
+            .map_err(|error| format!("__crypto_gcm_encrypt: {error}"))?;
+    }
+
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__crypto_gcm_decrypt",
+                3,
+                move |scope: &mut Scope<'_>, key: Value, iv: Value, data: Value| {
+                    let key = bytes::take(scope, &key)?;
+                    let iv = bytes::take(scope, &iv)?;
+                    let data = bytes::take(scope, &data)?;
+                    if key.len() != 32 || iv.len() != 12 {
+                        return Err(throw(scope, "aes-256-gcm: wrong key or iv length"));
+                    }
+                    let cipher = match <Aes256Gcm as aes_gcm::KeyInit>::new_from_slice(&key) {
+                        Ok(cipher) => cipher,
+                        Err(_) => return Err(throw(scope, "aes-256-gcm: unusable key")),
+                    };
+                    match cipher.decrypt(Nonce::from_slice(&iv), data.as_slice()) {
+                        Ok(plain) => bytes::give(scope, &plain),
+                        // Node's decipher.final() throws here too, and that is what makes a wrong
+                        // key or a tampered blob distinguishable from a value that happens to be
+                        // empty. The message names the failure, not the ciphertext.
+                        Err(_) => Err(throw(scope, "aes-256-gcm: the auth tag did not verify")),
+                    }
+                },
+            )
+            .map_err(|error| format!("__crypto_gcm_decrypt: {error}"))?;
+    }
+
     driver
         .eval(PRELUDE)
         .map_err(|error| format!("crypto prelude: {error}"))?;
@@ -407,6 +483,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "getRandomValues",
         "timingSafeEqual",
         "webcrypto",
+        "createCipheriv",
+        "createDecipheriv",
+        "getCiphers",
     ];
     let exports = super::collect(driver, &module, &names)?;
     super::define_with_alias(driver, "crypto", exports)
