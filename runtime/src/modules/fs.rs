@@ -306,6 +306,159 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     // Node's *Sync calls, and what zx's helpers are built on (glob.sync, tmpfile). They block the
     // realm thread, which is the whole point of them: a script that wants a file now should not have
     // to become a state machine to get one.
+
+    // access, and the four that change a name or a time. eta's boot path asks for access and unlink
+    // while it is still reading its own configuration, so they cannot wait for a turn of the loop.
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__fs_access_sync",
+                2,
+                move |scope: &mut Scope<'_>, path: String, mode: u32| -> Result<Value, RuntimeError> {
+                    // Node's constants are the access(2) bits: 4 read, 2 write, 1 execute, 0 exists.
+                    // Asking the kernel is the only answer that accounts for ownership, groups and
+                    // root, so on unix this is the syscall rather than a reading of the mode bits.
+                    #[cfg(unix)]
+                    {
+                        let probe = match std::ffi::CString::new(path.clone()) {
+                            Ok(probe) => probe,
+                            Err(_) => return Err(throw(scope, "EINVAL: path contains a NUL byte")),
+                        };
+                        if unsafe { libc::access(probe.as_ptr(), mode as libc::c_int) } == 0 {
+                            Ok(Value::Bool(true))
+                        } else {
+                            let error = std::io::Error::last_os_error();
+                            Err(throw(scope, &describe(&error)))
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = mode;
+                        match std::fs::metadata(&path) {
+                            Ok(_) => Ok(Value::Bool(true)),
+                            Err(error) => Err(throw(scope, &describe(&error))),
+                        }
+                    }
+                },
+            )
+            .map_err(|error| format!("__fs_access_sync: {error}"))?;
+    }
+
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__fs_unlink_sync",
+                1,
+                move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => Ok(Value::Undefined),
+                        Err(error) => Err(throw(scope, &describe(&error))),
+                    }
+                },
+            )
+            .map_err(|error| format!("__fs_unlink_sync: {error}"))?;
+    }
+
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__fs_rmdir_sync",
+                2,
+                move |scope: &mut Scope<'_>, path: String, recursive: bool| -> Result<Value, RuntimeError> {
+                    let answer = if recursive {
+                        std::fs::remove_dir_all(&path)
+                    } else {
+                        std::fs::remove_dir(&path)
+                    };
+                    match answer {
+                        Ok(()) => Ok(Value::Undefined),
+                        Err(error) => Err(throw(scope, &describe(&error))),
+                    }
+                },
+            )
+            .map_err(|error| format!("__fs_rmdir_sync: {error}"))?;
+    }
+
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__fs_copy_sync",
+                2,
+                move |scope: &mut Scope<'_>, from: String, to: String| -> Result<Value, RuntimeError> {
+                    match std::fs::copy(&from, &to) {
+                        Ok(bytes) => Ok(text_value(&bytes.to_string())),
+                        Err(error) => Err(throw(scope, &describe(&error))),
+                    }
+                },
+            )
+            .map_err(|error| format!("__fs_copy_sync: {error}"))?;
+    }
+
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__fs_truncate_sync",
+                2,
+                move |scope: &mut Scope<'_>, path: String, length: f64| -> Result<Value, RuntimeError> {
+                    let open = std::fs::OpenOptions::new().write(true).open(&path);
+                    match open.and_then(|file| file.set_len(length.max(0.0) as u64)) {
+                        Ok(()) => Ok(Value::Undefined),
+                        Err(error) => Err(throw(scope, &describe(&error))),
+                    }
+                },
+            )
+            .map_err(|error| format!("__fs_truncate_sync: {error}"))?;
+    }
+
+    {
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__fs_utimes_sync",
+                3,
+                move |scope: &mut Scope<'_>, path: String, atime: f64, mtime: f64| -> Result<Value, RuntimeError> {
+                    // Milliseconds since the epoch, which is what the prelude hands over after it
+                    // has turned whatever the caller passed (seconds, Date, string) into one unit.
+                    let time = |ms: f64| -> std::time::SystemTime {
+                        if ms.is_finite() && ms >= 0.0 {
+                            UNIX_EPOCH + std::time::Duration::from_millis(ms as u64)
+                        } else {
+                            std::time::SystemTime::now()
+                        }
+                    };
+                    // A read-only file can still have its times set: futimens needs a descriptor,
+                    // not write permission. Fall back to write access only if opening for read fails.
+                    let file = std::fs::OpenOptions::new()
+                        .read(true)
+                        .open(&path)
+                        .or_else(|_| std::fs::OpenOptions::new().write(true).open(&path));
+                    let file = match file {
+                        Ok(file) => file,
+                        Err(error) => return Err(throw(scope, &describe(&error))),
+                    };
+                    let times = std::fs::FileTimes::new()
+                        .set_accessed(time(atime))
+                        .set_modified(time(mtime));
+                    match file.set_times(times) {
+                        Ok(()) => Ok(Value::Undefined),
+                        Err(error) => Err(throw(scope, &describe(&error))),
+                    }
+                },
+            )
+            .map_err(|error| format!("__fs_utimes_sync: {error}"))?;
+    }
+
     {
         driver
             .context()
@@ -776,6 +929,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "fstatSync",
         "lstatSync",
         "mkdtempSync",
+        "accessSync",
+        "unlinkSync",
+        "rmdirSync",
+        "copyFileSync",
+        "truncateSync",
+        "utimesSync",
         "realpathSync",
         "renameSync",
         "rmSync",
@@ -785,7 +944,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "Dirent",
         "createWriteStream",
         "createReadStream",
+        // watch is a polling watcher; promises gained link, cp and opendir.
+        "watch",
     ]);
+    names.extend(["readlink", "symlink", "link", "cp", "opendir", "Dir"]);
     let exports = super::collect(driver, &module, &names)?;
     super::define_with_alias(driver, "fs", exports)?;
     let mut promise_exports = super::collect(driver, &promises, &promise_names)?;
