@@ -147,6 +147,8 @@ Notes:
   `export {}` to the file, or import instead.
 - `xmas:sqlite` and `xmas:image` exist in builds with the `sqlite` and `image-module` features,
   which are on by default; `xmas:test` can be imported only under `xmas test`.
+- `xmas:entry` is not declared: it is the file name the runtime gives its own bootstrap script, not
+  a module that can be imported.
 
 ## `@types/node`
 
