@@ -558,11 +558,13 @@
   // Node's client over this realm's fetch: the same pool, TLS and proxies. What it does not carry
   // is the raw socket, so upgrade() and the low-level socket events are absent by construction.
   class ClientRequest extends EventEmitter {
-    constructor(input, callback) {
+    constructor(input, options, callback) {
       super();
-      const options = typeof input === 'string' || input instanceof URL ? { url: String(input) } : input ?? {};
+      [options, callback] = clientArgs(input, options, callback);
       this.method = options.method === undefined ? 'GET' : String(options.method).toUpperCase();
-      this.path = options.path;
+      this.protocol = options.protocol === undefined ? 'http:' : String(options.protocol);
+      this.host = options.hostname ?? options.host ?? 'localhost';
+      this.path = options.path === undefined ? '/' : String(options.path);
       this._options = options;
       this._chunks = [];
       this._headers = headerPairs(options.headers ?? {});
@@ -676,10 +678,51 @@
     return out;
   }
 
+  // Node's urlToHttpOptions: a URL as the options object it stands for, so that an options object
+  // passed beside it can override any one field of it.
+  function urlToHttpOptions(url) {
+    const hostname = url.hostname.startsWith('[') ? url.hostname.slice(1, -1) : url.hostname;
+    const options = {
+      protocol: url.protocol,
+      hostname,
+      hash: url.hash,
+      search: url.search,
+      pathname: url.pathname,
+      path: url.pathname + url.search,
+      href: url.href,
+    };
+    if (url.port !== '') options.port = Number(url.port);
+    if (url.username || url.password) {
+      options.auth = decodeURIComponent(url.username) + ':' + decodeURIComponent(url.password);
+    }
+    return options;
+  }
+
+  // request(url[, options][, callback]) and request(options[, callback]), folded the way Node's
+  // ClientRequest folds them: the url becomes options, and the options given beside it win.
+  function clientArgs(input, options, callback) {
+    if (typeof input === 'string') {
+      input = urlToHttpOptions(new URL(input));
+    } else if (input instanceof URL) {
+      input = urlToHttpOptions(input);
+    } else {
+      callback = options;
+      options = input;
+      input = null;
+    }
+    if (typeof options === 'function') {
+      callback = options;
+      options = input ?? {};
+    } else {
+      options = Object.assign({}, input ?? {}, options ?? {});
+    }
+    return [options, callback];
+  }
+
   function requestUrl(options) {
-    if (typeof options.url === 'string') return options.url;
     const protocol = options.protocol === undefined ? 'http:' : String(options.protocol);
-    const host = options.hostname ?? options.host ?? 'localhost';
+    let host = options.hostname ?? options.host ?? 'localhost';
+    if (host.indexOf(':') !== -1 && !host.startsWith('[')) host = '[' + host + ']';
     const port = options.port === undefined ? '' : ':' + options.port;
     const path = options.path === undefined ? '/' : String(options.path);
     const auth =
@@ -717,12 +760,12 @@
     return message;
   }
 
-  function request(input, callback) {
-    return new ClientRequest(input, callback);
+  function request(input, options, callback) {
+    return new ClientRequest(input, options, callback);
   }
 
-  function get(input, callback) {
-    const client = new ClientRequest(input, callback);
+  function get(input, options, callback) {
+    const client = new ClientRequest(input, options, callback);
     client.end();
     return client;
   }
@@ -836,5 +879,7 @@
     globalAgent: undefined,
   };
   api.default = api;
+  // For node:https, which takes the same arguments: not part of node:http's surface.
+  Object.defineProperty(api, '__clientArgs', { value: clientArgs });
   globalThis.__http_module = api;
 })(globalThis);

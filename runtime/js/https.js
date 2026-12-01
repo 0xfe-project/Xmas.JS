@@ -30,19 +30,16 @@
 
   /**
    * https.request(url[, options][, callback]), and https.request(options[, callback]) - the same
-   * arguments, and the same answer, as node:http's. node:http takes (input, callback) and reads the
-   * headers off the options object, so a url and an options object are folded into one here.
+   * arguments, folded the same way, as node:http's: the url becomes options and the options given
+   * beside it override any field of it. Only the default protocol differs.
    */
   function request(input, options, callback) {
-    if (typeof options === 'function') {
-      callback = options;
-      options = undefined;
+    [options, callback] = http.__clientArgs(input, options, callback);
+    refuseInsecure(options);
+    if (options.protocol === undefined) {
+      options = { ...options, protocol: 'https:' };
     }
-    const settings = options !== null && typeof options === 'object' ? options : {};
-    const optionsish = input !== null && typeof input === 'object' && !(input instanceof URL);
-    refuseInsecure(optionsish ? input : settings);
-    const target = optionsish ? input : { url: String(input), ...settings };
-    return http.request(target, callback);
+    return http.request(options, callback);
   }
 
   function get(input, options, callback) {
