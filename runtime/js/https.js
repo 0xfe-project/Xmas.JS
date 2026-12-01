@@ -41,8 +41,23 @@
     const settings = options !== null && typeof options === 'object' ? options : {};
     const optionsish = input !== null && typeof input === 'object' && !(input instanceof URL);
     refuseInsecure(optionsish ? input : settings);
-    const target = optionsish ? input : { url: String(input), ...settings };
+    const target = optionsish ? secure(input) : { url: String(input), ...settings };
     return http.request(target, callback);
+  }
+
+  /**
+   * An options object without a protocol is an https request on 443, as in Node. node:http's own
+   * default is http: on 80, so the defaults are filled in here, on a copy, and node:http keeps its
+   * own. A url string or URL carries its scheme and needs nothing.
+   */
+  function secure(options) {
+    if (typeof options.url === 'string') return options;
+    const protocol = options.protocol === undefined || options.protocol === null ? 'https:' : options.protocol;
+    const target = { ...options, protocol };
+    if (protocol === 'https:' && (options.port === undefined || options.port === null)) {
+      target.port = options.defaultPort ?? 443;
+    }
+    return target;
   }
 
   function get(input, options, callback) {
