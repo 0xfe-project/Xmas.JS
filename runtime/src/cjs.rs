@@ -22,8 +22,8 @@
 
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, CallExpression, Expression, IdentifierReference,
-    ObjectPropertyKind, PropertyKey,
+    Argument, AssignmentExpression, AssignmentTarget, BindingPatternKind, CallExpression, Expression,
+    IdentifierReference, ObjectPropertyKind, PropertyKey, VariableDeclarator,
 };
 use oxc::ast_visit::{Visit, walk};
 use oxc::parser::{ParseOptions, Parser};
@@ -48,6 +48,11 @@ struct Scan {
     free_name: bool,
     exports: Vec<String>,
     reexports: Vec<String>,
+    /// Names bound to the result of a `createRequire(...)` call: `const require = createRequire(..)`.
+    created: Vec<String>,
+    /// Every `name("literal")` call, by callee name. The ones whose callee is in `created` are the
+    /// files a createRequire'd require may ask for.
+    calls: Vec<(String, String)>,
 }
 
 impl Scan {
@@ -59,6 +64,22 @@ impl Scan {
 }
 
 impl<'a> Visit<'a> for Scan {
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        if let BindingPatternKind::BindingIdentifier(id) = &it.id.kind
+            && let Some(Expression::CallExpression(call)) = &it.init
+        {
+            let callee = match &call.callee {
+                Expression::Identifier(callee) => Some(callee.name.as_str()),
+                Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+                _ => None,
+            };
+            if callee == Some("createRequire") && !self.created.iter().any(|name| name == id.name.as_str()) {
+                self.created.push(id.name.to_string());
+            }
+        }
+        walk::walk_variable_declarator(self, it);
+    }
+
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         if NAMES.contains(&it.name.as_str()) {
             self.free_name = true;
@@ -84,12 +105,15 @@ impl<'a> Visit<'a> for Scan {
             }
         }
         if let Expression::Identifier(callee) = &call.callee
-            && callee.name == "require"
             && call.arguments.len() == 1
             && let Argument::StringLiteral(text) = &call.arguments[0]
         {
             let spec = text.value.to_string();
-            if !self.requires.contains(&spec) {
+            let call = (callee.name.to_string(), spec.clone());
+            if !self.calls.contains(&call) {
+                self.calls.push(call);
+            }
+            if callee.name == "require" && !self.requires.contains(&spec) {
                 self.requires.push(spec);
             }
         }
@@ -161,6 +185,51 @@ fn reexported_names(path: &str, depth: usize) -> Vec<String> {
     names
 }
 
+/// The imports behind a `require` that `createRequire` made, and the statement that hands them to it.
+///
+/// That require runs in `runtime/js/module.js`, and it is a plain call: it cannot load a file while
+/// code is running any more than the shell's require can. So the same thing is done: every
+/// `name("literal")` whose `name` was bound to a `createRequire(...)` result is imported up front,
+/// and its namespace is filed under the path it resolves to (or the specifier, for a name the engine
+/// knows) in a table that require reads. A specifier that resolves to nothing is not imported: the
+/// call throws MODULE_NOT_FOUND where it is written, as it would in node.
+///
+/// The paths are resolved against the file itself, which is what `createRequire(import.meta.url)`
+/// and `createRequire(__filename)` ask for. A require made for some other place looks its paths up
+/// in the same table and finds them only if they are the same files.
+fn created_requires(path: &str, scan: &Scan, keep: &dyn Fn(&str) -> bool) -> String {
+    let mut imports = String::new();
+    let mut entries = Vec::new();
+    for (callee, spec) in &scan.calls {
+        if !scan.created.contains(callee) {
+            continue;
+        }
+        let key = if keep(spec) {
+            spec.clone()
+        } else {
+            match crate::resolve::resolve_require(path, spec) {
+                Ok(target) => target,
+                Err(_) => continue,
+            }
+        };
+        if entries.iter().any(|(seen, _): &(String, usize)| seen == &key) {
+            continue;
+        }
+        let index = entries.len();
+        imports.push_str(&format!("import * as __xc{index} from {};", quote(&key)));
+        entries.push((key, index));
+    }
+    if entries.is_empty() {
+        return String::new();
+    }
+    imports.push_str("(globalThis[Symbol.for('xmas.cjs.ns')]??=new Map())");
+    for (key, index) in &entries {
+        imports.push_str(&format!(".set({},__xc{index})", quote(key)));
+    }
+    imports.push_str(";\n");
+    imports
+}
+
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
 }
@@ -180,7 +249,7 @@ pub fn wrap(
     optional: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     let cjs_name = path.ends_with(".cjs");
-    if !cjs_name && !NAMES.iter().any(|name| code.contains(name)) {
+    if !cjs_name && !NAMES.iter().any(|name| code.contains(name)) && !code.contains("createRequire") {
         return None;
     }
     let allocator = Allocator::default();
@@ -211,11 +280,14 @@ pub fn wrap(
     };
     let wants_require = unresolved.contains(&"require");
     let is_cjs = !is_module && (cjs_name || !unresolved.is_empty());
-    if !is_cjs && !(is_module && wants_require) {
-        return None;
-    }
     let mut scan = Scan::default();
     scan.visit_program(&parsed.program);
+    let created = created_requires(path, &scan, keep);
+    if !is_cjs && !(is_module && wants_require) {
+        // A module that only builds its own require with createRequire: it needs no shell, just
+        // the files that require asks for, loaded before it runs.
+        return (!created.is_empty()).then(|| format!("{created}{code}"));
+    }
     for spec in scan.reexports.clone() {
         if let Ok(target) = crate::resolve::resolve_require(path, &spec) {
             for name in reexported_names(&target, 0) {
@@ -224,7 +296,7 @@ pub fn wrap(
         }
     }
 
-    let mut shell = String::new();
+    let mut shell = created;
     let mut table = Vec::new();
     // Specifiers with no static import, and why: the call site throws this, so a file that guards a
     // require with try/catch keeps working when the package is not installed.

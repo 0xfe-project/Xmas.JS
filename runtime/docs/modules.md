@@ -7,14 +7,20 @@ string in an `import` into a file, and what it does not do.
 ## createRequire
 
 `createRequire(from)` returns a function that serves the modules this runtime ships — `require('fs')`
-and `require('node:path')` hand back the same objects `import` does — and, for anything else, asks
-the module resolver for a file next to `from` and hands the path back. `require.resolve` returns
-that path. There is still no synchronous loader for a file that has to be compiled, so that last
-step answers only where the file is.
+and `require('node:path')` hand back the same objects `import` does — and files: a relative path,
+a JSON file, a package. The engine cannot load a file while code runs, so this works the way
+CommonJS does here (`runtime/src/cjs.rs`), by static scan: every call with a string literal on the
+name `createRequire(...)`'s result is bound to is imported before the module runs, resolved with
+the `require` condition against the module's own path. A `.cjs` or CommonJS `.js` file gives its
+`module.exports`, JSON its value, an ES module its namespace. A computed specifier, or a require
+passed around and called under another name, throws MODULE_NOT_FOUND. `require.resolve` returns
+the path.
 
     import { createRequire } from 'node:module';
     const require = createRequire(import.meta.url);
     const { readFileSync } = require('fs');
+    const config = require('./config.json');
+    const lib = require('./lib.cjs');
     const where = require.resolve('some-package/package.json');
 
 ## What the engine asks for
