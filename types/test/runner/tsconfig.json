@@ -1,0 +1,6 @@
+{
+  // A file run by `xmas test`: the test globals are opted into.
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "types": ["xmas-types", "xmas-types/test-globals"] },
+  "include": ["*.ts"]
+}
