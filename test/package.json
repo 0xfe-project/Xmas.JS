@@ -1,0 +1,11 @@
+{
+  "name": "xmas-types-test",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "./check.sh"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2"
+  }
+}
