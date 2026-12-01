@@ -485,3 +485,26 @@ fn run_file_runs_a_module_until_its_timers_are_done() {
     assert!(xmas_runtime::entry::run_file(&dir.join("missing.ts")).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn receive_message_on_port_takes_the_waiting_message_synchronously() {
+    let r = run(&[("a.test.ts", "
+        import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
+        test('receive', async () => {
+            const { port1, port2 } = new MessageChannel();
+            const events: unknown[] = [];
+            port2.on('message', (e) => events.push(e.data));
+            port1.postMessage({ x: 1 });
+            expect(receiveMessageOnPort(port2)).toEqual({ message: { x: 1 } });
+            expect(receiveMessageOnPort(port2)).toBe(undefined);
+            port1.postMessage('a');
+            port1.postMessage('b');
+            expect(receiveMessageOnPort(port2)).toEqual({ message: 'a' });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(events).toEqual(['b']);
+            expect(receiveMessageOnPort(port2)).toBe(undefined);
+            expect(() => receiveMessageOnPort({} as any)).toThrow();
+        });
+    ")], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}

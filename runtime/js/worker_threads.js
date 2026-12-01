@@ -17,6 +17,9 @@
       this._peer = null;
       this._listeners = [];
       this._closed = false;
+      // Messages posted to this port and not yet delivered. A delivery microtask and
+      // receiveMessageOnPort both take from the front, so a message is seen exactly once.
+      this._queue = [];
       this.onmessage = null;
     }
 
@@ -39,10 +42,13 @@
         throw error;
       }
       // One microtask per message: the sender finishes its turn first, which is the order a
-      // receiver can rely on.
+      // receiver can rely on. The message waits in the peer's queue until then, where
+      // receiveMessageOnPort can take it synchronously; a microtask that finds the queue
+      // already drained has nothing to deliver.
+      peer._queue.push(value);
       queueMicrotask(() => {
-        if (peer._closed) return;
-        const event = { data: value, target: peer };
+        if (peer._closed || peer._queue.length === 0) return;
+        const event = { data: peer._queue.shift(), target: peer };
         if (typeof peer.onmessage === 'function') peer.onmessage(event);
         for (const listener of peer._listeners.slice()) listener(event);
       });
@@ -94,6 +100,7 @@
     close() {
       this._closed = true;
       this._listeners.length = 0;
+      this._queue.length = 0;
       return this;
     }
   }
@@ -106,13 +113,19 @@
     }
   }
 
-  const receivers = new WeakMap();
-
-  /** receiveMessageOnPort(port): the message that is waiting, or undefined. */
+  /**
+   * receiveMessageOnPort(port): takes the oldest undelivered message off the port, as
+   * `{ message }`, or undefined when none is waiting. A message taken here is never also
+   * delivered as a 'message' event.
+   */
   function receiveMessageOnPort(port) {
-    const queued = receivers.get(port);
-    if (queued === undefined || queued.length === 0) return undefined;
-    return { message: queued.shift() };
+    if (!(port instanceof MessagePort)) {
+      const error = new TypeError('The "port" argument must be a MessagePort instance');
+      error.code = 'ERR_INVALID_ARG_TYPE';
+      throw error;
+    }
+    if (port._closed || port._queue.length === 0) return undefined;
+    return { message: port._queue.shift() };
   }
 
   class Worker {
