@@ -106,7 +106,8 @@ fn encode(text: &str, encoding: &str) -> Result<Vec<u8>, String> {
             }
             Ok(out)
         }
-        "base64" => Ok(base64_decode(text).to_vec()),
+        // Node decodes either alphabet under either name, padded or not.
+        "base64" | "base64url" => Ok(base64_decode(text)),
         other => Err(format!("unknown encoding: {other}")),
     }
 }
@@ -191,8 +192,8 @@ fn base64_decode(text: &str) -> Vec<u8> {
             b'A'..=b'Z' => byte - b'A',
             b'a'..=b'z' => byte - b'a' + 26,
             b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
             _ => continue,
         };
         buffer = (buffer << 6) | value as u32;

@@ -7,7 +7,10 @@
     if (text === 'utf-8' || text === 'utf8') return 'utf8';
     if (text === 'utf16le' || text === 'utf-16le' || text === 'ucs2' || text === 'ucs-2') return 'utf16le';
     if (text === 'latin1' || text === 'binary') return 'latin1';
-    if (text === 'base64' || text === 'base64url') return 'base64';
+    if (text === 'base64') return 'base64';
+    // base64url is its own codec on the way out (`-`, `_`, no padding); on the way in the native
+    // decoder takes both alphabets, padded or not, as Node does.
+    if (text === 'base64url') return 'base64url';
     if (text === 'hex') return 'hex';
     if (text === 'ascii') return 'ascii';
     throw new TypeError('Unknown encoding:' + name);
@@ -97,6 +100,26 @@
         return this;
       }
       return super.fill(value);
+    }
+    // Node's write(string[, offset[, length]][, encoding]): copies as many whole bytes as fit and
+    // answers how many it wrote. A UTF-8 character that would not fit entirely is left out.
+    write(text, offset, length, name) {
+      if (typeof offset === 'string') { name = offset; offset = 0; length = undefined; }
+      else if (typeof length === 'string') { name = length; length = undefined; }
+      const at = offset === undefined ? 0 : offset >>> 0;
+      if (at > this.length) throw new RangeError('The value of "offset" is out of range.');
+      const room = this.length - at;
+      const limit = length === undefined ? room : Math.min(room, length >>> 0);
+      const codec = encoding(name);
+      const bytes = new Uint8Array(__text_to_bytes(String(text), codec));
+      let size = Math.min(limit, bytes.length);
+      if (codec === 'utf8' && size < bytes.length) {
+        while (size > 0 && (bytes[size] & 0xc0) === 0x80) size -= 1;
+      } else if (codec === 'utf16le') {
+        size -= size % 2;
+      }
+      this.set(bytes.subarray(0, size), at);
+      return size;
     }
     toString(name, start, end) {
       const offset = typeof name === 'object' && name !== null ? name : null;
