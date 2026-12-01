@@ -509,23 +509,30 @@
     };
   }
 
+  // retry(n, fn) or retry(n, delay, fn). The delay is a number of milliseconds, a duration string
+  // ('1s'), a function asked for each pause (expBackoff()), or an iterator of pauses.
   async function retry(attempts, delay, callback) {
-    let count = attempts;
+    const count = Number(attempts);
     let wait = delay;
     let job = callback;
-    if (typeof wait === 'function') {
+    if (job === undefined && typeof wait === 'function') {
       job = wait;
       wait = 0;
     }
     if (typeof job !== 'function') throw new TypeError('retry wants a callback');
+    if (!(count >= 1)) throw new TypeError('retry wants at least one attempt: ' + String(attempts));
     let last;
     for (let attempt = 0; attempt < count; attempt++) {
       try {
         return await job();
       } catch (error) {
         last = error;
-        if (attempt + 1 === count) break;
-        const pause = typeof wait === 'function' ? wait(attempt) : wait;
+        if (attempt + 1 >= count) break;
+        let pause;
+        if (typeof wait === 'function') pause = wait(attempt);
+        else if (wait !== null && typeof wait === 'object' && typeof wait.next === 'function') pause = wait.next().value;
+        else pause = wait;
+        pause = pause === undefined || pause === null ? 0 : duration(pause);
         if (pause > 0) await sleep(pause);
       }
     }

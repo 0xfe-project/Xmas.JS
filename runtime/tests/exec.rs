@@ -420,6 +420,68 @@ fn echo_sleep_and_retry_do_what_they_say() {
 }
 
 #[test]
+fn retry_runs_the_callback_when_a_backoff_comes_second() {
+    let mut h = harness();
+    h.eval(
+        r#"(async () => {
+            const results = [];
+            // expBackoff() as the delay: one failure, so one pause of a second.
+            let calls = 0;
+            const started = Date.now();
+            const value = await retry(3, expBackoff(), () => {
+                calls += 1;
+                if (calls < 2) throw new Error('not yet ' + calls);
+                return 'second';
+            });
+            results.push([value, calls, Date.now() - started >= 900].join(':'));
+            // A function of our own, asked once per pause.
+            calls = 0;
+            const asked = [];
+            const own = await retry(4, (attempt) => { asked.push(attempt); return 1; }, async () => {
+                calls += 1;
+                if (calls < 3) throw new Error('not yet ' + calls);
+                return 'third';
+            });
+            results.push([own, calls, asked.join(',')].join(':'));
+            // A duration string and a plain number.
+            calls = 0;
+            const text = await retry(3, '1ms', () => {
+                calls += 1;
+                if (calls < 3) throw new Error('not yet');
+                return 'string';
+            });
+            results.push([text, calls].join(':'));
+            calls = 0;
+            const number = await retry(2, 0, () => {
+                calls += 1;
+                if (calls < 2) throw new Error('not yet');
+                return 'number';
+            });
+            results.push([number, calls].join(':'));
+            // Out of attempts: the last error is the one thrown.
+            calls = 0;
+            try {
+                await retry(3, () => 1, () => {
+                    calls += 1;
+                    throw new Error('failure ' + calls);
+                });
+                results.push('no throw');
+            } catch (error) {
+                results.push([error.message, calls].join(':'));
+            }
+            globalThis.seen = results.join('/');
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(
+        h.expect_text("String(seen)"),
+        "second:2:true/third:3:0,1/string:3/number:2/failure 3:3"
+    );
+}
+
+#[test]
 fn every_entry_point_is_a_module_and_there_is_no_shared_object() {
     let mut h = harness();
     // No shared runtime object: every entry point is a module now, and this one is gone for good.
