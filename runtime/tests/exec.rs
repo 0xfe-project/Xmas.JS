@@ -132,6 +132,61 @@ fn a_timeout_kills_the_command() {
 }
 
 #[test]
+fn a_preset_timeout_given_as_a_string_kills_the_command() {
+    let mut h = harness();
+    h.eval(
+        r#"(async () => {
+            const started = Date.now();
+            try {
+                await $({ timeout: '200ms' })`sleep 30`;
+                globalThis.result = 'no throw';
+            } catch (error) {
+                globalThis.result = error.name + ':' + (error.message.indexOf('timed out after 200ms') >= 0);
+            }
+            globalThis.elapsed = Date.now() - started;
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(result)"), "ProcessError:true");
+    assert!(
+        h.expect_number("elapsed") < 3_000.0,
+        "the string timeout did not stop the command"
+    );
+}
+
+#[test]
+fn a_timeout_that_is_not_a_duration_is_an_error() {
+    let mut h = harness();
+    h.eval(
+        r#"(() => {
+            const tries = [
+                () => $({ timeout: 'soon' }),
+                () => $({ timeout: '5 parsecs' }),
+                () => { $.timeout = '1.2.3s'; },
+                () => $`true`.timeout('later'),
+            ];
+            globalThis.result = tries.map((attempt) => {
+                try {
+                    attempt();
+                    return 'accepted';
+                } catch (error) {
+                    return error.name;
+                }
+            }).join(',');
+            globalThis.left = String($.timeout);
+        })();"#,
+    )
+    .expect("run");
+    assert_eq!(
+        h.expect_text("String(result)"),
+        "TypeError,TypeError,TypeError,TypeError"
+    );
+    assert_eq!(h.expect_text("String(left)"), "undefined");
+}
+
+#[test]
 fn a_command_runs_where_it_was_told_to() {
     let directory = std::env::temp_dir();
     let quoted = format!("'{}'", directory.to_string_lossy().replace('\'', "\\'"));

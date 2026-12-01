@@ -60,6 +60,12 @@ returns a `ProcessOutput` instead of a promise:
     const out = $.sync`git rev-parse HEAD`;
     const quietOne = $({ nothrow: true }).sync`exit 4`;   // exitCode 4
 
+A `timeout` — in a preset, in `$.timeout = ...` or in `.timeout()` — is milliseconds or a duration
+string: `'500ms'`, `'5s'`, `'2m'`, `'1h'`. A string that is neither throws a `TypeError` where it is
+written, so `$({ timeout: 'soon' })` fails at once instead of running without a limit. When the time
+is up the command and everything it started (its whole process group, on unix) is killed, and the
+promise rejects with a `ProcessError` that says `timed out after <n>ms`. `$.sync` has no timeout.
+
 Accepted and not acted on: `stdio`, `detached`, `spawn`, `spawnSync`, `store`, `log`, `killSignal`,
 `timeoutSignal`, `halt`, `delimiter`. Each one belongs to a process model this runtime does not have:
 a third stream, a custom spawner, a signal to send. `shell` is accepted and changes nothing; the
