@@ -503,6 +503,12 @@
   const callbackNames = ['readFile', 'writeFile', 'appendFile', 'mkdir', 'rm', 'unlink', 'rmdir', 'rename', 'copyFile', 'realpath', 'readdir', 'stat', 'lstat', 'mkdtemp', 'chmod', 'access', 'open', 'symlink', 'readlink'];
   const callbacks = {};
   for (const name of callbackNames) if (typeof promises[name] === 'function') callbacks[name] = withCallback(name);
+  // fs.exists(path, cb) is Node's odd one: cb(boolean), no error argument. Without a callback the
+  // promise comes back, like the other promise-style top-level names.
+  callbacks.exists = function (path, callback) {
+    if (typeof callback !== 'function') return promises.exists(path);
+    promises.exists(path).then((found) => callback(found));
+  };
   globalThis.__fs_module = { promises, watch, ...sync, ...promises, ...callbacks, constants, Stats, Dirent, Dir };
   // `import fs from 'node:fs'` is the whole module, as in node; `fs.readFile` stays the promise one.
   globalThis.__fs_module.default = globalThis.__fs_module;

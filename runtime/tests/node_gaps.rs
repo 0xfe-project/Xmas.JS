@@ -329,6 +329,25 @@ fn fs_callbacks_and_promises_both_work() {
 }
 
 #[test]
+fn fs_exists_calls_back_with_a_bare_boolean() {
+    let r = run(&[("a.test.ts", "
+        import fs, { exists } from 'node:fs';
+        import { fileURLToPath } from 'node:url';
+        const here = fileURLToPath(new URL('.', import.meta.url));
+        test('exists hands cb a boolean, later', async () => {
+          let sync = true;
+          const found = await new Promise((resolve) => { exists(here + 'a.test.ts', (...args) => resolve([sync, ...args])); sync = false; });
+          expect(found).toEqual([false, true]);
+          const missing = await new Promise((resolve) => { fs.exists(here + 'nope-xmas', (...args) => resolve([sync, ...args])); });
+          expect(missing).toEqual([false, false]);
+          expect(fs.existsSync(here + 'a.test.ts')).toBe(true);
+          expect(await fs.exists(here + 'nope-xmas')).toBe(false);
+        });
+    ")], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[test]
 fn child_process_sends_the_signal_it_is_given() {
     let r = run(&[("a.test.ts", "
         import { spawn } from 'node:child_process';
