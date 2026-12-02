@@ -348,3 +348,125 @@ createServer((request, response) => {
         ]
     );
 }
+
+/// Accept connections on `listener` until `count` requests have arrived, answering each with a
+/// small 200 and closing it. Returns every request head as it arrived; panics, with what did
+/// arrive, if the rest has not come within ten seconds.
+fn serve_heads(listener: std::net::TcpListener, count: usize) -> Vec<String> {
+    listener
+        .set_nonblocking(true)
+        .expect("a non-blocking listener");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut heads = Vec::new();
+    while heads.len() < count {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    Instant::now() < deadline,
+                    "only {} of {count} requests arrived: {heads:?}",
+                    heads.len()
+                );
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => panic!("accept: {error}"),
+        };
+        stream.set_nonblocking(false).expect("a blocking stream");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a read timeout");
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let end = loop {
+            if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buffer[..end]).to_lowercase();
+                let length = head
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                if buffer.len() >= end + 4 + length {
+                    break end;
+                }
+            }
+            let read = stream.read(&mut chunk).expect("read a request");
+            assert!(read > 0, "the client closed before a whole request");
+            buffer.extend_from_slice(&chunk[..read]);
+        };
+        heads.push(String::from_utf8_lossy(&buffer[..end]).to_string());
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+            .expect("answer");
+    }
+    heads
+}
+
+#[test]
+fn request_with_a_url_and_options_merges_them() {
+    // http.request(url, options, cb): the options override the url's fields, and cb is the
+    // response listener. The callback reports back with a second request, so the test sees that
+    // it ran; it also carries what https.request made of the same arguments, which shares the
+    // folding but cannot be sent here without a TLS server.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let script = format!(
+        r#"
+import http from "node:http";
+import https from "node:https";
+
+const base = "http://127.0.0.1:%PORT%";
+const secure = https.request("https://example.invalid:1/from-url?a=1", {{
+  method: "put",
+  path: "/from-options",
+  port: 8443,
+  headers: {{ y: "2" }},
+}});
+const folded = [secure.method, secure.protocol, secure.host, secure.path, secure.getHeader("y")].join(",");
+const plain = https.request({{ hostname: "example.invalid", path: "/p" }});
+const defaulted = plain.protocol;
+
+const req = http.request(base + "/from-url?q=1", {{ method: "POST", headers: {{ x: 1 }} }}, (response) => {{
+  http.get(base + "/called?status=" + response.statusCode
+    + "&https=" + encodeURIComponent(folded)
+    + "&default=" + encodeURIComponent(defaulted)).on("error", (error) => {{ throw error; }});
+}});
+req.on("error", (error) => {{ throw error; }});
+req.end("body");
+
+// The path in options wins over the url's, and so does the port: a request whose url names a
+// closed port reaches this listener through options alone.
+http.get("http://127.0.0.1:1/wrong", {{ port: %PORT%, path: "/by-options" }});
+"#
+    )
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut heads = serve_heads(listener, 3);
+    heads.sort_by_key(|head| head.contains("/called"));
+
+    let post = heads
+        .iter()
+        .find(|head| head.contains("/from-url"))
+        .unwrap_or_else(|| panic!("no request to /from-url: {heads:?}"));
+    assert!(post.starts_with("POST /from-url?q=1 HTTP/1.1"), "{post}");
+    assert!(
+        post.to_lowercase().lines().any(|line| line == "x: 1"),
+        "the header from options did not arrive: {post}"
+    );
+
+    assert!(
+        heads.iter().any(|head| head.starts_with("GET /by-options HTTP/1.1")),
+        "port and path from options were not used: {heads:?}"
+    );
+
+    let called = heads.last().expect("three requests");
+    assert!(
+        called.starts_with("GET /called?status=200&"),
+        "the callback did not run: {heads:?}"
+    );
+    assert!(
+        called.contains("https=PUT%2Chttps%3A%2Cexample.invalid%2C%2Ffrom-options%2C2&"),
+        "https.request did not fold its options the same way: {called}"
+    );
+    assert!(called.contains("default=https%3A "), "{called}");
+}
