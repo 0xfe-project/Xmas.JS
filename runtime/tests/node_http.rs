@@ -125,26 +125,25 @@ fn response(stream: &mut TcpStream) -> (String, String) {
 #[test]
 fn a_request_arrives_with_its_method_target_headers_and_body() {
     let port = free_port();
-    let script = format!(
-        r#"
-import {{ createServer }} from "node:http";
+    let script = r#"
+import { createServer } from "node:http";
 
-const server = createServer(async (request, response) => {{
+const server = createServer(async (request, response) => {
   let body = "";
   for await (const chunk of request) body += chunk.toString();
-  response.writeHead(200, {{ "content-type": "application/json" }}).end(JSON.stringify({{
+  response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
     method: request.method,
     url: request.url,
     body,
     agent: request.headers["user-agent"] ?? null,
-  }}));
-}});
-server.once("error", (error) => {{ throw error; }});
-server.listen(%PORT%, "127.0.0.1", () => {{
+  }));
+});
+server.once("error", (error) => { throw error; });
+server.listen(%PORT%, "127.0.0.1", () => {
   if (server.address().port !== %PORT%) throw new Error("address() reported the wrong port");
-}});
+});
 "#
-    )
+    .to_string()
     .replace("%PORT%", &port.to_string());
     let _running = run(script);
     let mut stream = connect(port);
@@ -170,18 +169,17 @@ fn flush_headers_sends_the_head_before_the_body_is_written() {
     // A server-sent event stream: the client must see the 200 and the content-type before any
     // event, which is what flushHeaders exists for.
     let port = free_port();
-    let script = format!(
-        r#"
-import {{ createServer }} from "node:http";
+    let script = r#"
+import { createServer } from "node:http";
 
-createServer((request, response) => {{
-  response.writeHead(200, {{ "content-type": "text/event-stream" }});
+createServer((request, response) => {
+  response.writeHead(200, { "content-type": "text/event-stream" });
   response.flushHeaders();
   response.write("data: one\n\n");
   setTimeout(() => response.end("data: two\n\n"), 20);
-}}).listen(%PORT%, "127.0.0.1");
+}).listen(%PORT%, "127.0.0.1");
 "#
-    )
+    .to_string()
     .replace("%PORT%", &port.to_string());
     let _running = run(script);
     let mut stream = connect(port);
@@ -233,15 +231,14 @@ createServer((request, response) => {{
 #[test]
 fn a_handler_that_throws_answers_500() {
     let port = free_port();
-    let script = format!(
-        r#"
-import {{ createServer }} from "node:http";
+    let script = r#"
+import { createServer } from "node:http";
 
-createServer(async () => {{
+createServer(async () => {
   throw new Error("nope");
-}}).listen(%PORT%, "127.0.0.1");
+}).listen(%PORT%, "127.0.0.1");
 "#
-    )
+    .to_string()
     .replace("%PORT%", &port.to_string());
     let _running = run(script);
     let mut stream = connect(port);
@@ -256,15 +253,14 @@ createServer(async () => {{
 #[test]
 fn two_requests_share_one_connection() {
     let port = free_port();
-    let script = format!(
-        r#"
-import {{ createServer }} from "node:http";
+    let script = r#"
+import { createServer } from "node:http";
 
-createServer((request, response) => {{
-  response.writeHead(200, {{ "content-type": "text/plain" }}).end(request.url);
-}}).listen(%PORT%, "127.0.0.1");
+createServer((request, response) => {
+  response.writeHead(200, { "content-type": "text/plain" }).end(request.url);
+}).listen(%PORT%, "127.0.0.1");
 "#
-    )
+    .to_string()
     .replace("%PORT%", &port.to_string());
     let _running = run(script);
     let mut stream = connect(port);
@@ -410,35 +406,33 @@ fn request_with_a_url_and_options_merges_them() {
     // folding but cannot be sent here without a TLS server.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("address").port();
-    let script = format!(
-        r#"
+    let script = r#"
 import http from "node:http";
 import https from "node:https";
 
 const base = "http://127.0.0.1:%PORT%";
-const secure = https.request("https://example.invalid:1/from-url?a=1", {{
+const secure = https.request("https://example.invalid:1/from-url?a=1", {
   method: "put",
   path: "/from-options",
   port: 8443,
-  headers: {{ y: "2" }},
-}});
+  headers: { y: "2" },
+});
 const folded = [secure.method, secure.protocol, secure.host, secure.path, secure.getHeader("y")].join(",");
-const plain = https.request({{ hostname: "example.invalid", path: "/p" }});
+const plain = https.request({ hostname: "example.invalid", path: "/p" });
 const defaulted = plain.protocol;
 
-const req = http.request(base + "/from-url?q=1", {{ method: "POST", headers: {{ x: 1 }} }}, (response) => {{
+const req = http.request(base + "/from-url?q=1", { method: "POST", headers: { x: 1 } }, (response) => {
   http.get(base + "/called?status=" + response.statusCode
     + "&https=" + encodeURIComponent(folded)
-    + "&default=" + encodeURIComponent(defaulted)).on("error", (error) => {{ throw error; }});
-}});
-req.on("error", (error) => {{ throw error; }});
+    + "&default=" + encodeURIComponent(defaulted)).on("error", (error) => { throw error; });
+});
+req.on("error", (error) => { throw error; });
 req.end("body");
 
 // The path in options wins over the url's, and so does the port: a request whose url names a
 // closed port reaches this listener through options alone.
-http.get("http://127.0.0.1:1/wrong", {{ port: %PORT%, path: "/by-options" }});
-"#
-    )
+http.get("http://127.0.0.1:1/wrong", { port: %PORT%, path: "/by-options" });
+"#.to_string()
     .replace("%PORT%", &port.to_string());
     let _running = run(script);
     let mut heads = serve_heads(listener, 3);

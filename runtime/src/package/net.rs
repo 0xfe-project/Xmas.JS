@@ -42,9 +42,7 @@ impl Drop for Traced {
 }
 
 fn trace_request() -> Option<Traced> {
-    if std::env::var_os("XMAS_PM_TRACE").is_none() {
-        return None;
-    }
+    std::env::var_os("XMAS_PM_TRACE")?;
 
     static TICKER: std::sync::Once = std::sync::Once::new();
     TICKER.call_once(|| {

@@ -113,13 +113,16 @@ pub async fn fetch_package(name: &str) -> Result<Arc<RegistryResponse>> {
     CACHE.get(name.to_compact_string()).await.map_err(Report::msg)
 }
 
+/// The version a requirement resolved to, and the package that version belongs to.
+type Versioned = (Version, Arc<PackageInfo>);
+
 /// Resolve one requirement to the version and package a registry would install.
 ///
 /// Boxed because an `npm:` aliased requirement resolves another requirement inside this one, and
 /// an async function that calls itself needs a heap between the two frames.
 pub fn fetch_versioned_package(
     d: PackageSpecifier,
-) -> Pin<Box<dyn Future<Output = Result<(Version, Arc<PackageInfo>)>> + Send>> {
+) -> Pin<Box<dyn Future<Output = Result<Versioned>> + Send>> {
     Box::pin(fetch_versioned_package_inner(d))
 }
 

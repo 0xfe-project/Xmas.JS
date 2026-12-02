@@ -356,7 +356,12 @@ fn collect_assets_recursive(
 ///
 /// The runtime runs its own worker threads and its own executor, so there is nothing here to
 /// drive: this is a plain blocking call, and the process ends on a signal.
-fn serve(entry: &PathBuf, host: &str, port: u16, workers: Option<usize>) -> anyhow::Result<()> {
+fn serve(
+    entry: &std::path::Path,
+    host: &str,
+    port: u16,
+    workers: Option<usize>,
+) -> anyhow::Result<()> {
     let workers = workers.unwrap_or_else(|| {
         std::thread::available_parallelism()
             .map(|count| count.get())

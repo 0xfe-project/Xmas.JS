@@ -147,7 +147,8 @@ fn main() {
     line("pipe1", ended - started, 20000.0, received);
 
     println!("== allocation control");
-    for (n, size) in [(20_000.0_f64, 4096.0_f64)] {
+    {
+        let (n, size) = (20_000.0_f64, 4096.0_f64);
         h.eval(&format!("__bench.allocate({n}, {size})"))
             .expect("allocate");
         let alloc_us = h.expect_number("__bench.alloc_us");

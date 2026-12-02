@@ -274,7 +274,7 @@ pub fn wrap(
                 scoping
                     .root_unresolved_references()
                     .keys()
-                    .any(|key| key.to_string() == *name)
+                    .any(|key| **key == **name)
             })
             .collect()
     };

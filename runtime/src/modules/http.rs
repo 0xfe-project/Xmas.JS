@@ -93,7 +93,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Rc::clone(&realm_slots),
                         stopped,
                     ));
-                    Ok((bound as f64).into_js(scope)?)
+                    (bound as f64).into_js(scope)
                 },
             )
             .map_err(|error| format!("__http_listen: {error}"))?;
@@ -474,7 +474,7 @@ fn settle(conn: Conn, ready: Result<Answer, String>) -> Conn {
 fn request_headers(conn: &Conn) -> String {
     let mut out = String::new();
     for (name, value) in conn.request_headers().iter() {
-        out.push_str(&name.to_string());
+        out.push_str(name.as_ref());
         out.push('\0');
         // A header the client repeated arrives as several values; join them the way one line
         // would read, so the handler sees one string per name.

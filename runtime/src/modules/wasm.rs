@@ -1002,7 +1002,7 @@ fn to_wasm_value(
     index: u32,
 ) -> Result<wnjr_core::Value, RuntimeError> {
     match value {
-        Value::Int(number) => Ok(wnjr_core::Value::I32(number as i32)),
+        Value::Int(number) => Ok(wnjr_core::Value::I32(number)),
         Value::Float(number) => Ok(wnjr_core::Value::F64(number)),
         Value::Bool(flag) => Ok(wnjr_core::Value::I32(i32::from(flag))),
         _ => Err(type_error(

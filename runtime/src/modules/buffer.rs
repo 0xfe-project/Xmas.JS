@@ -95,7 +95,7 @@ fn encode(text: &str, encoding: &str) -> Result<Vec<u8>, String> {
                 .bytes()
                 .filter(|byte| !byte.is_ascii_whitespace())
                 .collect();
-            if digits.len() % 2 != 0 {
+            if !digits.len().is_multiple_of(2) {
                 return Err("hex length must be even".into());
             }
             let mut out = Vec::with_capacity(digits.len() / 2);
@@ -118,7 +118,9 @@ pub(crate) fn decode(bytes: &[u8], encoding: &str) -> Result<String, String> {
         "latin1" | "ascii" => Ok(bytes.iter().map(|byte| *byte as char).collect()),
         "utf16le" => {
             let units: Vec<u16> = bytes
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
             Ok(String::from_utf16_lossy(&units))

@@ -48,10 +48,10 @@ impl Plan {
             .map(|x| (x.root.name.to_compact_string(), x.root.version.clone()))
             .collect();
         package.iter_all().all(|req| {
-            if let Some(version) = map.get(&req.name) {
-                if let VersionSpecifier::Range(range) = req.version {
-                    return range.satisfies(version);
-                }
+            if let Some(version) = map.get(&req.name)
+                && let VersionSpecifier::Range(range) = req.version
+            {
+                return range.satisfies(version);
             }
             false
         })
@@ -395,10 +395,9 @@ pub fn setup_bins(plan: &Plan) -> Result<()> {
                         script_path.to_str().unwrap(),
                         bin_path.to_str().unwrap(),
                         None,
-                    ) {
-                        if e.kind() != ErrorKind::AlreadyExists {
-                            return Err(e.into());
-                        }
+                    ) && e.kind() != ErrorKind::AlreadyExists
+                    {
+                        return Err(e.into());
                     }
                 }
 

@@ -26,10 +26,10 @@ pub fn watch<'a>(paths: impl IntoIterator<Item = &'a Path>) -> notify::Result<Wa
     // notify calls back on its own thread; a channel is all the hand-off that needs.
     let mut watcher = RecommendedWatcher::new(
         move |result: notify::Result<Event>| {
-            if let Ok(event) = result {
-                if event.kind.is_access() {
-                    let _ = tx.send(event);
-                }
+            if let Ok(event) = result
+                && event.kind.is_access()
+            {
+                let _ = tx.send(event);
             }
         },
         Config::default(),

@@ -425,6 +425,9 @@ impl Drop for Slot {
 
 /// Call the realm's dispatcher. An error here is the dispatcher itself failing (a bug in the JS
 /// half), never the handler throwing: that arrives through __serve_fail.
+// Each argument is one part of the request being handed to JS; a struct built only to carry
+// them across this one call would add a type and no clarity.
+#[allow(clippy::too_many_arguments)]
 fn hand_over(
     driver: &mut Driver,
     state: &Rc<server::State>,
@@ -528,7 +531,7 @@ fn server_error(conn: Conn, message: &str) -> Conn {
 fn request_headers(conn: &Conn) -> String {
     let mut out = String::new();
     for (name, value) in conn.request_headers().iter() {
-        out.push_str(&name.to_string());
+        out.push_str(name.as_ref());
         out.push('\0');
         // A header repeated by the client arrives as several values; join them the way a single
         // header line would read, so the handler sees one string per name.

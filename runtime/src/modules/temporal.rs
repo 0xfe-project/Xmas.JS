@@ -315,7 +315,7 @@ fn duration_of(
 ) -> Result<Duration, RuntimeError> {
     if let Some(slot) = host(scope, value)? {
         if let Slot::Duration(duration) = &*slot {
-            return Ok(duration.clone());
+            return Ok(*duration);
         }
         return Err(type_error(scope, "expected a Temporal.Duration"));
     }
@@ -325,18 +325,28 @@ fn duration_of(
     let Some(object) = object_of(value) else {
         return Err(type_error(scope, "expected a Temporal.Duration"));
     };
-    let mut partial = PartialDuration::default();
-    partial.years = field_number(scope, &object, "years")?.map(|value| value as i64);
-    partial.months = field_number(scope, &object, "months")?.map(|value| value as i64);
-    partial.weeks = field_number(scope, &object, "weeks")?.map(|value| value as i64);
-    partial.days = field_number(scope, &object, "days")?.map(|value| value as i64);
-    partial.hours = field_number(scope, &object, "hours")?.map(|value| value as i64);
-    partial.minutes = field_number(scope, &object, "minutes")?.map(|value| value as i64);
-    partial.seconds = field_number(scope, &object, "seconds")?.map(|value| value as i64);
-    partial.milliseconds = field_number(scope, &object, "milliseconds")?.map(|value| value as i64);
-    partial.microseconds = field_number(scope, &object, "microseconds")?.map(|value| value as i128);
-    partial.nanoseconds = field_number(scope, &object, "nanoseconds")?.map(|value| value as i128);
+    let partial = partial_duration(scope, &object)?;
     Duration::from_partial_duration(partial).map_err(|error| temporal(scope, error))
+}
+
+/// The ten units of a duration-like object, read in this order: each read may run a getter, so
+/// the order is observable.
+fn partial_duration(
+    scope: &mut Scope<'_>,
+    object: &ObjectRef,
+) -> Result<PartialDuration, RuntimeError> {
+    Ok(PartialDuration {
+        years: field_number(scope, object, "years")?.map(|value| value as i64),
+        months: field_number(scope, object, "months")?.map(|value| value as i64),
+        weeks: field_number(scope, object, "weeks")?.map(|value| value as i64),
+        days: field_number(scope, object, "days")?.map(|value| value as i64),
+        hours: field_number(scope, object, "hours")?.map(|value| value as i64),
+        minutes: field_number(scope, object, "minutes")?.map(|value| value as i64),
+        seconds: field_number(scope, object, "seconds")?.map(|value| value as i64),
+        milliseconds: field_number(scope, object, "milliseconds")?.map(|value| value as i64),
+        microseconds: field_number(scope, object, "microseconds")?.map(|value| value as i128),
+        nanoseconds: field_number(scope, object, "nanoseconds")?.map(|value| value as i128),
+    })
 }
 
 fn host(scope: &mut Scope<'_>, value: &Value) -> Result<Option<Rc<Slot>>, RuntimeError> {
@@ -392,7 +402,7 @@ fn whole(
 
 fn now_instant() -> Result<Instant, ()> {
     let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| ())?;
-    Ok(Instant::from_epoch_milliseconds(elapsed.as_millis() as i64).map_err(|_| ())?)
+    Instant::from_epoch_milliseconds(elapsed.as_millis() as i64).map_err(|_| ())
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
@@ -707,7 +717,7 @@ fn arg_plain_time(
     };
     match host(scope, &value)? {
         Some(slot) => match &*slot {
-            Slot::PlainTime(time) => Ok(time.clone()),
+            Slot::PlainTime(time) => Ok(*time),
             _ => Err(type_error(scope, "expected a Temporal.PlainTime")),
         },
         None => match as_text(&value) {
@@ -785,20 +795,21 @@ struct Fields {
 }
 
 fn fields_of(scope: &mut Scope<'_>, object: &ObjectRef) -> Result<Fields, RuntimeError> {
-    let mut fields = Fields::default();
-    fields.year = whole(scope, object, "year", 0)? as i32;
-    fields.month = whole(scope, object, "month", 1)? as u8;
-    fields.day = whole(scope, object, "day", 1)? as u8;
-    fields.hour = whole(scope, object, "hour", 0)? as u8;
-    fields.minute = whole(scope, object, "minute", 0)? as u8;
-    fields.second = whole(scope, object, "second", 0)? as u8;
-    fields.millisecond = whole(scope, object, "millisecond", 0)? as u16;
-    fields.microsecond = whole(scope, object, "microsecond", 0)? as u16;
-    fields.nanosecond = whole(scope, object, "nanosecond", 0)? as u16;
-    fields.calendar = calendar_of(scope, object)?;
-    fields.time_zone = field_text(scope, object, "timeZone")?;
-    fields.offset = field_text(scope, object, "offset")?;
-    Ok(fields)
+    // Field by field in this order: each read may run a getter, so the order is observable.
+    Ok(Fields {
+        year: whole(scope, object, "year", 0)? as i32,
+        month: whole(scope, object, "month", 1)? as u8,
+        day: whole(scope, object, "day", 1)? as u8,
+        hour: whole(scope, object, "hour", 0)? as u8,
+        minute: whole(scope, object, "minute", 0)? as u8,
+        second: whole(scope, object, "second", 0)? as u8,
+        millisecond: whole(scope, object, "millisecond", 0)? as u16,
+        microsecond: whole(scope, object, "microsecond", 0)? as u16,
+        nanosecond: whole(scope, object, "nanosecond", 0)? as u16,
+        calendar: calendar_of(scope, object)?,
+        time_zone: field_text(scope, object, "timeZone")?,
+        offset: field_text(scope, object, "offset")?,
+    })
 }
 
 fn build(scope: &mut Scope<'_>, kind: &str, value: &Value) -> Result<Slot, RuntimeError> {
@@ -881,20 +892,7 @@ fn build(scope: &mut Scope<'_>, kind: &str, value: &Value) -> Result<Slot, Runti
             .map_err(|error| temporal(scope, error))?,
         ),
         "duration" => {
-            let mut partial = PartialDuration::default();
-            partial.years = field_number(scope, &object, "years")?.map(|value| value as i64);
-            partial.months = field_number(scope, &object, "months")?.map(|value| value as i64);
-            partial.weeks = field_number(scope, &object, "weeks")?.map(|value| value as i64);
-            partial.days = field_number(scope, &object, "days")?.map(|value| value as i64);
-            partial.hours = field_number(scope, &object, "hours")?.map(|value| value as i64);
-            partial.minutes = field_number(scope, &object, "minutes")?.map(|value| value as i64);
-            partial.seconds = field_number(scope, &object, "seconds")?.map(|value| value as i64);
-            partial.milliseconds =
-                field_number(scope, &object, "milliseconds")?.map(|value| value as i64);
-            partial.microseconds =
-                field_number(scope, &object, "microseconds")?.map(|value| value as i128);
-            partial.nanoseconds =
-                field_number(scope, &object, "nanoseconds")?.map(|value| value as i128);
+            let partial = partial_duration(scope, &object)?;
             Slot::Duration(
                 Duration::from_partial_duration(partial)
                     .map_err(|error| temporal(scope, error))?,
@@ -930,18 +928,18 @@ fn parse(
             return Ok((*slot).clone());
         }
         // The one conversion between kinds that every from() accepts: an instant into a zone.
-        if kind == "zoned_date_time" {
-            if let Slot::Instant(instant) = &*slot {
-                let zone = match arg_text(scope, options, "timeZone")? {
-                    Some(id) => as_time_zone(scope, &id)?,
-                    None => TimeZone::utc(),
-                };
-                return Ok(Slot::ZonedDateTime(
-                    instant
-                        .to_zoned_date_time_iso(zone)
-                        .map_err(|error| temporal(scope, error))?,
-                ));
-            }
+        if kind == "zoned_date_time"
+            && let Slot::Instant(instant) = &*slot
+        {
+            let zone = match arg_text(scope, options, "timeZone")? {
+                Some(id) => as_time_zone(scope, &id)?,
+                None => TimeZone::utc(),
+            };
+            return Ok(Slot::ZonedDateTime(
+                instant
+                    .to_zoned_date_time_iso(zone)
+                    .map_err(|error| temporal(scope, error))?,
+            ));
         }
         return Err(type_error(
             scope,
@@ -1405,7 +1403,7 @@ fn run(
         (Slot::PlainTime(time), "toPlainDateTime") => {
             let date = arg_plain_date(scope, args, "date")?;
             Slot::PlainDateTime(
-                date.to_plain_date_time(Some(time.clone()))
+                date.to_plain_date_time(Some(*time))
                     .map_err(|error| temporal(scope, error))?,
             )
         }
@@ -1413,7 +1411,7 @@ fn run(
             let zone = arg_time_zone(scope, args)?;
             let date = arg_plain_date(scope, args, "date")?;
             Slot::ZonedDateTime(
-                date.to_zoned_date_time(zone, Some(time.clone()))
+                date.to_zoned_date_time(zone, Some(*time))
                     .map_err(|error| temporal(scope, error))?,
             )
         }
@@ -1598,7 +1596,7 @@ fn run(
                 None => Calendar::default(),
             };
             Slot::ZonedDateTime(
-                ZonedDateTime::try_new_from_instant(instant.clone(), zone, calendar)
+                ZonedDateTime::try_new_from_instant(*instant, zone, calendar)
                     .map_err(|error| temporal(scope, error))?,
             )
         }
@@ -1680,7 +1678,6 @@ fn run(
                         .map_err(|error| temporal(scope, error))?,
                 ),
                 offset: Some(zoned.offset().to_string()),
-                ..Fields::default()
             };
             let merged = merged(scope, args, base)?;
             Slot::ZonedDateTime(
@@ -1977,7 +1974,7 @@ fn zone_read(
             let instant =
                 Instant::try_new(nanos).map_err(|error| temporal(scope, error))?;
             // The offset of an instant in a zone is what a zoned value in that zone carries.
-            let zoned = ZonedDateTime::try_new_from_instant(instant, zone.clone(), Calendar::default())
+            let zoned = ZonedDateTime::try_new_from_instant(instant, *zone, Calendar::default())
                 .map_err(|error| temporal(scope, error))?;
             Ok(big(zoned.offset_nanoseconds() as i128))
         }

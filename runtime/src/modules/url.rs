@@ -33,7 +33,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     _ => None,
                 };
                 let url = match &base {
-                    Some(base) => Url::parse(&base)
+                    Some(base) => Url::parse(base)
                         .and_then(|base| base.join(&input))
                         .map_err(|error| format!("{error}")),
                     None => Url::parse(&input).map_err(|error| format!("{error}")),

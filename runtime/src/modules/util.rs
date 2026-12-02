@@ -230,6 +230,9 @@ fn write_string(out: &mut String, body: &str, quoted: bool, color: bool) {
     }
 }
 
+// The printer's state (colour, visited ancestors, depth, compact) is threaded through the
+// recursion as arguments, the same set walk() and write_promise() take.
+#[allow(clippy::too_many_arguments)]
 fn write_value(
     js: &mut impl Js,
     out: &mut String,
@@ -316,11 +319,12 @@ fn write_value(
     let is_array = js.is_array_object(object)?;
     // LLRT only names the class for objects that are not arrays, and Node
     // does not name a plain Array or Object either.
-    if let Some(name) = class_name.as_deref() {
-        if !is_array && !matches!(name, "" | "Object" | "Array") {
-            out.push_str(name);
-            out.push(SPACING);
-        }
+    if let Some(name) = class_name.as_deref()
+        && !is_array
+        && !matches!(name, "" | "Object" | "Array")
+    {
+        out.push_str(name);
+        out.push(SPACING);
     }
     let is_array = is_array || class_name.as_deref().map(is_typed_array).unwrap_or(false);
 
@@ -418,6 +422,8 @@ fn is_typed_array(name: &str) -> bool {
     )
 }
 
+// See write_value: the same threaded printer state, plus whether this is an array.
+#[allow(clippy::too_many_arguments)]
 fn write_members(
     js: &mut impl Js,
     out: &mut String,
