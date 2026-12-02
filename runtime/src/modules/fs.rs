@@ -757,8 +757,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         use std::os::unix::fs::PermissionsExt;
                         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits))
                     };
+                    // Windows has no mode bits to set; the mode is still parsed, so a bad one throws.
                     #[cfg(not(unix))]
-                    let outcome = std::fs::metadata(&path).map(|_| ());
+                    let outcome = {
+                        let _ = bits;
+                        std::fs::metadata(&path).map(|_| ())
+                    };
                     match outcome {
                         Ok(()) => Ok(Value::Undefined),
                         Err(error) => Err(throw(scope, &describe(&error))),
@@ -1117,8 +1121,20 @@ fn close_fd(fd: i32) -> std::io::Result<()> {
 
 #[cfg(unix)]
 fn sync_fd(fd: i32, data_only: bool) -> std::io::Result<()> {
-    let result = unsafe { if data_only { libc::fdatasync(fd) } else { libc::fsync(fd) } };
+    let result = if data_only { datasync(fd) } else { unsafe { libc::fsync(fd) } };
     if result < 0 { Err(last_error()) } else { Ok(()) }
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn datasync(fd: i32) -> i32 {
+    unsafe { libc::fdatasync(fd) }
+}
+
+/// Apple has no fdatasync. F_FULLFSYNC is what std's `sync_data` and libuv use there; a filesystem
+/// that does not support it gets a plain fsync, as libuv does.
+#[cfg(target_vendor = "apple")]
+fn datasync(fd: i32) -> i32 {
+    unsafe { if libc::fcntl(fd, libc::F_FULLFSYNC) == 0 { 0 } else { libc::fsync(fd) } }
 }
 
 #[cfg(unix)]

@@ -1,6 +1,6 @@
 //! Exec command implementation.
 
-use color_eyre::eyre::{eyre, ContextCompat, Result};
+use color_eyre::eyre::{ContextCompat, Result};
 use compact_str::ToCompactString;
 use rand::distributions::Alphanumeric;
 use rand::Rng;
@@ -137,7 +137,7 @@ pub fn exec_with_args(
         // only when the command could not be run at all.
         use std::os::unix::process::CommandExt;
         let error = Command::new(exe).args(&args[1..]).envs(env).exec();
-        Err(eyre!(
+        Err(color_eyre::eyre::eyre!(
             "Failed to execute {}: {}",
             exe.to_string_lossy(),
             error
