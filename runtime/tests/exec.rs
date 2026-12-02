@@ -132,6 +132,61 @@ fn a_timeout_kills_the_command() {
 }
 
 #[test]
+fn a_preset_timeout_given_as_a_string_kills_the_command() {
+    let mut h = harness();
+    h.eval(
+        r#"(async () => {
+            const started = Date.now();
+            try {
+                await $({ timeout: '200ms' })`sleep 30`;
+                globalThis.result = 'no throw';
+            } catch (error) {
+                globalThis.result = error.name + ':' + (error.message.indexOf('timed out after 200ms') >= 0);
+            }
+            globalThis.elapsed = Date.now() - started;
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(result)"), "ProcessError:true");
+    assert!(
+        h.expect_number("elapsed") < 3_000.0,
+        "the string timeout did not stop the command"
+    );
+}
+
+#[test]
+fn a_timeout_that_is_not_a_duration_is_an_error() {
+    let mut h = harness();
+    h.eval(
+        r#"(() => {
+            const tries = [
+                () => $({ timeout: 'soon' }),
+                () => $({ timeout: '5 parsecs' }),
+                () => { $.timeout = '1.2.3s'; },
+                () => $`true`.timeout('later'),
+            ];
+            globalThis.result = tries.map((attempt) => {
+                try {
+                    attempt();
+                    return 'accepted';
+                } catch (error) {
+                    return error.name;
+                }
+            }).join(',');
+            globalThis.left = String($.timeout);
+        })();"#,
+    )
+    .expect("run");
+    assert_eq!(
+        h.expect_text("String(result)"),
+        "TypeError,TypeError,TypeError,TypeError"
+    );
+    assert_eq!(h.expect_text("String(left)"), "undefined");
+}
+
+#[test]
 fn a_command_runs_where_it_was_told_to() {
     let directory = std::env::temp_dir();
     let quoted = format!("'{}'", directory.to_string_lossy().replace('\'', "\\'"));
@@ -420,6 +475,68 @@ fn echo_sleep_and_retry_do_what_they_say() {
 }
 
 #[test]
+fn retry_runs_the_callback_when_a_backoff_comes_second() {
+    let mut h = harness();
+    h.eval(
+        r#"(async () => {
+            const results = [];
+            // expBackoff() as the delay: one failure, so one pause of a second.
+            let calls = 0;
+            const started = Date.now();
+            const value = await retry(3, expBackoff(), () => {
+                calls += 1;
+                if (calls < 2) throw new Error('not yet ' + calls);
+                return 'second';
+            });
+            results.push([value, calls, Date.now() - started >= 900].join(':'));
+            // A function of our own, asked once per pause.
+            calls = 0;
+            const asked = [];
+            const own = await retry(4, (attempt) => { asked.push(attempt); return 1; }, async () => {
+                calls += 1;
+                if (calls < 3) throw new Error('not yet ' + calls);
+                return 'third';
+            });
+            results.push([own, calls, asked.join(',')].join(':'));
+            // A duration string and a plain number.
+            calls = 0;
+            const text = await retry(3, '1ms', () => {
+                calls += 1;
+                if (calls < 3) throw new Error('not yet');
+                return 'string';
+            });
+            results.push([text, calls].join(':'));
+            calls = 0;
+            const number = await retry(2, 0, () => {
+                calls += 1;
+                if (calls < 2) throw new Error('not yet');
+                return 'number';
+            });
+            results.push([number, calls].join(':'));
+            // Out of attempts: the last error is the one thrown.
+            calls = 0;
+            try {
+                await retry(3, () => 1, () => {
+                    calls += 1;
+                    throw new Error('failure ' + calls);
+                });
+                results.push('no throw');
+            } catch (error) {
+                results.push([error.message, calls].join(':'));
+            }
+            globalThis.seen = results.join('/');
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(
+        h.expect_text("String(seen)"),
+        "second:2:true/third:3:0,1/string:3/number:2/failure 3:3"
+    );
+}
+
+#[test]
 fn every_entry_point_is_a_module_and_there_is_no_shared_object() {
     let mut h = harness();
     // No shared runtime object: every entry point is a module now, and this one is gone for good.
@@ -461,4 +578,82 @@ fn every_entry_point_is_a_module_and_there_is_no_shared_object() {
     // Another project's name stays unresolvable.
     let refused = h.module("zx-user", "import { $ } from 'zx'; export const value = 1;");
     assert!(refused.is_err(), "zx resolved as a module: {refused:?}");
+}
+
+#[test]
+fn spinner_is_silent_when_stderr_is_not_a_terminal() {
+    let mut h = harness();
+    // The check the spinner reads is the host's own: __process_isatty exists and gave a boolean.
+    h.eval(
+        "globalThis.probe = [typeof __process_isatty, typeof process.stderr.isTTY, \
+         String(process.stderr.isTTY === __process_isatty(2))].join('/');",
+    )
+    .expect("probe");
+    assert_eq!(h.expect_text("String(probe)"), "function/boolean/true");
+
+    h.eval(
+        r#"(async () => {
+            const written = [];
+            const write = process.stderr.write;
+            const was = process.stderr.isTTY;
+            process.stderr.isTTY = false;
+            process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+            try {
+                const value = await spinner('working', async () => { await sleep(250); return 'v'; });
+                const bare = await spinner(() => 'w');
+                globalThis.seen = [value, bare, written.length].join('/');
+            } catch (error) {
+                globalThis.seen = 'threw: ' + error;
+            } finally {
+                process.stderr.write = write;
+                process.stderr.isTTY = was;
+            }
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(seen)"), "v/w/0");
+}
+
+#[test]
+fn spinner_draws_when_stderr_is_a_terminal() {
+    let mut h = harness();
+    // A stand-in process whose stderr says it is a terminal: the spinner must ask it, draw frames,
+    // and clear its line when the callback settles.
+    h.eval(
+        r#"(async () => {
+            const real = globalThis.process;
+            const written = [];
+            let asked = 0;
+            globalThis.process = {
+                env: {},
+                platform: real.platform,
+                stderr: {
+                    get isTTY() { asked += 1; return true; },
+                    write(chunk) { written.push(String(chunk)); return true; },
+                },
+            };
+            try {
+                const value = await spinner('busy', async () => { await sleep(250); return 'v'; });
+                const all = written.join('');
+                globalThis.seen = [
+                    value,
+                    asked > 0,
+                    written.length >= 2,
+                    all.startsWith('\r- busy'),
+                    all.includes('\r\\ busy'),
+                    all.endsWith('\r      \r'),
+                ].join('/');
+            } catch (error) {
+                globalThis.seen = 'threw: ' + error;
+            } finally {
+                globalThis.process = real;
+            }
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(seen)"), "v/true/true/true/true/true");
 }

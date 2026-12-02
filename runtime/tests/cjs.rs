@@ -142,3 +142,41 @@ fn a_computed_require_says_why_it_fails() {
     ]);
     assert_eq!(body, "MODULE_NOT_FOUND:true");
 }
+
+#[test]
+fn create_require_loads_a_cjs_file_json_and_a_package() {
+    let entry = "import { createRequire } from 'node:module';\n\
+        const require = createRequire(import.meta.url);\n\
+        const lib = require('./lib.cjs');\n\
+        const data = require('./data.json');\n\
+        const pkg = require('pkg');\n\
+        const esm = require('./esm.mjs');\n\
+        const path = require('node:path');\n\
+        export default { fetch() { return new Response([lib.name, lib.file.endsWith('lib.cjs'), data.list.length, pkg, esm.value, path.join('a', 'b'), require.resolve('./lib.cjs').endsWith('/lib.cjs')].join('|')); } };\n";
+    let body = answered(&[
+        ("app.mjs", entry),
+        ("app.ts", "export { default } from './app.mjs';\n"),
+        ("lib.cjs", "exports.name = 'lib';\nexports.file = __filename;\n"),
+        ("data.json", "{ \"list\": [1, 2, 3] }"),
+        ("esm.mjs", "export const value = 'esm';\n"),
+        ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"exports\": { \".\": { \"import\": \"./esm.mjs\", \"require\": \"./main.js\" } } }"),
+        ("node_modules/pkg/main.js", "module.exports = 'pkg-cjs';"),
+        ("node_modules/pkg/esm.mjs", "export default 'pkg-esm';"),
+    ]);
+    assert_eq!(body, "lib|true|3|pkg-cjs|esm|a/b|true");
+}
+
+#[test]
+fn create_require_works_under_any_name_and_with_a_url() {
+    let entry = "import * as module from 'node:module';\n\
+        const load = module.createRequire(new URL(import.meta.url));\n\
+        const add = load('./add.js');\n\
+        let missing = null;\n\
+        try { load('./nowhere.js'); } catch (error) { missing = error.code; }\n\
+        export default { fetch() { return new Response(add(2, 3) + '|' + missing); } };\n";
+    let body = answered(&[
+        ("app.ts", entry),
+        ("add.js", "module.exports = (a, b) => a + b;\n"),
+    ]);
+    assert_eq!(body, "5|MODULE_NOT_FOUND");
+}

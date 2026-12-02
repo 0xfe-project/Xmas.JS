@@ -325,6 +325,8 @@ pub async fn execute_plan(plan: Plan) -> Result<()> {
     pool.run().await
 }
 
+// Its one caller (the bin links in `setup_bins`) is unix-only; windows writes shims there instead.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn symlink(target: &str, path: &str, type_value: Option<String>) -> io::Result<()> {
     #[cfg(unix)]
     {

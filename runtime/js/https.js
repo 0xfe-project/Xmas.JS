@@ -31,15 +31,27 @@
   /**
    * https.request(url[, options][, callback]), and https.request(options[, callback]) - the same
    * arguments, folded the same way, as node:http's: the url becomes options and the options given
-   * beside it override any field of it. Only the default protocol differs.
+   * beside it override any field of it. Only the defaults differ.
    */
   function request(input, options, callback) {
     [options, callback] = http.__clientArgs(input, options, callback);
     refuseInsecure(options);
-    if (options.protocol === undefined) {
-      options = { ...options, protocol: 'https:' };
+    return http.request(secure(options), callback);
+  }
+
+  /**
+   * Options without a protocol are an https request on 443 (or their defaultPort), as in Node.
+   * node:http's own default is http: on 80, so the defaults are filled in here, on a copy, and
+   * node:http keeps its own. A url string or URL has already been folded into options carrying
+   * its scheme.
+   */
+  function secure(options) {
+    const protocol = options.protocol === undefined || options.protocol === null ? 'https:' : options.protocol;
+    const target = { ...options, protocol };
+    if (protocol === 'https:' && (options.port === undefined || options.port === null)) {
+      target.port = options.defaultPort ?? 443;
     }
-    return http.request(options, callback);
+    return target;
   }
 
   function get(input, options, callback) {

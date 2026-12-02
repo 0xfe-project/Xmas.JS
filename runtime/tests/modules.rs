@@ -274,6 +274,7 @@ fn abort_signal_any_and_timeout() {
     assert_eq!(h.expect_text("timeoutFired"), "AbortError");
 }
 
+#[test]
 fn url_parses_absolute_and_relative() {
     let mut h = Harness::with_modules();
     h.eval(
@@ -380,6 +381,56 @@ fn buffer_string_round_trip_in_encodings() {
     assert_eq!(h.expect_text("b64"), "aGk=");
     assert_eq!(h.expect_text("fromB64"), "hi");
     assert_eq!(h.expect_number("latin"), 255.0);
+}
+
+/// base64url is not base64: `-` and `_` for `+` and `/`, and no `=` padding. The expected strings
+/// are what Node prints for the same bytes.
+#[test]
+fn buffer_base64url_is_url_safe_and_unpadded() {
+    let mut h = Harness::with_modules();
+    h.eval(
+        "const hex = (buf) => buf.toString('hex');
+         const three = Buffer.from([0xfb, 0xff, 0xbf]);
+         const two = Buffer.from([0xfb, 0xff]);
+         const one = Buffer.from([0xfb]);
+         globalThis.b64 = [three, two, one].map((b) => b.toString('base64')).join(' ');
+         globalThis.url = [three, two, one].map((b) => b.toString('base64url')).join(' ');
+         globalThis.urlUpper = two.toString('BASE64URL');
+         globalThis.trip = [three, two, one, Buffer.from('any carnal pleasure.')]
+           .every((b) => Buffer.from(b.toString('base64url'), 'base64url').equals(b));
+         globalThis.padded = hex(Buffer.from('-_8=', 'base64url'));
+         globalThis.unpadded = hex(Buffer.from('-_8', 'base64url'));
+         globalThis.urlInBase64 = hex(Buffer.from('-_8', 'base64'));
+         globalThis.base64InUrl = hex(Buffer.from('+/8=', 'base64url'));
+         globalThis.lengths = [
+           Buffer.byteLength('-_-_', 'base64url'),
+           Buffer.byteLength('-_8', 'base64url'),
+           Buffer.byteLength('-w', 'base64url'),
+           Buffer.byteLength('+/8=', 'base64'),
+         ].join(',');
+         globalThis.filled = hex(Buffer.alloc(5, '-_8', 'base64url'));
+         const target = Buffer.alloc(5);
+         globalThis.written = target.write('-_-_', 1, 'base64url');
+         globalThis.afterWrite = hex(target);
+         globalThis.clipped = Buffer.alloc(2).write('-_-_', 'base64url');
+         globalThis.wideCut = Buffer.alloc(2).write('\\u4e2d');",
+    )
+    .unwrap();
+    assert_eq!(h.expect_text("b64"), "+/+/ +/8= +w==");
+    assert_eq!(h.expect_text("url"), "-_-_ -_8 -w");
+    assert_eq!(h.expect_text("urlUpper"), "-_8");
+    assert_eq!(h.expect_number("trip ? 1 : 0"), 1.0);
+    assert_eq!(h.expect_text("padded"), "fbff");
+    assert_eq!(h.expect_text("unpadded"), "fbff");
+    assert_eq!(h.expect_text("urlInBase64"), "fbff");
+    assert_eq!(h.expect_text("base64InUrl"), "fbff");
+    assert_eq!(h.expect_text("lengths"), "3,2,1,2");
+    assert_eq!(h.expect_text("filled"), "fbfffbfffb");
+    assert_eq!(h.expect_number("written"), 3.0);
+    assert_eq!(h.expect_text("afterWrite"), "00fbffbf00");
+    assert_eq!(h.expect_number("clipped"), 2.0);
+    // A UTF-8 character that does not fit is not written in part.
+    assert_eq!(h.expect_number("wideCut"), 0.0);
 }
 
 #[test]
@@ -1601,8 +1652,11 @@ fn tty_reports_descriptors_and_streams() {
                return typeof stream.isTTY + '|' + typeof stream.columns + '|' + stream.fd;
              };
              export const terminal = () => {
+               // The default depth comes from TERM and friends, which the machine running the
+               // tests decides; a depth given to the stream is what hasColors has to answer from.
                const stream = new WriteStream(2);
-               return typeof stream.getColorDepth() + '|' + stream.hasColors(16);
+               const four = new WriteStream(2, { colorDepth: 4 });
+               return typeof stream.getColorDepth() + '|' + four.hasColors(16) + '|' + four.hasColors(256);
              };
              export const input = () => {
                const stream = new ReadStream(0);
@@ -1613,7 +1667,7 @@ fn tty_reports_descriptors_and_streams() {
     for (name, want) in [
         ("kinds", "boolean|false|function"),
         ("out", "boolean|number|2"),
-        ("terminal", "number|true"),
+        ("terminal", "number|true|false"),
     ] {
         let value = h.call(&ns, name, &[]).unwrap();
         assert_eq!(text_of(&value).as_deref(), Some(want), "{name}");

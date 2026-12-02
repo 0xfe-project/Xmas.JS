@@ -77,6 +77,12 @@ impl Modules {
         self.native.borrow().contains(name)
     }
 
+    /// Every name the engine defines itself, in order. The type definitions in types/ are checked
+    /// against this list (runtime/tests/types.rs).
+    pub fn native_names(&self) -> Vec<String> {
+        self.native.borrow().iter().cloned().collect()
+    }
+
     /// Makes `exports` importable as `name` before the engine is free to define it.
     ///
     /// From here on the name means these values for this driver: a package of the same name on disk

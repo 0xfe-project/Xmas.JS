@@ -1,0 +1,22 @@
+{
+  "name": "xmas-types",
+  "version": "0.10.0",
+  "description": "TypeScript definitions for the Xmas.JS runtime: its globals and every built-in module (node:*, xmas:*, cloudflare:sockets)",
+  "license": "MIT",
+  "types": "index.d.ts",
+  "files": [
+    "index.d.ts",
+    "test-globals.d.ts",
+    "globals/",
+    "modules/",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "typescript": ">=6.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  }
+}
