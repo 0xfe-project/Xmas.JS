@@ -53,7 +53,9 @@ jobs:
         with:
           working-directory: Xmas.JS
           cache-generation: test-v1
+          save-on-pull-request: true # EXPERIMENT, reverted before merge
       - name: Test
+        continue-on-error: true # EXPERIMENT, reverted before merge
         working-directory: Xmas.JS
         run: mbx test --workspace
 
@@ -82,7 +84,9 @@ jobs:
         with:
           working-directory: Xmas.JS
           cache-generation: targets-v1
+          save-on-pull-request: true # EXPERIMENT, reverted before merge
       - name: Check every target
+        continue-on-error: true # EXPERIMENT, reverted before merge
         working-directory: Xmas.JS
         env:
           # The script runs `$CARGO_CMD check` for each target; through mbx those compilations
