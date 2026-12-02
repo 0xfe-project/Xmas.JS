@@ -1,0 +1,194 @@
+name: Release
+
+# A `v*` tag builds `xmas` for every platform we ship and publishes it as a GitHub Release.
+#
+#   vX.Y.Z        -> a release, marked latest
+#   vX.Y.Z-rc.N   -> a pre-release, never marked latest
+#
+# Any other tag shape, or a tag whose X.Y.Z is not the version in Cargo.toml, fails the run
+# before anything is built.
+#
+# Running it by hand (workflow_dispatch) builds and packages every target without releasing
+# anything. On master that is also what fills the cargo cache the tag builds restore from: a cache
+# saved under one tag is invisible to every other tag, but one saved on the default branch is
+# visible to all of them.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: check the tag against Cargo.toml
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.tag.outputs.name }}
+      prerelease: ${{ steps.tag.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Parse the tag
+        id: tag
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          manifest=$(sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          if [ -z "$manifest" ]; then
+            echo "::error::could not read the package version from Cargo.toml"
+            exit 1
+          fi
+
+          if [ "$REF_TYPE" != tag ]; then
+            # A dry run: name the packages after the commit, release nothing.
+            echo "name=dev-${SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "dry run of $manifest at ${SHA::7}"
+            exit 0
+          fi
+
+          if [[ "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
+            version=${BASH_REMATCH[1]}
+            rc=${BASH_REMATCH[2]}
+          else
+            echo "::error::tag $REF_NAME is neither vX.Y.Z nor vX.Y.Z-rc.N"
+            exit 1
+          fi
+
+          if [ "$version" != "$manifest" ]; then
+            echo "::error::tag $REF_NAME is version $version, but Cargo.toml says $manifest"
+            exit 1
+          fi
+
+          echo "name=$REF_NAME" >> "$GITHUB_OUTPUT"
+          if [ -n "$rc" ]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "$REF_NAME: release candidate of $version"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "$REF_NAME: release of $version"
+          fi
+
+  build:
+    name: build / ${{ matrix.target }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Every target is built on a runner of its own kind: no cross, no foreign linker. The
+          # linux runners are the oldest ubuntu GitHub still offers, so the binary asks for the
+          # oldest glibc it can.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    steps:
+      # Every dependency, the engine and wnjr included, is a registry or pinned git dependency,
+      # so the repository builds on its own: nothing has to be checked out beside it.
+      - uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: stable
+          target: ${{ matrix.target }}
+          # The release profile is fat LTO; the dependencies are what is worth keeping.
+          cache-key: release-${{ matrix.target }}
+          # Only master writes the cache: a tag's cache could never be read by another tag.
+          cache-save-if: ${{ github.ref == 'refs/heads/master' }}
+          # The toolchain action turns warnings into errors by default; a release is not where
+          # a new lint should stop the build.
+          rustflags: ''
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Smoke test
+        shell: bash
+        run: ./target/${{ matrix.target }}/release/xmas --version
+
+      - name: Package
+        id: package
+        shell: bash
+        env:
+          NAME: ${{ needs.version.outputs.name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          stem="xmas-$NAME-$TARGET"
+          mkdir -p "dist/$stem"
+          cp README.md "dist/$stem/"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "../target/$TARGET/release/xmas.exe" "$stem/"
+            7z a -tzip "$stem.zip" "$stem" > /dev/null
+            echo "file=$stem.zip" >> "$GITHUB_OUTPUT"
+          else
+            cp "../target/$TARGET/release/xmas" "$stem/"
+            tar czf "$stem.tar.gz" "$stem"
+            echo "file=$stem.tar.gz" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/${{ steps.package.outputs.file }}
+          if-no-files-found: error
+
+  release:
+    name: publish the release
+    needs: [version, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$PRERELEASE" = true ]; then
+            kind=(--prerelease --latest=false)
+          else
+            kind=(--latest)
+          fi
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "Xmas.JS $TAG" \
+            --generate-notes \
+            "${kind[@]}" \
+            -- *

@@ -105,6 +105,20 @@ cargo build --release      # needs a recent nightly Rust, no C compiler
 ./target/release/xmas --help
 ```
 
+### TypeScript types
+
+`xmas-types` (in [types/](types/README.md)) declares every global and built-in module, `node:*` and
+`xmas:*`, as Xmas.JS implements them. Install it from the `types` branch and list it in
+`compilerOptions.types`; do not install `@types/node` next to it:
+
+```bash
+pnpm add -D xmas-types@github:LemonHX/Xmas.JS#types   # or: bun add -d ...; npm i -D --allow-git=root ...
+```
+
+```jsonc
+{ "compilerOptions": { "lib": ["esnext"], "types": ["xmas-types"] } }
+```
+
 ## Commands
 
 ```

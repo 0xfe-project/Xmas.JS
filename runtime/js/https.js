@@ -30,19 +30,28 @@
 
   /**
    * https.request(url[, options][, callback]), and https.request(options[, callback]) - the same
-   * arguments, and the same answer, as node:http's. node:http takes (input, callback) and reads the
-   * headers off the options object, so a url and an options object are folded into one here.
+   * arguments, folded the same way, as node:http's: the url becomes options and the options given
+   * beside it override any field of it. Only the defaults differ.
    */
   function request(input, options, callback) {
-    if (typeof options === 'function') {
-      callback = options;
-      options = undefined;
+    [options, callback] = http.__clientArgs(input, options, callback);
+    refuseInsecure(options);
+    return http.request(secure(options), callback);
+  }
+
+  /**
+   * Options without a protocol are an https request on 443 (or their defaultPort), as in Node.
+   * node:http's own default is http: on 80, so the defaults are filled in here, on a copy, and
+   * node:http keeps its own. A url string or URL has already been folded into options carrying
+   * its scheme.
+   */
+  function secure(options) {
+    const protocol = options.protocol === undefined || options.protocol === null ? 'https:' : options.protocol;
+    const target = { ...options, protocol };
+    if (protocol === 'https:' && (options.port === undefined || options.port === null)) {
+      target.port = options.defaultPort ?? 443;
     }
-    const settings = options !== null && typeof options === 'object' ? options : {};
-    const optionsish = input !== null && typeof input === 'object' && !(input instanceof URL);
-    refuseInsecure(optionsish ? input : settings);
-    const target = optionsish ? input : { url: String(input), ...settings };
-    return http.request(target, callback);
+    return target;
   }
 
   function get(input, options, callback) {
