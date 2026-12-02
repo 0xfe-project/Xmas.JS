@@ -524,3 +524,81 @@ fn every_entry_point_is_a_module_and_there_is_no_shared_object() {
     let refused = h.module("zx-user", "import { $ } from 'zx'; export const value = 1;");
     assert!(refused.is_err(), "zx resolved as a module: {refused:?}");
 }
+
+#[test]
+fn spinner_is_silent_when_stderr_is_not_a_terminal() {
+    let mut h = harness();
+    // The check the spinner reads is the host's own: __process_isatty exists and gave a boolean.
+    h.eval(
+        "globalThis.probe = [typeof __process_isatty, typeof process.stderr.isTTY, \
+         String(process.stderr.isTTY === __process_isatty(2))].join('/');",
+    )
+    .expect("probe");
+    assert_eq!(h.expect_text("String(probe)"), "function/boolean/true");
+
+    h.eval(
+        r#"(async () => {
+            const written = [];
+            const write = process.stderr.write;
+            const was = process.stderr.isTTY;
+            process.stderr.isTTY = false;
+            process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+            try {
+                const value = await spinner('working', async () => { await sleep(250); return 'v'; });
+                const bare = await spinner(() => 'w');
+                globalThis.seen = [value, bare, written.length].join('/');
+            } catch (error) {
+                globalThis.seen = 'threw: ' + error;
+            } finally {
+                process.stderr.write = write;
+                process.stderr.isTTY = was;
+            }
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(seen)"), "v/w/0");
+}
+
+#[test]
+fn spinner_draws_when_stderr_is_a_terminal() {
+    let mut h = harness();
+    // A stand-in process whose stderr says it is a terminal: the spinner must ask it, draw frames,
+    // and clear its line when the callback settles.
+    h.eval(
+        r#"(async () => {
+            const real = globalThis.process;
+            const written = [];
+            let asked = 0;
+            globalThis.process = {
+                env: {},
+                platform: real.platform,
+                stderr: {
+                    get isTTY() { asked += 1; return true; },
+                    write(chunk) { written.push(String(chunk)); return true; },
+                },
+            };
+            try {
+                const value = await spinner('busy', async () => { await sleep(250); return 'v'; });
+                const all = written.join('');
+                globalThis.seen = [
+                    value,
+                    asked > 0,
+                    written.length >= 2,
+                    all.startsWith('\r- busy'),
+                    all.includes('\r\\ busy'),
+                    all.endsWith('\r      \r'),
+                ].join('/');
+            } catch (error) {
+                globalThis.seen = 'threw: ' + error;
+            } finally {
+                globalThis.process = real;
+            }
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(seen)"), "v/true/true/true/true/true");
+}

@@ -548,10 +548,13 @@
       text = '';
     }
     if (typeof job !== 'function') throw new TypeError('spinner wants a callback');
-    const frames = ['-', '\\\\', '|', '/'];
+    const frames = ['-', '\\', '|', '/'];
+    // process.stderr.isTTY is what the host's __process_isatty(2) answered when process was set
+    // up; it is read here, on every call, so a script (or a test) that replaces it is heard.
     const interactive = typeof process === 'object' && process !== null
       && process.env !== undefined && process.env.CI === undefined
-      && typeof __is_tty === 'function' && __is_tty(2);
+      && process.stderr !== undefined && process.stderr !== null
+      && process.stderr.isTTY === true;
     if (!interactive) return job();
     let frame = 0;
     const draw = () => {
