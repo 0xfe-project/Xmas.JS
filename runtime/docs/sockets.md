@@ -1,28 +1,59 @@
 # sockets
 
 connect() from the WinterCG sockets proposal, spelled the way cloudflare:sockets
-spells it, plus UDPSocket for the datagram side. Two names, one function: import
-{ connect } from 'cloudflare:sockets' and from 'sockets'.
+spells it, plus listen() for the accepting side and UDPSocket for the datagram
+side. Three names, one module, importable under two specifiers: `sockets` and
+`cloudflare:sockets` (there is no `node:` alias; this is not a Node module).
 
-    const socket = connect({ hostname: 'example.com', port: 80 });
+    import { connect, listen } from 'sockets';
+
+    const server = listen({ hostname: '127.0.0.1', port: 0 });
+    const { localPort } = await server.opened;
+
+    const socket = connect({ hostname: '127.0.0.1', port: localPort });
+    const peer = await server.accept();
+
     const writer = socket.writable.getWriter();
-    await writer.write(new Uint8Array([...]));
-    const reader = socket.readable.getReader();
-    const { value, done } = await reader.read();
+    await writer.write(new TextEncoder().encode('ping'));
+    const { value } = await peer.readable.getReader().read();
+    console.log(new TextDecoder().decode(value)); // ping
+
     await socket.close();
     await socket.closed;
+    await peer.close();
+    await server.close();
 
-A Socket is readable, writable, opened, closed, close() and startTls().
+A Socket from connect() is readable, writable, opened, closed, close() and
+startTls(). It is a plain object, not a class.
+
+## Addresses
+
+connect() and listen() take the same address object, one of:
+
+- `{ hostname, port }` - TCP. hostname is resolved first (see below). port is an
+  integer from 1 to 65535 for connect(), and from 0 to 65535 for listen(), where
+  0 asks the kernel for a free one.
+- `{ path }` - a Unix domain socket at that filesystem path. Unix only: on
+  Windows the call is accepted and opened rejects with "named pipes are not
+  supported on Windows yet".
+
+Giving both path and hostname, or neither, is a TypeError at the call, as is a
+port out of range. A string such as "host:port" is not accepted.
+
+The second argument is an options object; the only option read is
+`secureTransport`, and anything other than `'off'` (or leaving it out) is
+refused with a TypeError. `allowHalfOpen` and the rest of the proposal's
+options are not read.
 
 ## Why this and not node:net
 
-node:net, node:tls, node:http, node:dgram, node:dns and node:intl were dropped
-from the plan. They are the part of Node where every platform difference, every
-deprecation and every piece of hidden state lives, and this runtime is not
-trying to be a Node host. What a script actually wants when it reaches for a
-socket is a connection it can read and write bytes on, and that is what the
-WinterCG proposal describes. Server work and the http layer are built here, on
-top of this, not on a Node-compatible net module.
+node:net is here too (js/net.js), as an EventEmitter and Duplex on the same
+native socket table, for code that was written against Node. This module is the
+other door: what a script actually wants when it reaches for a socket is a
+connection it can read and write bytes on, and that is what the WinterCG
+proposal describes. Two web streams and two promises, no events, no hidden
+state. node:tls resolves but refuses to connect; there is no node:dgram, and
+UDPSocket below is the datagram answer instead.
 
 ## Shape
 
@@ -42,22 +73,85 @@ Both are gated on opened, so a write issued immediately after connect() waits fo
 the connection instead of failing.
 
 A refused connection rejects opened, and the two streams then reject on use.
-opened reports remoteAddress and localAddress, the two ends of this connection.
+opened resolves with `{ remoteAddress, localAddress }`, the two ends of this
+connection. Over TCP both are `"ip:port"` strings (`"127.0.0.1:8080"`); over a
+Unix socket remoteAddress is the path and localAddress is the client's own path,
+which is usually `""` because a connecting socket is unnamed.
 
 writable.close() is a half close: the other side sees the end of the body and
 whatever it still sends stays readable. socket.close() shuts both directions down
 and resolves closed. Reaching the end of the readable side resolves closed as
 well, so a script waiting on closed hears about a peer that hung up.
 
-Name resolution is smol's, on a blocking thread. That is why there is no dns
-module underneath: one call to connect is the whole story.
+Name resolution is smol's, on a blocking thread, and every address the name
+resolves to is tried in turn until one connects (or, for listen(), binds). That
+is why there is no dns module underneath: one call to connect is the whole story.
+
+startTls() returns a rejected promise (TypeError "startTls is not supported");
+it does not throw.
+
+## listen()
+
+    import { listen } from 'sockets';
+
+    const server = listen({ hostname: '127.0.0.1', port: 0 });
+    const { localAddress, localPort } = await server.opened;
+    console.log(`listening on ${localAddress}:${localPort}`);
+
+    for (;;) {
+      const connection = await server.accept();
+      if (connection === null) break; // the listener was closed
+      const writer = connection.writable.getWriter();
+      await writer.write(new TextEncoder().encode('hello ' + connection.remoteAddress + '\n'));
+      await connection.close();
+      server.close(); // one connection is enough for this example
+    }
+
+A listener is accept(), opened, closed and close().
+
+opened resolves once the address is bound: `{ localAddress, localPort }` for TCP,
+with the address and the port as separate fields (localPort is the real one when
+0 was asked for), and `{ localAddress }` for a path, where localAddress is the
+path. A failed bind rejects opened. Binding a path removes whatever file is
+already there first, so a socket file left behind by an earlier run does not
+make the bind fail - and neither does any other file at that path.
+
+accept() waits for the next connection and resolves with it, or with null once
+the listener has been closed: a pending accept() is woken by close() and hears
+null, which is what ends the loop above. An accepted connection is readable,
+writable, remoteAddress, localAddress and close(). It has no opened (it is
+already open), no closed and no startTls. Over TCP remoteAddress and localAddress
+are `"ip:port"` strings; over a Unix socket remoteAddress is the peer's path, or
+`"(unnamed)"` for the usual unnamed client, and localAddress is the listening
+path.
+
+The streams behave like a connect() socket's: a read is a pull, writable.close()
+is a half close, and reaching the end of readable closes the connection.
+
+server.close() stops accepting and resolves closed. Connections already
+accepted stay open; each is closed on its own.
 
 ## UDPSocket
 
-    const socket = new UDPSocket({ remoteAddress: '1.1.1.1', remotePort: 53 });
-    const writer = socket.writable.getWriter();
-    await writer.write(question);
-    const answer = await socket.readable.getReader().read();
+    import { UDPSocket } from 'sockets';
+
+    // Two ends on localhost, each pointed at the other's port.
+    const a = new UDPSocket({
+      remoteAddress: '127.0.0.1', remotePort: 40002,
+      localAddress: '127.0.0.1', localPort: 40001,
+    });
+    const b = new UDPSocket({
+      remoteAddress: '127.0.0.1', remotePort: 40001,
+      localAddress: '127.0.0.1', localPort: 40002,
+    });
+    await Promise.all([a.opened, b.opened]);
+
+    await a.writable.getWriter().write(new TextEncoder().encode('question'));
+    const { value } = await b.readable.getReader().read();
+    console.log(new TextDecoder().decode(value)); // question
+
+    await a.close();
+    await b.close();
 
 Note that the WinterCG proposal has no UDPSocket in it: it is TCP all the way
 through, with one note saying datagram sockets would want message-oriented
@@ -68,8 +162,11 @@ Same members as a Socket: readable, writable, opened, closed, close(). No
 startTls - there is no TLS for datagrams.
 
 The options are remoteAddress and remotePort, plus optional localAddress and
-localPort when something has to come from a known port. opened reports
-localAddress and localPort, the address it actually bound.
+localPort when something has to come from a known port. localPort is only used
+together with localAddress: with no localAddress the socket binds the wildcard
+address on port 0 and a localPort given on its own is ignored. opened resolves
+with `{ localAddress, localPort }`, the address it actually bound, with
+localPort as a number.
 
 There is no connection to open, so connect() the syscall is done at bind time:
 the kernel then drops datagrams from anyone but that peer, which is what a socket
@@ -114,10 +211,13 @@ pace itself measures the kernel's queue, not the runtime.
 
 ## Deliberate gaps
 
-- No TLS. secureTransport 'on' and startTls() are refused with a TypeError.
-  fetch has its own HTTPS client, using rustls.
-- No UDP, no listening side, no unix sockets.
-- connect() takes { hostname, port } only. The proposal also allows a
-  "host:port" string; that is a five line change if it is wanted.
+- No TLS. secureTransport other than 'off' is refused with a TypeError, and
+  startTls() rejects. fetch has its own HTTPS client, using rustls.
+- No Unix sockets on Windows, and no Windows named pipes: a `{ path }` address
+  there rejects opened.
+- connect() and listen() take an address object only. The proposal also allows
+  a "host:port" string; that is a five line change if it is wanted.
 - allowHalfOpen and the rest of the options are not read.
-- The Socket object is a plain object, not a class with getters.
+- UDPSocket has no listening side: it is bound to one remote end (see above).
+- The Socket object is a plain object, not a class with getters. UDPSocket is a
+  class, but its members are own properties set in the constructor.

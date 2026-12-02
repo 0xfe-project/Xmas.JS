@@ -27,27 +27,69 @@ and their aliases.
 
 ## zlib
 
+    import zlib from 'node:zlib';
+
+    const input = Buffer.from('hello '.repeat(1000));
+    const packed = zlib.gzipSync(input, { level: 9 });
+    console.log(zlib.gunzipSync(packed).equals(input)); // true
+
+    zlib.brotliCompress(input, (error, output) => {
+      console.log(error, zlib.brotliDecompressSync(output).length); // null 6000
+    });
+
+    console.log(zlib.crc32('hello')); // 907060870
+
+What the module exports (`zlib` and `node:zlib`, default export included):
+
+- `deflate`, `deflateRaw`, `gzip`, `inflate`, `inflateRaw`, `gunzip`,
+  `brotliCompress`, `brotliDecompress`, each with its `...Sync` twin. The sync
+  form returns a Buffer; the other takes `(data, [options], callback)` and calls
+  `callback(error, buffer)`.
+- `zstdCompress`, `zstdDecompress` and their `...Sync` twins, same shapes (see
+  below for what the compressor actually writes).
+- `createZstdDecompress([options])`, the one stream class.
+- `crc32(data, [value])`, with `value` the running CRC to continue from.
+- `constants`, the zlib.h and brotli values Node exposes.
+
 The one-shot functions are LLRT's `llrt_zlib` plus `libs/llrt_compression`: the
 same read adapters, and the same `maxOutputLength` handling, which reads one
 byte past the limit instead of inflating the whole payload first.
 
 Three departures:
 
-- **zstd is not there.** There is no pure-Rust zstd encoder and this runtime
-  links no C, so `zstdCompress`/`zstdDecompress` are absent rather than wrong.
-- **Async work leaves the realm thread.** LLRT ran the conversion inline in
-  `spawn_exit`; here the bytes are copied and the conversion runs on
-  `smol::unblock`'s blocking pool, settled through `host::pending`. A 45 KiB gzip
-  is 46 us, and blocking the realm for that inside a request costs more than the
-  copy.
+- **zstd is ours, and it does not compress.** There is no pure-Rust zstd
+  encoder and this runtime links no C, so `zstdCompress` writes a legal zstd
+  frame of **stored** blocks (`src/modules/zstd.rs`): every decoder reads it,
+  `zstd -d` included, and it is the input plus a few bytes of framing (4700
+  bytes in, 4710 out). `level` and the other options are accepted and ignored;
+  only `maxOutputLength` is read, on decompression. `zstdDecompress` is ruzstd
+  and reads frames from any encoder. The zstd functions run on the realm thread,
+  the callback form included (its callback is still called asynchronously).
+- **Async work leaves the realm thread** for deflate, gzip and brotli. LLRT ran
+  the conversion inline in `spawn_exit`; here the bytes are copied and the
+  conversion runs on `smol::unblock`'s blocking pool, settled through
+  `host::pending`. A 45 KiB gzip is 46 us, and blocking the realm for that
+  inside a request costs more than the copy.
 - **The JS layer owns the class shape.** `__zlib_run` returns a raw ArrayBuffer
   and the prelude wraps it in `Buffer.from`, which is a view, not a copy (0.5 us
-  for 45 KiB). Errors: the engine's native errors all come out named `Error`
-  here, so `RangeError` travels as a message prefix and the prelude rebuilds the
-  class; anything else becomes `Error` with `code: 'Z_DATA_ERROR'`.
+  for 45 KiB). Errors: every error the host side throws is a TypeError, so
+  `RangeError` travels as a message prefix and the prelude rebuilds the class.
+  Going over `maxOutputLength` is a `RangeError` with
+  `code: 'ERR_BUFFER_TOO_LARGE'`; anything else, a corrupt payload for instance,
+  becomes `Error` with `code: 'Z_DATA_ERROR'` and `errno: -3`.
+
+`createZstdDecompress` is a `node:stream` Transform, so it goes into
+`pipeline()`, but it is not incremental: it holds every chunk and decompresses
+the whole input in its flush.
 
 `crc32` is ours, not LLRT's. The bit-at-a-time CRC cost 301 us per 45 KiB;
-the table-driven one costs 87 us in the same run.
+the table-driven one costs 87 us in the same run. It takes a string (as UTF-8)
+or bytes.
+
+Options read: `level` and `maxOutputLength`. `level` is the zlib level for
+deflate and gzip, and the brotli quality for brotli, capped at 11. Without a
+level, brotli compresses at quality 6, not at Node's default of 11 (which is
+what `constants.BROTLI_DEFAULT_QUALITY` says).
 
 Cost, `cargo run -p xmas-runtime --release --example zlib_bench` (M5, one run,
 45,000 bytes of English text):
@@ -67,20 +109,16 @@ Absolute numbers move with the machine's clock; only compare within one run.
 
 ## Not there yet
 
-- The streaming classes: `createGzip`, `createDeflate`, `createGunzip`,
-  `createInflate`, `createBrotliCompress` and their friends. They need a
-  stateful compressor held in Rust (`flate2::Compress` with `FlushCompress`), and
-  brotli's equivalent is a different shape again. Tracked as its own step.
+- The streaming classes other than `createZstdDecompress`: `createGzip`,
+  `createDeflate`, `createGunzip`, `createInflate`, `createBrotliCompress`,
+  `createZstdCompress` and their friends, and the `Gzip`/`Deflate`/... classes
+  themselves. They need a stateful compressor held in Rust (`flate2::Compress`
+  with `FlushCompress`), and brotli's equivalent is a different shape again.
+  Tracked as its own step.
+- `unzip`/`unzipSync` (gzip or deflate by sniffing).
 - Options other than `level` and `maxOutputLength`: `windowBits`, `memLevel`,
-  `strategy`, `dictionary`, `flush`, brotli's `params`. They are accepted and
-  ignored.
-- `zlib.codes`, `zlib.Z_MIN_CHUNK` style extras beyond the constants table.
-
-## A wart worth knowing
-
-An exception thrown by a host function while a **module** is being evaluated
-does not come back out: `execute_module` returns Ok, the module's remaining
-statements never run, and the thrown value is gone. Two of the tests here hit it
-before the code was right, and the symptom is a module namespace that is
-`undefined`. Throwing from a host function during plain script evaluation works
-as expected.
+  `strategy`, `dictionary`, `flush`, `chunkSize`, brotli's `params`. They are
+  accepted and ignored.
+- `zlib.codes`, the top-level `zlib.Z_*` aliases of the constants, and the
+  `ZSTD_*` constants. Everything else Node puts in `zlib.constants` that is not
+  in the table in `js/zlib.js` is absent too.
