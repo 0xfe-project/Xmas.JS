@@ -3,7 +3,6 @@
 use color_eyre::eyre::{eyre, Result};
 use color_eyre::owo_colors::OwoColorize;
 use compact_str::{CompactString, ToCompactString};
-use itertools::Itertools;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::env;
