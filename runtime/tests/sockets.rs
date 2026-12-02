@@ -447,3 +447,17 @@ fn both_names_export_the_datagram_socket() {
     assert_eq!(h.expect_text("String(kind)"), "function");
     assert_eq!(h.expect_text("String(byDefault)"), "function");
 }
+
+/// The prelude is a script: its helpers stay inside it, and only the module record is installed.
+#[test]
+fn the_prelude_leaves_no_helpers_on_the_global() {
+    let mut h = Harness::with_modules();
+    assert_eq!(
+        h.expect_text(
+            "JSON.stringify([typeof nextSocket, typeof EOF, typeof typeError, typeof readAddress, \
+             typeof connect, typeof openDatagram, typeof UDPSocket, typeof listen, \
+             typeof __sockets_module.connect])"
+        ),
+        r#"["undefined","undefined","undefined","undefined","undefined","undefined","undefined","undefined","function"]"#
+    );
+}

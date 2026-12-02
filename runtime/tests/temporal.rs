@@ -221,3 +221,32 @@ fn a_value_of_the_wrong_kind_is_refused() {
     );
     assert!(answer.contains("expected a Temporal.Duration"), "{answer}");
 }
+
+/// The prelude is a script, so anything at its top level would be a global. Only Temporal (and
+/// the __temporal module record) is meant to be: the helpers and the bare class names are not.
+#[test]
+fn the_prelude_leaves_no_helpers_on_the_global() {
+    let answer = eval(
+        r#"JSON.stringify([
+            ['brand', 'fields', 'integer', 'op', 'record', 'tagged', 'read']
+                .map((n) => typeof globalThis[n]),
+            [typeof brand, typeof fields, typeof integer, typeof op, typeof record, typeof tagged,
+             typeof read],
+            [typeof HANDLE, typeof KINDS, typeof ID, typeof Now, typeof classes, typeof Instant,
+             typeof Duration],
+            typeof Temporal.Instant,
+        ])"#,
+    );
+    let undefined7 = r#"["undefined","undefined","undefined","undefined","undefined","undefined","undefined"]"#;
+    assert_eq!(answer, format!(r#"[{undefined7},{undefined7},{undefined7},"function"]"#));
+}
+
+/// A script may name its own bindings after Temporal's types without a redeclaration error.
+#[test]
+fn a_script_can_declare_the_names_temporal_uses_inside() {
+    let answer = eval(
+        r#"const Instant = 1; let KINDS = 2; const brand = 3;
+        JSON.stringify([Instant, KINDS, brand, typeof Temporal.Instant.from])"#,
+    );
+    assert_eq!(answer, r#"[1,2,3,"function"]"#);
+}
