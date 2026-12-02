@@ -1,0 +1,45 @@
+name: Types
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    paths:
+      - 'types/**'
+      - '.github/workflows/types.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+# types/ is the xmas-types package. Two things keep it honest:
+#   - runtime/tests/types.rs compares its module and export names with a live runtime. It is a plain
+#     cargo test, so the `test` job in ci.yml already runs it.
+#   - here: every usage file under types/test/src type-checks against it with tsc.
+# On master, the package is then split out onto the `types` branch, the ref users install from.
+jobs:
+  tsc:
+    name: tsc --noEmit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - name: Type-check types/test
+        run: ./types/test/check.sh
+
+  branch:
+    name: publish the types branch
+    needs: tsc
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # subtree split walks the history of types/
+          fetch-depth: 0
+      - name: Split types/ onto the types branch
+        run: |
+          split="$(git subtree split --prefix=types HEAD)"
+          git push origin "$split:refs/heads/types"
