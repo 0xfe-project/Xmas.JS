@@ -165,7 +165,8 @@ fn the_handshake_is_answered_with_the_rfc_accept_value() {
     let lower = head.to_ascii_lowercase();
     assert!(lower.starts_with("http/1.1 101"), "{head}");
     assert!(lower.contains("upgrade: websocket"), "{head}");
-    assert!(lower.contains("sec-websocket-accept: s3pplmbitxaq9kygzzhzrbk+xoo="), "{head}");
+    let accept = format!("sec-websocket-accept: {}", ACCEPT.to_ascii_lowercase());
+    assert!(lower.contains(&accept), "{head}");
 }
 
 #[test]

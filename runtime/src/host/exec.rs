@@ -53,6 +53,9 @@ pub enum Stdout {
 /// One running command.
 pub struct Running {
     child: Arc<Mutex<Child>>,
+    /// The child leads a process group of its own (unix only), so `kill` can reach what it started.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    group: bool,
     pub stdout: smol::channel::Receiver<Vec<u8>>,
     pub stderr: smol::channel::Receiver<Vec<u8>>,
     /// Where to write the command's input. Dropping it closes the pipe, which is how a command
@@ -66,6 +69,8 @@ impl Running {
     /// Send a chosen signal. On unix this is kill(2) on the child's pid; windows has no signals, so
     /// every one of them ends the process, as Node does there.
     pub fn signal(&self, number: i32) -> Result<(), String> {
+        // Only the windows arm calls `kill`, which needs `&mut`; unix reads the pid.
+        #[cfg_attr(unix, allow(unused_mut))]
         let mut child = self
             .child
             .lock()
@@ -90,11 +95,29 @@ impl Running {
 
     /// Kill the child. There is no way to send it a chosen signal without libc, so this is SIGKILL
     /// on unix and TerminateProcess on windows, which is what "stop it" means on both.
+    ///
+    /// A shell command started by [`spawn`] leads its own process group, and on unix the whole group
+    /// is killed: a shell that forks the command instead of exec'ing it (dash, which is `/bin/sh` on
+    /// Debian and Ubuntu, does that even for `sh -c 'sleep 30'`) would otherwise die alone, and the
+    /// orphan would hold the pipes open until it finished on its own.
     pub fn kill(&self) -> Result<(), String> {
         let mut child = self
             .child
             .lock()
             .map_err(|_| "the child's lock is poisoned".to_string())?;
+        #[cfg(unix)]
+        if self.group {
+            // Once reaped, the pid (and so the group id) may belong to someone else: leave it be,
+            // as `Child::kill` does for a child that has already exited.
+            if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+                return Ok(());
+            }
+            let group = child.id() as libc::pid_t;
+            if unsafe { libc::kill(-group, libc::SIGKILL) } < 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            return Ok(());
+        }
         child.kill().map_err(|error| error.to_string())
     }
 }
@@ -113,7 +136,7 @@ pub fn spawn(
     env: &[(String, String)],
     stdin: Stdin,
 ) -> Result<Running, String> {
-    spawn_with_stdout(recipe, cwd, env, stdin, Stdout::Pipe)
+    launch(recipe, cwd, env, stdin, Stdout::Pipe, true)
 }
 
 /// Start a command whose output goes where the caller says.
@@ -127,7 +150,22 @@ pub fn spawn_with_stdout(
     stdin: Stdin,
     stdout_where: Stdout,
 ) -> Result<Running, String> {
-    let mut child = start(recipe, cwd, env, stdin, stdout_where)?;
+    launch(recipe, cwd, env, stdin, stdout_where, false)
+}
+
+/// Start a command, in a process group of its own when `group` is set (unix only; elsewhere it is
+/// ignored). Only [`spawn`] asks for one: `child_process` keeps Node's meaning, where a signal goes
+/// to the child alone and the child shares the terminal's group, so Ctrl-C reaches it.
+fn launch(
+    recipe: Recipe<'_>,
+    cwd: Option<&str>,
+    env: &[(String, String)],
+    stdin: Stdin,
+    stdout_where: Stdout,
+    group: bool,
+) -> Result<Running, String> {
+    let group = group && cfg!(unix);
+    let mut child = start(recipe, cwd, env, stdin, stdout_where, group)?;
 
     let (stdout_tx, stdout) = smol::channel::bounded(BACKLOG);
     let (stderr_tx, stderr) = smol::channel::bounded(BACKLOG);
@@ -154,6 +192,7 @@ pub fn spawn_with_stdout(
 
     Ok(Running {
         child,
+        group,
         stdout,
         stderr,
         stdin,
@@ -169,7 +208,7 @@ pub fn capture(
     env: &[(String, String)],
     input: Option<&[u8]>,
 ) -> Result<Captured, String> {
-    let mut child = start(recipe, cwd, env, Stdin::Pipe, Stdout::Pipe)?;
+    let mut child = start(recipe, cwd, env, Stdin::Pipe, Stdout::Pipe, false)?;
 
     let writing = child.stdin.take().map(|pipe| {
         let input = input.unwrap_or_default().to_vec();
@@ -224,6 +263,7 @@ fn start(
     env: &[(String, String)],
     stdin: Stdin,
     stdout: Stdout,
+    group: bool,
 ) -> Result<Child, String> {
     let mut builder = match recipe {
         Recipe::Shell(command) => shell(command),
@@ -253,6 +293,14 @@ fn start(
             Stdout::Pipe => Stdio::piped(),
             Stdout::Inherit => Stdio::inherit(),
         });
+
+    #[cfg(unix)]
+    if group {
+        use std::os::unix::process::CommandExt;
+        builder.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = group;
 
     builder
         .spawn()

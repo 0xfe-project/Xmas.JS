@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Check the workspace for every target we ship, in one command.
 #
-# `cargo check` does not link, so this needs no cross linker, no SDK and no Docker: the windows
-# target is checked without xwin, the linux target without a gcc for it. That is enough to catch
-# the thing this exists for, code that compiles only on the machine it was written on.
+# `cargo check` does not link, so the Rust side needs no cross linker. The C side does need a
+# compiler for the target: rusqlite (`bundled`, default `sqlite` feature) builds sqlite3.c in its
+# build script, so a target this machine's cc cannot compile for fails here (from linux: apple
+# wants `-arch`, msvc wants cl.exe). Run it where such a compiler exists, or read a failure in
+# libsqlite3-sys's build script as "no cross C compiler", not as a bug in our code. CI does not use
+# this script: it checks each target on a native runner (.github/workflows/ci.yml).
 #
-# CARGO_CMD names the command that runs `check`, `cargo` by default; CI sets it to `mbx` so the
-# compilations go through its cache.
+# CARGO_CMD names the command that runs `check`, `cargo` by default; set it to `mbx` to send the
+# compilations through its cache.
 
 set -euo pipefail
 

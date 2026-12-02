@@ -274,6 +274,7 @@ fn abort_signal_any_and_timeout() {
     assert_eq!(h.expect_text("timeoutFired"), "AbortError");
 }
 
+#[test]
 fn url_parses_absolute_and_relative() {
     let mut h = Harness::with_modules();
     h.eval(
@@ -1601,8 +1602,11 @@ fn tty_reports_descriptors_and_streams() {
                return typeof stream.isTTY + '|' + typeof stream.columns + '|' + stream.fd;
              };
              export const terminal = () => {
+               // The default depth comes from TERM and friends, which the machine running the
+               // tests decides; a depth given to the stream is what hasColors has to answer from.
                const stream = new WriteStream(2);
-               return typeof stream.getColorDepth() + '|' + stream.hasColors(16);
+               const four = new WriteStream(2, { colorDepth: 4 });
+               return typeof stream.getColorDepth() + '|' + four.hasColors(16) + '|' + four.hasColors(256);
              };
              export const input = () => {
                const stream = new ReadStream(0);
@@ -1613,7 +1617,7 @@ fn tty_reports_descriptors_and_streams() {
     for (name, want) in [
         ("kinds", "boolean|false|function"),
         ("out", "boolean|number|2"),
-        ("terminal", "number|true"),
+        ("terminal", "number|true|false"),
     ] {
         let value = h.call(&ns, name, &[]).unwrap();
         assert_eq!(text_of(&value).as_deref(), Some(want), "{name}");
