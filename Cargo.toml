@@ -17,10 +17,8 @@ default-members = ["."]
 
 [workspace.dependencies]
 xmas-runtime = { path = "runtime" }
-# The wasm engine is a sibling checkout, reached through the ../WNJR symlink so the path is the same
-# on every machine: wnjr-core runs a module, wnjr-wasi is the preview1 layer it calls out to.
+# The wasm engine, pinned to one commit of its repository: wnjr-core runs a module.
 wnjr-core = { git = "https://github.com/0xfe-project/wnjr", rev = "39f2fa4a6e82e7476617ba936a51e4157bb337ac" }
-wnjr-wasi = { git = "https://github.com/0xfe-project/wnjr", rev = "39f2fa4a6e82e7476617ba936a51e4157bb337ac" }
 
 [dependencies]
 xmas-runtime = { workspace = true }
@@ -104,8 +102,6 @@ opt-level = 3
 opt-level = 3
 [profile.release.package.oxc_compat]
 opt-level = 3
-[profile.release.package.oxc_browserslist]
-opt-level = 3
 
 # Hashing and JSON are on the module loader's path; `-Oz` there is money spent on every import.
 [profile.release.package.rustc-hash]
@@ -123,6 +119,4 @@ opt-level = 3
 [profile.release.package.sha2]
 opt-level = 3
 [profile.release.package.aes]
-opt-level = 3
-[profile.release.package.gcm]
 opt-level = 3
