@@ -1,7 +1,9 @@
 // xmas:image – Bun.Image-compatible API backed by Rust's image crate.
 // Host functions available as globals:
 //   __image_metadata(b64) → JSON string "{width:N,height:N}"
-//   __image_resize(b64, w, h) → "W:H:<rgba_b64>"
+//   __image_resize(source_b64, src_w, src_h, w, h) → "W:H:<rgba_b64>"
+//     (when src_w===0 && src_h===0, source is the original encoded bytes;
+//      otherwise it is RGBA pixels from an earlier resize, so resizes chain)
 //   __image_encode(rgba_b64, w, h, format, quality) → b64 encoded bytes
 //     (when w===0 && h===0, first arg is the original encoded bytes, no resize)
 //
@@ -105,7 +107,11 @@
     }
 
     resize(w, h) {
-      const result = __image_resize(this.#bytesB64, w, h);
+      // Start from this image's current pixels when it is itself a resize result,
+      // so consecutive resizes build on each other instead of on the original.
+      const result = this.#pixelsB64
+        ? __image_resize(this.#pixelsB64, this.#width, this.#height, w, h)
+        : __image_resize(this.#bytesB64, 0, 0, w, h);
       // result: "W:H:<rgba_b64>"
       const first = result.indexOf(':');
       const second = result.indexOf(':', first + 1);

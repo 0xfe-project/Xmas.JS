@@ -2,7 +2,9 @@
 //!
 //! JS calls host functions synchronously (images are in-memory blobs):
 //!   __image_metadata(bytes_b64) → JSON "{width:N,height:N}"
-//!   __image_resize(bytes_b64, w, h) → "W:H:<rgba_b64>"
+//!   __image_resize(source_b64, src_w, src_h, w, h) → "W:H:<rgba_b64>"
+//!     src_w==0 && src_h==0 means source is original encoded bytes; otherwise
+//!     source is RGBA pixels from an earlier resize (so resizes chain)
 //!   __image_encode(rgba_b64_or_bytes_b64, w, h, format, quality) → b64 encoded bytes
 //!     w==0 && h==0 means "original encoded bytes, no resize"
 //!
@@ -28,6 +30,19 @@ fn decode_b64_image(b64: &str) -> Result<DynamicImage, String> {
     image::load_from_memory(&bytes).map_err(|e| format!("decode: {e}"))
 }
 
+/// The image a transform starts from: raw RGBA pixels of size `w`×`h` when both are
+/// positive (the result of an earlier transform), otherwise encoded image bytes.
+fn source_image(b64: &str, w: f64, h: f64) -> Result<DynamicImage, String> {
+    if w > 0.0 && h > 0.0 {
+        let pixels = STANDARD.decode(b64).map_err(|e| format!("base64: {e}"))?;
+        let buf = image::RgbaImage::from_raw(w as u32, h as u32, pixels)
+            .ok_or_else(|| "pixel buffer size mismatch".to_string())?;
+        Ok(DynamicImage::ImageRgba8(buf))
+    } else {
+        decode_b64_image(b64)
+    }
+}
+
 pub fn install(driver: &mut Driver) -> Result<(), String> {
     let global = driver
         .context()
@@ -50,15 +65,17 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         )
         .map_err(|e| format!("__image_metadata: {e}"))?;
 
-    // __image_resize(b64, w, h) → "W:H:<rgba_b64>"
+    // __image_resize(source_b64, src_w, src_h, w, h) → "W:H:<rgba_b64>"
+    // src_w/src_h > 0: source_b64 is RGBA pixels from a previous resize
+    // src_w == src_h == 0: source_b64 is original encoded image bytes
     driver
         .context()
         .define_function(
             &global,
             "__image_resize",
-            3,
-            move |scope: &mut Scope<'_>, b64: String, w: f64, h: f64| -> Result<Value, RuntimeError> {
-                let img = decode_b64_image(&b64)
+            5,
+            move |scope: &mut Scope<'_>, source_b64: String, src_w: f64, src_h: f64, w: f64, h: f64| -> Result<Value, RuntimeError> {
+                let img = source_image(&source_b64, src_w, src_h)
                     .map_err(|e| super::throw(scope, &e))?;
                 let resized = img.resize_exact(w as u32, h as u32, FilterType::Lanczos3);
                 let rgba = resized.to_rgba8();
@@ -78,18 +95,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             "__image_encode",
             5,
             move |scope: &mut Scope<'_>, source_b64: String, w: f64, h: f64, format: String, quality: f64| -> Result<Value, RuntimeError> {
-                let img: DynamicImage = if w > 0.0 && h > 0.0 {
-                    let pixels = STANDARD.decode(&source_b64)
-                        .map_err(|e| super::throw(scope, &format!("base64: {e}")))?;
-                    let iw = w as u32;
-                    let ih = h as u32;
-                    let buf = image::RgbaImage::from_raw(iw, ih, pixels)
-                        .ok_or_else(|| super::throw(scope, "pixel buffer size mismatch"))?;
-                    DynamicImage::ImageRgba8(buf)
-                } else {
-                    decode_b64_image(&source_b64)
-                        .map_err(|e| super::throw(scope, &e))?
-                };
+                let img = source_image(&source_b64, w, h)
+                    .map_err(|e| super::throw(scope, &e))?;
 
                 let mut out: Vec<u8> = Vec::new();
                 let q = (quality.clamp(0.0, 100.0) as u8).max(1);
