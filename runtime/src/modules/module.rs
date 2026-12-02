@@ -1,4 +1,5 @@
-//! module: builtinModules, isBuiltin and a createRequire that explains itself. Pure JS.
+//! module: builtinModules, isBuiltin and createRequire. Pure JS; the files a createRequire'd
+//! require loads are imported ahead of time by the static scan in crate::cjs.
 
 use crate::driver::Driver;
 
