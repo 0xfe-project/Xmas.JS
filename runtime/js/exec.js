@@ -165,9 +165,16 @@
   function duration(value) {
     if (typeof value === 'number') return value;
     const match = /^([0-9.]+)\s*(ms|s|m|h)?$/.exec(String(value).trim());
-    if (match === null) throw new TypeError('not a duration: ' + String(value));
+    const amount = match === null ? NaN : Number(match[1]);
+    if (!Number.isFinite(amount)) throw new TypeError('not a duration: ' + String(value));
     const scale = { ms: 1, s: 1000, m: 60000, h: 3600000 }[match[2] || 'ms'];
-    return Number(match[1]) * scale;
+    return amount * scale;
+  }
+
+  // A preset's timeout: unset stays unset, anything else is a duration or an error now, at the
+  // `$({...})` or `$.timeout = ...` that wrote it, not silently never.
+  function presetTimeout(value) {
+    return value === undefined || value === null ? undefined : duration(value);
   }
 
   function textOf(chunks) {
@@ -338,6 +345,7 @@
 
   function create$(defaults) {
     const preset = Object.assign({}, defaults);
+    preset.timeout = presetTimeout(preset.timeout);
 
     function tag(pieces) {
       // `$({...})`: a new `$` with these defaults, and an object is not a template.
@@ -367,7 +375,7 @@
     for (const name of writable) {
       Object.defineProperty(tag, name, {
         get() { return preset[name]; },
-        set(value) { preset[name] = value; },
+        set(value) { preset[name] = name === 'timeout' ? presetTimeout(value) : value; },
         enumerable: true,
       });
     }
