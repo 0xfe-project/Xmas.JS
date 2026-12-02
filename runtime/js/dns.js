@@ -100,8 +100,25 @@
     };
   }
 
+  // lookup is the one call whose callback is not (err, value): Node spreads the single answer into
+  // (err, address, family), and only { all: true } hands over the list as one argument.
+  function lookupCallback(...args) {
+    const callback = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+    const promise = lookup(...args);
+    if (callback === null) return promise;
+    const all = settingsOf(args[1]).all === true;
+    promise.then(
+      (value) =>
+        queueMicrotask(() =>
+          all ? callback(null, value) : callback(null, value.address, value.family),
+        ),
+      (error) => queueMicrotask(() => callback(error)),
+    );
+    return undefined;
+  }
+
   const callbacks = {
-    lookup: nodeify(lookup),
+    lookup: lookupCallback,
     resolve: nodeify(resolve),
     resolve4: nodeify(resolve4),
     resolve6: nodeify(resolve6),

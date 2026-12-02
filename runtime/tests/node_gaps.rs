@@ -485,3 +485,42 @@ fn run_file_runs_a_module_until_its_timers_are_done() {
     assert!(xmas_runtime::entry::run_file(&dir.join("missing.ts")).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn dns_lookup_callback_takes_address_and_family_like_node() {
+    let r = run(&[("a.test.ts", "
+        import dns from 'node:dns';
+        import { lookup } from 'node:dns/promises';
+        test('default', async () => {
+          const args: unknown[] = await new Promise((resolve) =>
+            dns.lookup('localhost', (...a) => resolve(a)));
+          expect(args.length).toBe(3);
+          expect(args[0]).toBe(null);
+          expect(typeof args[1]).toBe('string');
+          expect([4, 6]).toContain(args[2]);
+        });
+        test('family option', async () => {
+          const args: unknown[] = await new Promise((resolve) =>
+            dns.lookup('localhost', { family: 4 }, (...a) => resolve(a)));
+          expect(args).toEqual([null, '127.0.0.1', 4]);
+        });
+        test('all', async () => {
+          const args: any[] = await new Promise((resolve) =>
+            dns.lookup('localhost', { all: true }, (...a) => resolve(a)));
+          expect(args.length).toBe(2);
+          expect(args[0]).toBe(null);
+          expect(Array.isArray(args[1])).toBe(true);
+          expect(args[1].length).toBeGreaterThan(0);
+          for (const entry of args[1]) {
+            expect(typeof entry.address).toBe('string');
+            expect([4, 6]).toContain(entry.family);
+          }
+        });
+        test('promises keeps the object', async () => {
+          const answer = await lookup('localhost');
+          expect(typeof answer.address).toBe('string');
+          expect([4, 6]).toContain(answer.family);
+        });
+    ")], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (4, 0), "{:?}", r.error);
+}
