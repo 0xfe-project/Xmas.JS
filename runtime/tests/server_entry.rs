@@ -105,3 +105,46 @@ fn a_tsx_entry_is_compiled_before_it_runs() {
     assert_eq!(body, "compiled");
     std::thread::sleep(Duration::from_millis(10));
 }
+
+#[test]
+fn the_env_given_to_serve_reaches_the_handler() {
+    // serve({ fetch, env }) calls the handler Workers-style: fetch(request, env, ctx).
+    let path = written(
+        "app.ts",
+        "import { serve } from 'xmas:server';\nserve({\n  env: { GREETING: 'hello from env' },\n  fetch(request: Request, env: { GREETING: string }, ctx: { waitUntil: unknown }): Response {\n    return new Response(env.GREETING + ' ' + typeof ctx.waitUntil);\n  },\n});\n",
+    );
+    let server = start_file(&path);
+    let mut client = Client::to(&server);
+    client.send("GET / HTTP/1.1\r\nHost: t\r\n\r\n");
+    let (head, body) = client.response();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, "hello from env function");
+}
+
+#[test]
+fn the_env_on_a_default_export_reaches_the_handler() {
+    let path = written(
+        "app.ts",
+        "export default {\n  env: { NAME: 'default env' },\n  fetch(request: Request, env: { NAME: string }): Response {\n    return new Response(env.NAME);\n  },\n};\n",
+    );
+    let server = start_file(&path);
+    let mut client = Client::to(&server);
+    client.send("GET / HTTP/1.1\r\nHost: t\r\n\r\n");
+    let (head, body) = client.response();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, "default env");
+}
+
+#[test]
+fn without_an_env_the_handler_still_gets_the_server() {
+    // The Bun shape is unchanged: no env, so the second argument is the server object.
+    let path = written(
+        "app.ts",
+        "import { serve } from 'xmas:server';\nconst server = serve({\n  fetch(request: Request, second: unknown): Response {\n    return new Response(String(second === server));\n  },\n});\n",
+    );
+    let server = start_file(&path);
+    let mut client = Client::to(&server);
+    client.send("GET / HTTP/1.1\r\nHost: t\r\n\r\n");
+    let (_head, body) = client.response();
+    assert_eq!(body, "true");
+}
