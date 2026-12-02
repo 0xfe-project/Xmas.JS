@@ -375,10 +375,10 @@ pub fn setup_bins(plan: &Plan) -> Result<()> {
                         "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\n\"%dp0%\\{}\" %*\r\n",
                         script_path.to_str().unwrap().replace('/', "\\")
                     );
-                    if let Err(e) = std::fs::write(&cmd_path, &shim_content) {
-                        if e.kind() != ErrorKind::AlreadyExists {
-                            return Err(e.into());
-                        }
+                    if let Err(e) = std::fs::write(&cmd_path, &shim_content)
+                        && e.kind() != ErrorKind::AlreadyExists
+                    {
+                        return Err(e.into());
                     }
                     // 同时创建 PowerShell shim
                     let ps1_path = PathBuf::from("node_modules/.bin").join(format!("{}.ps1", cmd));
