@@ -57,6 +57,31 @@ export default {
 
 The second shape needs no import: the server reads the handler from the entry's exports.
 
+### What the handler is called with
+
+The third argument is always `ctx`, which has `waitUntil(promise)`. The second depends on whether
+the app declared an `env`:
+
+- `serve({ fetch, env })` or `export default { fetch, env }`: Workers style,
+  `fetch(request, env, ctx)`. `env` is exactly the object that was given, not a copy and not merged
+  with anything; the server object is still what `serve()` returns.
+- no `env` (`serve(handler)`, `serve({ fetch })`, `export function fetch`, `export default { fetch }`):
+  Bun style, `fetch(request, server, ctx)`, where `server` has `upgrade()`, `requestIP()`, `stop()`
+  and `port`.
+
+Bun's `serve` options have no `env`, so an app that gives one is asking for the Workers shape.
+
+```ts
+import { serve } from 'xmas:server';
+
+const server = serve({
+  env: { GREETING: 'hello' },
+  fetch(request: Request, env: { GREETING: string }, ctx) {
+    return new Response(env.GREETING + ' from ' + server.requestIP(request)?.address);
+  },
+});
+```
+
 ```sh
 cargo run --example serve_app -- ./app.ts --port 8000 --workers 4
 # or, from the cli

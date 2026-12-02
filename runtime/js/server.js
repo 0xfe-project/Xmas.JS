@@ -15,7 +15,11 @@
   const SEP = '\u0000';
 
   let handler = null;
-  let env = Object.freeze({});
+  // The env the app declared, or null when it declared none. Its presence picks the handler's shape:
+  // with an env the handler is called Workers-style, fetch(request, env, ctx); without one it is
+  // called Bun-style, fetch(request, server, ctx). Bun's serve options have no env, so an app that
+  // gives one is asking for the Workers shape, and the server object is still what serve() returns.
+  let env = null;
 
   // One abort controller per request. A handler reads request.signal, and this is what fires when
   // the client goes away, which is how a streaming handler learns to stop its own timers.
@@ -124,7 +128,7 @@
 
     let result;
     try {
-      result = handler(request, bunServer, context);
+      result = handler(request, env !== null ? env : bunServer, context);
     } catch (error) {
       giveUp(id, 'the handler threw');
       __serve_fail(id, describe(error));
@@ -358,8 +362,8 @@
     if (target !== null && typeof target === 'object') {
       fn = target.fetch;
       // The environment is the caller's, not the platform's: whatever serve was given is handed to
-      // the handler unchanged, and an empty frozen object when it was given nothing.
-      if (target.env !== undefined) env = target.env;
+      // the handler unchanged, as its second argument.
+      if (target.env !== undefined && target.env !== null) env = target.env;
       if (target.websocket !== undefined) websocketHandlers = target.websocket;
       // The listener is already up by the time the entry runs, so a port asked for here can only be
       // compared with the one it has. A silent mismatch would look like the app is on the wrong port.
@@ -412,6 +416,8 @@
       if (named !== null && (typeof named === 'object' || typeof named === 'function')) {
         if (typeof named.fetch === 'function') {
           handler = named.fetch;
+          // export default { fetch, env } is the same object serve({ fetch, env }) takes.
+          if (named.env !== undefined && named.env !== null) env = named.env;
           return;
         }
       }
