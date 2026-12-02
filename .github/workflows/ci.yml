@@ -12,8 +12,23 @@ concurrency:
 
 # The engine is a path dependency one directory up from the workspace
 # (`quickjs-oxide = { path = "../../quickjs-oxide" }`), so both repositories are checked
-# out side by side inside the runner's workspace. Nothing else has to be installed: the
-# tree has no C dependency, so there is no clang, no cmake and no pkg-config step.
+# out side by side inside the runner's workspace.
+#
+# The tree has C in it: rusqlite (`bundled`, behind the default `sqlite` feature) compiles
+# sqlite3.c with cc in its build script. The runners' own C compilers handle that for their
+# own target, but not across targets -- gcc on linux knows neither `-arch` for apple nor msvc --
+# so every target is checked on a runner of its own rather than from one linux box.
+#
+# Compilation is cached by mbx (Mr. Boxington, https://mr-boxington.jdx.dev/), which wraps rustc
+# and restores the workspace's target/ plus Cargo's downloads from GitHub Actions cache:
+#   - a push to master (the default branch) saves a new entry after a successful job;
+#   - pull requests only restore, and fork pull requests never save.
+# setup-rust-toolchain's own cache (Swatinem/rust-cache) is off: it would store the same target/
+# a second time, and with the workspace in Xmas.JS/ it never found a Cargo.toml anyway.
+# The action has to come after the toolchain, whose rustc identity is part of the cache key, and
+# needs `working-directory: Xmas.JS`, without which it saves nothing. Each job has its own
+# cache-generation, because the generated key names only OS, arch and rustc: without it the test
+# and targets jobs on ubuntu would write and restore the same entry.
 jobs:
   test:
     name: test / ${{ matrix.os }}
@@ -33,16 +48,32 @@ jobs:
           repository: 0xfe-project/quickjs-oxide
           path: quickjs-oxide
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
+          cache: false
+      - name: Set up mbx
+        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        with:
+          working-directory: Xmas.JS
+          cache-generation: test-v1
       - name: Test
         working-directory: Xmas.JS
-        run: cargo test --workspace
+        run: mbx test --workspace
 
   targets:
-    name: every target compiles
-    runs-on: ubuntu-latest
+    name: every target compiles / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
     steps:
       - name: Check out this repository
         uses: actions/checkout@v6
@@ -54,11 +85,17 @@ jobs:
           repository: 0xfe-project/quickjs-oxide
           path: quickjs-oxide
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           toolchain: stable
-      - name: Add the targets we ship
-        run: rustup target add aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc
-      - name: Check every target
+          target: ${{ matrix.target }}
+          cache: false
+      - name: Set up mbx
+        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        with:
+          working-directory: Xmas.JS
+          cache-generation: targets-v1
+      - name: Check ${{ matrix.target }}
         working-directory: Xmas.JS
-        run: ./scripts/check-targets.sh
+        shell: bash
+        run: mbx check --workspace --all-targets --target ${{ matrix.target }}

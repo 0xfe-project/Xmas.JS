@@ -1,6 +1,6 @@
 (function () {
-  // node:module. There is no synchronous loader behind a runtime-made require, so createRequire
-  // gives a function that knows the names the runtime ships and says so for anything else.
+  // node:module. createRequire gives a function that serves the names the runtime ships, and the
+  // files the compiler saw it asked for by literal (see `load` below).
   const builtinModules = ['assert', 'buffer', 'child_process', 'crypto', 'diagnostics_channel', 'events', 'fs', 'fs/promises', 'os', 'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'stream', 'stream/web', 'string_decoder', 'timers', 'timers/promises', 'tty', 'url', 'util', 'v8', 'zlib'];
   const isBuiltin = (name) => builtinModules.includes(String(name).replace(/^node:/, ''));
   // Every module the runtime ships keeps its API on the global object under one of these names.
@@ -32,9 +32,36 @@
     'zlib': () => globalThis.__zlib_module,
   };
 
+  // A file on disk. Nothing can be loaded while code runs, so the compiler did it beforehand: every
+  // literal call on a createRequire result is imported ahead of the module that makes it, and its
+  // namespace filed under the resolved path (runtime/src/cjs.rs, created_requires). What comes back
+  // is what the CommonJS shell's own require gives for the same file.
+  const load = (path, name) => {
+    const loaded = globalThis[Symbol.for('xmas.cjs.ns')];
+    const ns = loaded && (loaded.get(path) ?? loaded.get(String(name)));
+    if (ns === undefined) {
+      throw Object.assign(
+        new Error("Cannot require '" + name + "' (" + path + "): a createRequire'd require is resolved by static scan, so it must be called by the name createRequire's result was bound to, with a string literal"),
+        { code: 'MODULE_NOT_FOUND' },
+      );
+    }
+    const registry = globalThis[Symbol.for('xmas.cjs')];
+    const record = registry && registry.get(path);
+    if (record && record.cjs) return record.exports;
+    if (path.endsWith('.json')) return ns.default;
+    try {
+      void ns.default;
+      return ns;
+    } catch (error) {
+      // A CommonJS file in a cycle whose body has not run yet: its exports as they stand.
+      if (error instanceof ReferenceError && record) return record.exports;
+      throw error;
+    }
+  };
+
   // A runtime-made require serves the modules the runtime ships: a package that asks for "fs" by
   // name wants this runtime's fs, and there is no file on disk behind that name to scan for.
-  // Anything else has no synchronous loader here, so it says so instead of guessing.
+  // Anything else is a file, found by the resolver and served from what was loaded ahead of time.
   const createRequire = (filename) => {
     const lookup = (name) => {
       const bare = String(name).replace(/^node:/, '');
@@ -44,8 +71,12 @@
 
     // The module a createRequire'd require is relative to: this is what makes 'package.json' and
     // './sibling.js' resolve the way they do next to the file that asked.
-    const from = typeof filename === 'string' && filename.length > 0
-      ? filename
+    // A URL object (`createRequire(new URL(import.meta.url))`) names the same place as its href.
+    const named = filename !== null && typeof filename === 'object' && typeof filename.href === 'string'
+      ? filename.href
+      : filename;
+    const from = typeof named === 'string' && named.length > 0
+      ? named
       : (globalThis.__xmas_main_url || 'file:///');
 
     const where = (name) => {
@@ -61,16 +92,7 @@
       const found = lookup(name);
       if (found !== undefined) return found;
       const path = where(name);
-      if (path !== undefined) {
-        // A file found on disk: the one synchronous load this runtime has is the module loader the
-        // engine already runs for imports, so a path is handed back to it.
-        const load = globalThis.__xmas_require_file;
-        if (typeof load === 'function') return load(path);
-        throw Object.assign(
-          new Error("Cannot require '" + name + "': the file loader is not installed"),
-          { code: 'MODULE_NOT_FOUND' },
-        );
-      }
+      if (path !== undefined) return load(path, name);
       throw Object.assign(
         new Error("Cannot require '" + name + "': no such module"),
         { code: 'MODULE_NOT_FOUND' },

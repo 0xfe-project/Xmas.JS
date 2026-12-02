@@ -6,7 +6,9 @@
 //! the runtime itself, and the command functions take plain values.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "compile")]
+use std::path::Path;
+use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use compact_str::CompactString;

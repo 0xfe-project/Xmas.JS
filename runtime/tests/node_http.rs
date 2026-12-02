@@ -281,3 +281,70 @@ createServer((request, response) => {{
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert_eq!(body, "/two");
 }
+
+#[test]
+fn https_requests_default_to_https_on_443() {
+    // https.request and https.get with an options object that names no protocol go out as https on
+    // 443, as in Node; a url string or a URL keeps its own scheme and port. fetch is replaced in
+    // the realm so the URL each request resolves to is recorded instead of sent, and the record is
+    // read back over a node:http server.
+    let port = free_port();
+    let script = r#"
+import https from "node:https";
+import { createServer } from "node:http";
+
+const seen = [];
+globalThis.fetch = async (url) => {
+  seen.push(String(url));
+  return new Response(null, { status: 204 });
+};
+
+https.request({ hostname: "example.com", path: "/a" }).end();
+https.get({ hostname: "example.com", path: "/b" });
+https.get({ host: "example.com", port: 8443, path: "/c" });
+https.get("https://example.com/d");
+https.get(new URL("https://example.com:9443/e"));
+https.get("https://example.com/f", { headers: { x: "1" } });
+
+createServer((request, response) => {
+  response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(seen));
+}).listen(%PORT%, "127.0.0.1");
+"#
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut stream = connect(port);
+    stream
+        .write_all(b"GET / HTTP/1.1\r\nHost: t\r\n\r\n")
+        .expect("write the request");
+    let (head, body) = response(&mut stream);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let seen: Vec<String> = serde_json::from_str(&body).expect("a JSON list of URLs");
+    let mut seen: Vec<url::Url> = seen
+        .iter()
+        .map(|text| url::Url::parse(text).unwrap_or_else(|error| panic!("{text}: {error}")))
+        .collect();
+    seen.sort_by(|a, b| a.path().cmp(b.path()));
+    let resolved: Vec<(String, Option<u16>, String)> = seen
+        .iter()
+        .map(|url| {
+            (
+                url.scheme().to_string(),
+                url.port_or_known_default(),
+                url.path().to_string(),
+            )
+        })
+        .collect();
+    let expect =
+        |scheme: &str, port: u16, path: &str| (scheme.to_string(), Some(port), path.to_string());
+    assert_eq!(
+        resolved,
+        vec![
+            expect("https", 443, "/a"),
+            expect("https", 443, "/b"),
+            expect("https", 8443, "/c"),
+            expect("https", 443, "/d"),
+            expect("https", 9443, "/e"),
+            expect("https", 443, "/f"),
+        ]
+    );
+}

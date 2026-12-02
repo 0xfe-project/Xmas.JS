@@ -3,7 +3,6 @@
 use color_eyre::eyre::{eyre, Result};
 use color_eyre::owo_colors::OwoColorize;
 use compact_str::{CompactString, ToCompactString};
-use itertools::Itertools;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::env;
@@ -407,16 +406,16 @@ pub fn link_workspaces() -> Result<Vec<CompactString>> {
             continue;
         }
 
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link)?;
         #[cfg(not(unix))]
+        return Err(eyre!(
+            "workspace packages are linked with a symlink, which this platform does not have"
+        ));
+        #[cfg(unix)]
         {
-            return Err(eyre!(
-                "workspace packages are linked with a symlink, which this platform does not have"
-            ));
+            std::os::unix::fs::symlink(&target, &link)?;
+            log_verbose(&format!("Linked workspace package {}", package.name));
+            linked.push(package.name);
         }
-        log_verbose(&format!("Linked workspace package {}", package.name));
-        linked.push(package.name);
     }
 
     Ok(linked)
