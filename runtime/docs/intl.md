@@ -15,6 +15,7 @@ that make `Date.prototype.toLocale*String`, `Number.prototype.toLocaleString` an
 | function | what it does |
 | --- | --- |
 | `__intl_format(zone, epochMs, fields)` | one date, as text and parts |
+| `__intl_resolve(fields)` | the hour cycle and the field widths of the pattern the fields pick, for `resolvedOptions` |
 | `__intl_zone_names()` | the IANA zones the compiled tzdb knows |
 | `__intl_number(value, options)` | one number, as parts |
 | `__intl_plural(value, options)` | the plural form `PluralRules.prototype.select` answers |
@@ -151,8 +152,35 @@ The parts are the same as Node 24's for every locale and currency in the table; 
 
 `format`, `formatToParts`, `formatRange`, `formatRangeToParts`, `resolvedOptions` and
 `supportedLocalesOf`, over the gregorian calendar and the compiled tzdb. Dates render with the
-locales in the table above; the CLDR patterns cover the four date and time styles and the
-numeric, short and long fields.
+locales in the table above.
+
+The date data is not written by hand either. `scripts/gen-intl-dates.mjs` reads it out of Node's
+ICU into `runtime/src/modules/intl/date_data.rs`: the month and weekday names, the day periods, the
+GMT offset format, the hour cycles, the style patterns, and the pattern ICU's skeleton matching
+picks for every combination of `weekday`, `year`, `month`, `day`, `hour`, `minute`, `second` and
+`timeZoneName` (in every hour cycle). A formatter turns its options into a skeleton key
+(`{ month: '2-digit', day: '2-digit' }` is `MMdd`) and looks the pattern up; sv-SE has `dd/MM`
+there, en-US `MM/dd`. Before it writes the file the script renders every combination from the table
+and compares it with Node's `formatToParts`, and the fields the pattern reports with Node's
+`resolvedOptions`; one difference stops it. Run it again with a newer Node to move to a newer CLDR
+(about a minute and a half).
+
+Behaviour that follows V8 and ECMA-402:
+
+- No date or time field means year, month and day, numeric (`2026-10-18` in sv-SE): no time.
+  `toLocaleString` adds the time, `toLocaleDateString` only the date, `toLocaleTimeString` only the
+  time, and only when no field on that side was named; `toLocaleDateString` with a `timeStyle`
+  (or `toLocaleTimeString` with a `dateStyle`) is a TypeError.
+- `hour12` wins over `hourCycle`, either over the locale's own cycle.
+- `resolvedOptions` reports the widths of the pattern, not the ones asked for (a minute next to an
+  hour is `2-digit`), read off the pattern the way V8 reads it, quirks included: es-ES
+  `{ year, month: 'long' }` ("MMMM 'de' y") reports a `day`.
+- `format` writes the U+202F before `AM`/`PM` as a plain space; `formatToParts` keeps U+202F.
+
+Where it differs from Node: a zone's name (`timeZoneName: 'short'`, `'long'`, and the generic ones)
+is the IANA identifier or its last segment rather than a localized name (UTC's short name, `UTC`,
+happens to be right); the GMT offsets (`shortOffset`, `longOffset`) are localized. A locale outside the table falls back as
+described above (fr-CA renders like fr-FR, not `2026-10-18`).
 
 ## Intl.PluralRules
 

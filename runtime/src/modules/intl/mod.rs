@@ -13,6 +13,7 @@
 //! shares, then to en-US.
 
 mod cldr_data;
+mod date_data;
 mod number;
 mod segment;
 
@@ -44,11 +45,10 @@ pub(super) struct Fields {
     pub second: Option<String>,
     pub weekday: Option<String>,
     pub hour12: Option<bool>,
+    pub hour_cycle: Option<String>,
     pub time_zone_name: Option<String>,
     pub date_style: Option<String>,
     pub time_style: Option<String>,
-    /// The second timeZoneName option, which only a dateStyle/timeStyle pair can carry.
-    pub second_zone: Option<String>,
 }
 
 impl Fields {
@@ -63,10 +63,10 @@ impl Fields {
             second: None,
             weekday: None,
             hour12: None,
+            hour_cycle: None,
             time_zone_name: None,
             date_style: None,
             time_style: None,
-            second_zone: None,
         }
     }
 }
@@ -181,10 +181,10 @@ fn read_fields(scope: &mut Scope<'_>, object: &ObjectRef) -> Result<Fields, Runt
         second: read_text(scope, object, "second")?,
         weekday: read_text(scope, object, "weekday")?,
         hour12: read_flag(scope, object, "hour12")?,
+        hour_cycle: read_text(scope, object, "hourCycle")?,
         time_zone_name: read_text(scope, object, "timeZoneName")?,
         date_style: read_text(scope, object, "dateStyle")?,
         time_style: read_text(scope, object, "timeStyle")?,
-        second_zone: read_text(scope, object, "secondZone")?,
     })
 }
 
@@ -193,8 +193,8 @@ fn quote(text: &str) -> String {
 }
 
 /// One formatted value as JSON: the whole text, and the parts it was made of.
-fn as_json(zoned: &ZonedDateTime, fields: &Fields, locale_tag: &str) -> String {
-    let (rendered, parts) = cldr_data::render_parts(zoned, fields, locale_tag);
+fn as_json(zoned: &ZonedDateTime, fields: &Fields) -> String {
+    let (rendered, parts) = cldr_data::render_parts(zoned, fields);
     let mut json = String::with_capacity(rendered.len() + 96);
     json.push_str("{\"text\":");
     json.push_str(&quote(&rendered));
@@ -290,13 +290,55 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
          -> Result<Value, RuntimeError> {
             let (zone, fields) = resolve(scope, &options)?;
             let zoned = at(scope, &zone, epoch_milliseconds)?;
-            let locale_tag = fields.locale.clone();
-            Ok(text_value(&as_json(&zoned, &fields, &locale_tag)))
+            Ok(text_value(&as_json(&zoned, &fields)))
         };
         driver
             .context()
             .define_function(&global, "__intl_format", 3, closure)
             .map_err(|error| format!("__intl_format: {error}"))?;
+    }
+
+    // __intl_resolve(optionsObject): what resolvedOptions reports about the pattern the options
+    // pick, as JSON: the hour cycle when it has an hour, and each field with its width.
+    {
+        let closure = |scope: &mut Scope<'_>, options: Value| -> Result<Value, RuntimeError> {
+            let (_, fields) = resolve(scope, &options)?;
+            let resolved = cldr_data::resolve(&fields);
+            let mut json = String::from("{");
+            if let Some(cycle) = resolved.hour_cycle {
+                json.push_str("\"hourCycle\":");
+                json.push_str(&quote(cycle));
+            }
+            json.push_str(if resolved.hour_cycle.is_some() {
+                ",\"fields\":{"
+            } else {
+                "\"fields\":{"
+            });
+            let styled = fields.date_style.is_some() || fields.time_style.is_some();
+            if !styled {
+                for (index, (name, width)) in cldr_data::resolved_fields(&resolved.pattern)
+                    .iter()
+                    .enumerate()
+                {
+                    if index > 0 {
+                        json.push(',');
+                    }
+                    json.push_str(&quote(name));
+                    json.push(':');
+                    if *name == "fractionalSecondDigits" {
+                        json.push_str(width);
+                    } else {
+                        json.push_str(&quote(width));
+                    }
+                }
+            }
+            json.push_str("}}");
+            Ok(text_value(&json))
+        };
+        driver
+            .context()
+            .define_function(&global, "__intl_resolve", 1, closure)
+            .map_err(|error| format!("__intl_resolve: {error}"))?;
     }
 
     // __intl_zone_names(): the IANA identifiers, as one JSON array.

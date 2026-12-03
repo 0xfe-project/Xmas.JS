@@ -131,16 +131,32 @@
     };
   }
 
-  // The fields a resolved formatter carries, in the shape __intl_format reads.
-  // A 2-digit hour or minute means zero padding; "numeric" on an hour means none, which is what
-  // CLDR calls a single-letter hour field. The style patterns carry their own widths.
-  function width(name, value) {
-    if (value === '2-digit') return '2-digit';
-    return 'numeric';
+  // ToDateTimeOptions: the default fields a formatter gets when it names none. A DateTimeFormat
+  // (required "any", defaults "date") with no date and no time field shows the date; Date's
+  // toLocaleString shows both, toLocaleDateString the date, toLocaleTimeString the time. A field
+  // on the other side does not count: toLocaleDateString with only an hour still gets the date.
+  function withDefaults(requested, required, defaults) {
+    const dateNamed = ['weekday', 'year', 'month', 'day'].some((name) => requested[name] !== undefined);
+    const timeNamed = ['hour', 'minute', 'second'].some((name) => requested[name] !== undefined);
+    let needDefaults = true;
+    if ((required === 'date' || required === 'any') && dateNamed) needDefaults = false;
+    if ((required === 'time' || required === 'any') && timeNamed) needDefaults = false;
+    if (requested.dateStyle !== undefined || requested.timeStyle !== undefined) needDefaults = false;
+    if (required === 'date' && requested.timeStyle !== undefined) throw typeError('Invalid option : timeStyle');
+    if (required === 'time' && requested.dateStyle !== undefined) throw typeError('Invalid option : dateStyle');
+    const out = Object.assign({}, requested);
+    if (needDefaults && (defaults === 'date' || defaults === 'all')) {
+      out.year = out.month = out.day = 'numeric';
+    }
+    if (needDefaults && (defaults === 'time' || defaults === 'all')) {
+      out.hour = out.minute = out.second = 'numeric';
+    }
+    return out;
   }
 
+  // The fields a resolved formatter carries, in the shape __intl_format reads. The hour cycle is
+  // resolved in Rust, against the locale's own.
   function fieldOptions(requested, locale, timeZone) {
-    const hour12 = requested.hour12;
     return {
       locale,
       timeZone,
@@ -151,6 +167,7 @@
       minute: requested.minute,
       second: requested.second,
       hour12: requested.hour12,
+      hourCycle: requested.hourCycle,
       weekday: requested.weekday,
       timeZoneName: requested.timeZoneName,
       dateStyle: requested.dateStyle,
@@ -158,17 +175,24 @@
     };
   }
 
+  // Everything a formatter needs from its arguments, the way Date's methods and the constructor
+  // share it.
+  function setUp(locales, options, required, defaults) {
+    const list = localeList(locales);
+    const requested = withDefaults(readOptions(options), required, defaults);
+    const locale = list.length ? list[0] : defaultLocale();
+    const timeZone = requested.timeZone === undefined ? systemZone() : canonicalZone(requested.timeZone);
+    return { requested, locale, timeZone, fields: fieldOptions(requested, locale, timeZone) };
+  }
+
   class DateTimeFormat {
     #options;
     #resolved;
 
     constructor(locales, options) {
-      const list = localeList(locales);
-      const requested = readOptions(options);
-      const locale = list.length ? list[0] : defaultLocale();
-      const timeZone = requested.timeZone === undefined ? systemZone() : canonicalZone(requested.timeZone);
-      this.#options = fieldOptions(requested, locale, timeZone);
-      this.#resolved = resolveOptions(requested, locale, timeZone);
+      const { requested, locale, timeZone, fields } = setUp(locales, options, 'any', 'date');
+      this.#options = fields;
+      this.#resolved = resolveOptions(requested, locale, timeZone, fields);
     }
 
     get format() {
@@ -277,43 +301,26 @@
     return Number.isFinite(number) ? number : null;
   }
 
-  function resolveOptions(requested, locale, timeZone) {
+  // What resolvedOptions reports, in the order V8 reports it: the hour cycle when the pattern has
+  // an hour, then each field the pattern has, at the width it has it (a minute asked for as
+  // "numeric" next to an hour is "2-digit"; Rust reads them off the pattern the way V8 does), then
+  // the styles.
+  function resolveOptions(requested, locale, timeZone, fields) {
     const resolved = {
       locale,
       calendar: 'gregory',
       numberingSystem: 'latn',
       timeZone,
     };
+    const answer = JSON.parse(__intl_resolve(fields));
+    if (answer.hourCycle !== undefined) {
+      resolved.hourCycle = answer.hourCycle;
+      resolved.hour12 = answer.hourCycle === 'h11' || answer.hourCycle === 'h12';
+    }
+    Object.assign(resolved, answer.fields);
     if (requested.dateStyle !== undefined) resolved.dateStyle = requested.dateStyle;
     if (requested.timeStyle !== undefined) resolved.timeStyle = requested.timeStyle;
-    for (const name of ['year', 'month', 'day', 'weekday', 'hour', 'minute', 'second', 'timeZoneName']) {
-      if (requested[name] !== undefined) resolved[name] = requested[name];
-    }
-    // With no date or time field at all the formatter falls back to the locale's short date and
-    // short time. A style reports itself and no fields, and a style on one side does not fill in
-    // fields on the other: { dateStyle: "short" } reports no time at all.
-    const hasDate = requested.weekday !== undefined || requested.year !== undefined || requested.month !== undefined || requested.day !== undefined || requested.dateStyle !== undefined;
-    const hasTime = requested.hour !== undefined || requested.minute !== undefined || requested.second !== undefined || requested.timeStyle !== undefined;
-    if (!hasDate && !hasTime) {
-      resolved.year = 'numeric';
-      resolved.month = 'numeric';
-      resolved.day = 'numeric';
-      resolved.hour = 'numeric';
-      resolved.minute = 'numeric';
-      resolved.second = 'numeric';
-    }
-    const hasHour = requested.hour !== undefined || requested.minute !== undefined || requested.second !== undefined || requested.timeStyle !== undefined || (!hasDate && !hasTime);
-    if (hasHour) {
-      const hour12 = requested.hour12 === undefined ? defaultHour12(locale) : requested.hour12;
-      resolved.hour12 = hour12;
-      resolved.hourCycle = requested.hourCycle === undefined ? (hour12 ? 'h12' : 'h23') : requested.hourCycle;
-    }
     return resolved;
-  }
-
-  function defaultHour12(locale) {
-    const language = String(locale).toLowerCase().split('-')[0];
-    return language === 'en' || language === 'ar' || language === 'ko' || language === 'zh' ? true : false;
   }
 
   // --- the Date prototype ---------------------------------------------------
@@ -322,22 +329,17 @@
     const proto = Date.prototype;
     if (!proto || proto.toLocaleString.xmas) return;
     const methods = {
-      toLocaleString: undefined,
-      toLocaleDateString: { year: 'numeric', month: 'numeric', day: 'numeric' },
-      toLocaleTimeString: { hour: 'numeric', minute: 'numeric', second: 'numeric' },
+      toLocaleString: ['any', 'all'],
+      toLocaleDateString: ['date', 'date'],
+      toLocaleTimeString: ['time', 'time'],
     };
-    for (const [name, forced] of Object.entries(methods)) {
+    for (const [name, [required, defaults]] of Object.entries(methods)) {
       const original = proto[name];
       const replacement = function (locales, options) {
         if (this instanceof Date && Number.isNaN(this.getTime())) return 'Invalid Date';
-        const merged = Object.assign({}, forced === undefined ? {} : forced, options === undefined ? {} : options);
         // Built directly rather than through a DateTimeFormat instance: the patch has to work
         // for a Date, and a Date coerced to a string would carry the local zone.
-        const list = localeList(locales);
-        const requested = readOptions(merged);
-        const locale = list.length ? list[0] : defaultLocale();
-        const timeZone = requested.timeZone === undefined ? systemZone() : canonicalZone(requested.timeZone);
-        const fields = fieldOptions(requested, locale, timeZone);
+        const { timeZone, fields } = setUp(locales, options, required, defaults);
         const time = this.getTime();
         if (Number.isNaN(time)) return 'Invalid Date';
         return JSON.parse(__intl_format(timeZone, time, fields)).text;
