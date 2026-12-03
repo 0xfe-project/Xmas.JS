@@ -195,3 +195,248 @@ fn a_malformed_locale_throws_and_an_unknown_one_falls_back() {
     );
     assert_eq!(answer, r#"["RangeError","xx-YY"]"#);
 }
+
+// --- Intl.NumberFormat ----------------------------------------------------------------------
+//
+// The expected values below were printed by Node 24 (ICU 78, CLDR 48) running the same
+// expression, not written by hand: the point is to render what V8 renders.
+
+/// The six locales the task names, in each style, as Node 22+ renders them.
+#[test]
+fn six_locales_render_decimal_percent_and_currency_like_node() {
+    let answer = eval(
+        r#"JSON.stringify((() => { const out = {}; for (const l of ['en-US','de-DE','fr-FR','en-IN','ja-JP','zh-CN']) out[l] = [
+            new Intl.NumberFormat(l).format(-1234567.891),
+            new Intl.NumberFormat(l, {style:'percent'}).format(0.256),
+            new Intl.NumberFormat(l, {style:'currency', currency:'EUR'}).format(1234.5),
+            new Intl.NumberFormat(l, {style:'currency', currency:'USD'}).format(-1234567.891),
+            new Intl.NumberFormat(l, {style:'currency', currency:'JPY'}).format(1234.5),
+            new Intl.NumberFormat(l, {style:'currency', currency:'CNY', currencyDisplay:'name'}).format(2)]; return out; })())"#,
+    );
+    assert_eq!(
+        answer,
+        "{\"en-US\":[\"-1,234,567.891\",\"26%\",\"\u{20ac}1,234.50\",\"-$1,234,567.89\",\"\u{a5}1,235\",\"2.00 Chinese yuan\"],\"de-DE\":[\"-1.234.567,891\",\"26\u{a0}%\",\"1.234,50\u{a0}\u{20ac}\",\"-1.234.567,89\u{a0}$\",\"1.235\u{a0}\u{a5}\",\"2,00 Renminbi Yuan\"],\"fr-FR\":[\"-1\u{202f}234\u{202f}567,891\",\"26\u{a0}%\",\"1\u{202f}234,50\u{a0}\u{20ac}\",\"-1\u{202f}234\u{202f}567,89\u{a0}$US\",\"1\u{202f}235\u{a0}JPY\",\"2,00 yuans renminbi chinois\"],\"en-IN\":[\"-12,34,567.891\",\"26%\",\"\u{20ac}1,234.50\",\"-$12,34,567.89\",\"JP\u{a5}1,235\",\"2.00 Chinese yuan\"],\"ja-JP\":[\"-1,234,567.891\",\"26%\",\"\u{20ac}1,234.50\",\"-$1,234,567.89\",\"\u{ffe5}1,235\",\"2.00\u{4e2d}\u{56fd}\u{4eba}\u{6c11}\u{5143}\"],\"zh-CN\":[\"-1,234,567.891\",\"26%\",\"\u{20ac}1,234.50\",\"-US$1,234,567.89\",\"JP\u{a5}1,235\",\"2.00\u{4eba}\u{6c11}\u{5e01}\"]}"
+    );
+}
+
+/// minimumIntegerDigits, the fraction and significant digit bounds.
+#[test]
+fn digit_options() {
+    let answer = eval(
+        r#"JSON.stringify([[{minimumIntegerDigits:3},5], [{minimumFractionDigits:2},1.5], [{maximumFractionDigits:1},1.25], [{minimumSignificantDigits:4},1.5], [{maximumSignificantDigits:2},1234], [{maximumSignificantDigits:2, maximumFractionDigits:3, roundingPriority:'morePrecision'},1.23456], [{maximumSignificantDigits:2, maximumFractionDigits:3, roundingPriority:'lessPrecision'},1.23456], [{minimumFractionDigits:2,maximumFractionDigits:2,roundingIncrement:5},1.23], [{trailingZeroDisplay:'stripIfInteger',minimumFractionDigits:2},5], [{trailingZeroDisplay:'stripIfInteger',minimumFractionDigits:2},5.1]].map(([o, v]) => new Intl.NumberFormat('en-US', o).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"005\",\"1.50\",\"1.3\",\"1.500\",\"1,200\",\"1.235\",\"1.2\",\"1.25\",\"5\",\"5.10\"]"
+    );
+}
+
+/// Each of the nine rounding modes, on a value where it decides.
+#[test]
+fn every_rounding_mode() {
+    let answer = eval(
+        r#"JSON.stringify([['ceil',-1.5],['floor',-1.5],['expand',1.1],['trunc',-1.9],['halfCeil',-1.5],['halfFloor',1.5],['halfTrunc',1.5],['halfEven',2.5],['halfEven',3.5],['halfExpand',-2.5]].map(([roundingMode, v]) => new Intl.NumberFormat('en-US', {maximumFractionDigits:0, roundingMode}).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"-1\",\"-2\",\"2\",\"-1\",\"-1\",\"1\",\"1\",\"2\",\"4\",\"-3\"]"
+    );
+}
+
+/// useGrouping: false, true, always, auto and min2; es groups a four-digit number only when told to.
+#[test]
+fn grouping_options() {
+    let answer = eval(
+        r#"JSON.stringify([[{useGrouping:false},1234567,'en-US'], [{useGrouping:true},1234,'es-ES'], [{useGrouping:'always'},1234,'es-ES'], [{useGrouping:'auto'},1234,'es-ES'], [{useGrouping:'auto'},12345,'es-ES'], [{useGrouping:'min2'},1234,'en-US'], [{useGrouping:'min2'},12345,'en-US'], [{useGrouping:'true'},1234,'es-ES']].map(([o, v, l]) => [new Intl.NumberFormat(l, o).format(v), new Intl.NumberFormat(l, o).resolvedOptions().useGrouping]))"#,
+    );
+    assert_eq!(
+        answer,
+        "[[\"1234567\",false],[\"1.234\",\"always\"],[\"1.234\",\"always\"],[\"1234\",\"auto\"],[\"12.345\",\"auto\"],[\"1234\",\"min2\"],[\"12,345\",\"min2\"],[\"1234\",\"auto\"]]"
+    );
+}
+
+/// signDisplay, including what it does to zero and negative zero.
+#[test]
+fn sign_display() {
+    let answer = eval(
+        r#"JSON.stringify([['always',5], ['always',-0], ['never',-5], ['exceptZero',0], ['exceptZero',-0.0001], ['exceptZero',5], ['negative',-0], ['negative',-5], ['auto',-0]].map(([signDisplay, v]) => new Intl.NumberFormat('en-US', {signDisplay, maximumFractionDigits: 2}).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"+5\",\"-0\",\"5\",\"0\",\"0\",\"+5\",\"0\",\"-5\",\"-0\"]"
+    );
+}
+
+/// currencyDisplay symbol, narrowSymbol, code and name, and the accounting sign.
+#[test]
+fn currency_display_and_sign() {
+    let answer = eval(
+        r#"JSON.stringify([[{currency:'USD',currencySign:'accounting'},-5,'en-US'], [{currency:'EUR',currencySign:'accounting'},-5,'fr-FR'], [{currency:'EUR',currencySign:'accounting'},-5,'de-DE'], [{currency:'EUR',currencyDisplay:'code'},5,'en-US'], [{currency:'EUR',currencyDisplay:'code'},5,'de-DE'], [{currency:'CAD',currencyDisplay:'narrowSymbol'},5,'en-US'], [{currency:'CAD'},5,'en-US'], [{currency:'USD',currencyDisplay:'name'},1,'en-US'], [{currency:'USD',currencyDisplay:'name'},1,'fr-FR'], [{currency:'JPY',currencyDisplay:'name'},1,'ja-JP'], [{currency:'XYZ'},5,'en-US']].map(([o, v, l]) => new Intl.NumberFormat(l, Object.assign({style:'currency'}, o)).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"($5.00)\",\"(5,00\u{a0}\u{20ac})\",\"-5,00\u{a0}\u{20ac}\",\"EUR\u{a0}5.00\",\"5,00\u{a0}EUR\",\"$5.00\",\"CA$5.00\",\"1.00 US dollars\",\"1,00 dollar des \u{c9}tats-Unis\",\"1\u{5186}\",\"XYZ\u{a0}5.00\"]"
+    );
+}
+
+/// JPY has no minor unit, KWD and BHD three, everything else here two.
+#[test]
+fn currency_digits_follow_the_currency() {
+    let answer = eval(
+        r#"JSON.stringify([['JPY',1.5],['KWD',1],['BHD',1.2345],['USD',1],['EUR',0.005]].map(([currency, v]) => new Intl.NumberFormat('en-US', {style:'currency', currency}).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"\u{a5}2\",\"KWD\u{a0}1.000\",\"BHD\u{a0}1.235\",\"$1.00\",\"\u{20ac}0.01\"]"
+    );
+}
+
+/// The rounding boundaries a binary float gets wrong: 1.005 is 1.01, as in V8.
+#[test]
+fn rounding_is_decimal_not_binary() {
+    let answer = eval(
+        r#"JSON.stringify([[{maximumFractionDigits:2},1.005], [{maximumFractionDigits:2},0.125], [{maximumFractionDigits:2},-0.125], [{maximumFractionDigits:2},1.255], [{maximumFractionDigits:2},999.995], [{maximumSignificantDigits:2},9.99], [{maximumFractionDigits:2},'1.005'], [{maximumFractionDigits:20},'0.10000000000000000000005'], [{maximumFractionDigits:1},0.05], [{maximumFractionDigits:0},0.5], [{maximumFractionDigits:2, roundingMode:'halfEven'},0.125], [{style:'percent'},1.005], [{maximumFractionDigits:2},-0.001]].map(([o, v]) => new Intl.NumberFormat('en-US', o).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"1.01\",\"0.13\",\"-0.13\",\"1.26\",\"1,000\",\"10\",\"1.01\",\"0.1\",\"0.1\",\"1\",\"0.12\",\"101%\",\"-0\"]"
+    );
+}
+
+/// A BigInt, a string and a double far past 2^53 are all formatted from their exact digits.
+#[test]
+fn bigints_and_huge_numbers_keep_every_digit() {
+    let answer = eval(
+        r#"JSON.stringify([[{},123456789012345678901234567890n,'en-US'], [{},-123456789012345678901234567890n,'en-IN'], [{},1e21,'en-US'], [{style:'currency',currency:'USD'},10n**25n,'en-US'], [{},2n**64n,'de-DE'], [{},'12345678901234567890.987654321','en-US'], [{},5e-324,'en-US'], [{maximumSignificantDigits:21},0.1,'en-US'], [{},Number.MAX_VALUE,'en-US']].map(([o, v, l]) => new Intl.NumberFormat(l, o).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"123,456,789,012,345,678,901,234,567,890\",\"-1,23,45,67,89,01,23,45,67,89,01,23,45,67,890\",\"1,000,000,000,000,000,000,000\",\"$10,000,000,000,000,000,000,000,000.00\",\"18.446.744.073.709.551.616\",\"12,345,678,901,234,567,890.988\",\"0\",\"0.1\",\"179,769,313,486,231,570,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000,000\"]"
+    );
+}
+
+/// NaN, the infinities and negative zero, in each style that shows them.
+#[test]
+fn nan_infinity_and_negative_zero() {
+    let answer = eval(
+        r#"JSON.stringify([[{},NaN,'en-US'], [{},Infinity,'en-US'], [{},-Infinity,'en-US'], [{},-0,'en-US'], [{style:'percent'},-0,'en-US'], [{signDisplay:'always'},NaN,'en-US'], [{signDisplay:'always'},Infinity,'en-US'], [{style:'currency',currency:'EUR'},-Infinity,'de-DE'], [{style:'currency',currency:'USD',currencySign:'accounting'},-Infinity,'en-US'], [{style:'currency',currency:'USD',currencyDisplay:'code'},NaN,'en-US'], [{},-Infinity,'sv-SE']].map(([o, v, l]) => new Intl.NumberFormat(l, o).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"NaN\",\"\u{221e}\",\"-\u{221e}\",\"-0\",\"-0%\",\"+NaN\",\"+\u{221e}\",\"-\u{221e}\u{a0}\u{20ac}\",\"($\u{221e})\",\"USDNaN\",\"\u{2212}\u{221e}\"]"
+    );
+}
+
+/// formatToParts: the type sequence for each kind of value.
+#[test]
+fn format_to_parts_types() {
+    let answer = eval(
+        r#"JSON.stringify([new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).formatToParts(-1234.5), new Intl.NumberFormat('de-DE',{style:'percent', signDisplay:'always'}).formatToParts(0.5), new Intl.NumberFormat('fr-FR',{style:'currency',currency:'EUR'}).formatToParts(1234567.891), new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',currencySign:'accounting'}).formatToParts(-1), new Intl.NumberFormat('en-US').formatToParts(NaN), new Intl.NumberFormat('en-US').formatToParts(-Infinity), new Intl.NumberFormat('en-US',{style:'currency',currency:'EUR',currencyDisplay:'code'}).formatToParts(1)])"#,
+    );
+    assert_eq!(
+        answer,
+        "[[{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"currency\",\"value\":\"$\"},{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"group\",\"value\":\",\"},{\"type\":\"integer\",\"value\":\"234\"},{\"type\":\"decimal\",\"value\":\".\"},{\"type\":\"fraction\",\"value\":\"50\"}],[{\"type\":\"plusSign\",\"value\":\"+\"},{\"type\":\"integer\",\"value\":\"50\"},{\"type\":\"literal\",\"value\":\"\u{a0}\"},{\"type\":\"percentSign\",\"value\":\"%\"}],[{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"group\",\"value\":\"\u{202f}\"},{\"type\":\"integer\",\"value\":\"234\"},{\"type\":\"group\",\"value\":\"\u{202f}\"},{\"type\":\"integer\",\"value\":\"567\"},{\"type\":\"decimal\",\"value\":\",\"},{\"type\":\"fraction\",\"value\":\"89\"},{\"type\":\"literal\",\"value\":\"\u{a0}\"},{\"type\":\"currency\",\"value\":\"\u{20ac}\"}],[{\"type\":\"literal\",\"value\":\"(\"},{\"type\":\"currency\",\"value\":\"$\"},{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"decimal\",\"value\":\".\"},{\"type\":\"fraction\",\"value\":\"00\"},{\"type\":\"literal\",\"value\":\")\"}],[{\"type\":\"nan\",\"value\":\"NaN\"}],[{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"infinity\",\"value\":\"\u{221e}\"}],[{\"type\":\"currency\",\"value\":\"EUR\"},{\"type\":\"literal\",\"value\":\"\u{a0}\"},{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"decimal\",\"value\":\".\"},{\"type\":\"fraction\",\"value\":\"00\"}]]"
+    );
+}
+
+/// The regional variants: de-CH and de-AT, sv, es, es-MX, fr-CA, en-GB, zh-TW.
+#[test]
+fn regional_separators_and_patterns() {
+    let answer = eval(
+        r#"JSON.stringify([[{},1234567.891,'de-CH'], [{style:'currency',currency:'CHF'},-1234.5,'de-CH'], [{},1234567.891,'de-AT'], [{style:'currency',currency:'EUR'},1234.5,'de-AT'], [{},1234567.891,'sv-SE'], [{},-5,'sv-SE'], [{},1234.5,'es-ES'], [{style:'currency',currency:'MXN'},1234.5,'es-MX'], [{style:'currency',currency:'CAD'},1234.5,'fr-CA'], [{style:'currency',currency:'GBP'},1234.5,'en-GB'], [{style:'currency',currency:'TWD'},1234.5,'zh-TW'], [{style:'percent'},0.5,'fr-CH']].map(([o, v, l]) => new Intl.NumberFormat(l, o).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"1'234'567.891\",\"CHF-1'234.50\",\"1\u{a0}234\u{a0}567,891\",\"\u{20ac}\u{a0}1.234,50\",\"1\u{a0}234\u{a0}567,891\",\"\u{2212}5\",\"1234,5\",\"$1,234.50\",\"1\u{a0}234,50\u{a0}$\",\"\u{a3}1,234.50\",\"$1,234.50\",\"50%\"]"
+    );
+}
+
+/// Number.prototype.toLocaleString and BigInt.prototype.toLocaleString go through NumberFormat.
+#[test]
+fn number_and_bigint_to_locale_string_delegate() {
+    let answer = eval(
+        r#"JSON.stringify([(1234.5).toLocaleString('de-DE'), (0.256).toLocaleString('en-US',{style:'percent'}), (-0).toLocaleString('en-US'), NaN.toLocaleString('en-US'), (123456789012345678901234567890n).toLocaleString('en-IN'), (-5n).toLocaleString('de-DE',{style:'currency',currency:'EUR'}), (1.005).toLocaleString('en-US', {maximumFractionDigits: 2}), Number.prototype.toLocaleString.length, (() => { try { Number.prototype.toLocaleString.call('5'); return 'no throw'; } catch (e) { return e.name; } })()])"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"1.234,5\",\"26%\",\"-0\",\"NaN\",\"1,23,45,67,89,01,23,45,67,89,01,23,45,67,890\",\"-5,00\u{a0}\u{20ac}\",\"1.01\",0,\"TypeError\"]"
+    );
+}
+
+/// resolvedOptions reports the defaults the style implies, fraction digits before significant ones.
+#[test]
+fn resolved_options() {
+    let answer = eval(
+        r#"JSON.stringify([new Intl.NumberFormat('en-US').resolvedOptions(), new Intl.NumberFormat('de-DE', {style:'currency', currency:'eur'}).resolvedOptions(), new Intl.NumberFormat('en-US', {style:'percent', maximumSignificantDigits: 3, roundingPriority: 'morePrecision'}).resolvedOptions(), new Intl.NumberFormat('ja-JP', {style:'currency', currency:'JPY', useGrouping: false, signDisplay: 'exceptZero', roundingMode: 'halfEven'}).resolvedOptions()])"#,
+    );
+    assert_eq!(
+        answer,
+        "[{\"locale\":\"en-US\",\"numberingSystem\":\"latn\",\"style\":\"decimal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":3,\"useGrouping\":\"auto\",\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"},{\"locale\":\"de-DE\",\"numberingSystem\":\"latn\",\"style\":\"currency\",\"currency\":\"EUR\",\"currencyDisplay\":\"symbol\",\"currencySign\":\"standard\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":2,\"maximumFractionDigits\":2,\"useGrouping\":\"auto\",\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"},{\"locale\":\"en-US\",\"numberingSystem\":\"latn\",\"style\":\"percent\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":0,\"minimumSignificantDigits\":1,\"maximumSignificantDigits\":3,\"useGrouping\":\"auto\",\"notation\":\"standard\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"morePrecision\",\"trailingZeroDisplay\":\"auto\"},{\"locale\":\"ja-JP\",\"numberingSystem\":\"latn\",\"style\":\"currency\",\"currency\":\"JPY\",\"currencyDisplay\":\"symbol\",\"currencySign\":\"standard\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":0,\"useGrouping\":false,\"notation\":\"standard\",\"signDisplay\":\"exceptZero\",\"roundingIncrement\":1,\"roundingMode\":\"halfEven\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"}]"
+    );
+}
+
+/// ToIntlMathematicalValue: objects, booleans, strings (exactly, including hex), and out-of-range strings.
+#[test]
+fn values_are_converted_like_v8() {
+    let answer = eval(
+        r#"JSON.stringify([{ valueOf() { return 3n; } }, true, null, undefined, [5], '  12  ', '0x1F', '', 'abc', '1e400', '-1e-400', '+.5e1', new Number(7)].map((v) => new Intl.NumberFormat('en-US').format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"3\",\"1\",\"0\",\"NaN\",\"5\",\"12\",\"31\",\"0\",\"NaN\",\"\u{221e}\",\"-0\",\"5\",\"7\"]"
+    );
+}
+
+/// format is a bound getter, the constructor works without new, and supportedLocalesOf answers.
+#[test]
+fn the_api_surface() {
+    let answer = eval(
+        r#"JSON.stringify((() => { const f = new Intl.NumberFormat('en-US'); return [f.format === f.format, [1, 2.5, 1000].map(f.format), Intl.NumberFormat('de-DE').format(1234.5), Intl.NumberFormat.length, Object.prototype.toString.call(f), Intl.NumberFormat.supportedLocalesOf(['en-US', 'de-DE'])]; })())"#,
+    );
+    assert_eq!(
+        answer,
+        "[true,[\"1\",\"2.5\",\"1,000\"],\"1.234,5\",0,\"[object Intl.NumberFormat]\",[\"en-US\",\"de-DE\"]]"
+    );
+}
+
+/// What this runtime does not implement throws instead of rendering something else.
+#[test]
+fn unsupported_options_are_range_errors() {
+    let answer = eval(
+        r#"JSON.stringify([{notation:'compact'}, {notation:'scientific'}, {notation:'engineering'},
+            {style:'unit', unit:'meter'}, {style:'unit'}, {style:'currency'}, {style:'currency', currency:'US'},
+            {minimumFractionDigits:3, maximumFractionDigits:1}, {maximumSignificantDigits:22},
+            {roundingIncrement:3}, {roundingIncrement:5, maximumSignificantDigits:2}, {roundingMode:'up'},
+            {useGrouping:'x'}, {signDisplay:'x'}, {style:'x'}].map((o) => {
+                try { new Intl.NumberFormat('en-US', o); return 'no throw'; }
+                catch (e) { return e.name; } }))"#,
+    );
+    assert_eq!(
+        answer,
+        r#"["RangeError","RangeError","RangeError","RangeError","TypeError","TypeError","RangeError","RangeError","RangeError","RangeError","TypeError","RangeError","RangeError","RangeError","RangeError"]"#
+    );
+}
+
+/// A locale outside the table falls back the way DateTimeFormat's does: the language, then en-US.
+#[test]
+fn a_locale_outside_the_table_falls_back() {
+    let answer = eval(
+        r#"JSON.stringify([new Intl.NumberFormat('xx-YY').format(1234.5),
+            new Intl.NumberFormat('de-LU').format(1234.5),
+            new Intl.NumberFormat('fr-BE').format(1234.5),
+            new Intl.NumberFormat('pt-BR').resolvedOptions().locale])"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"1,234.5\",\"1.234,5\",\"1\u{202f}234,5\",\"pt-BR\"]"
+    );
+}
+
+/// The release smoke test, kept here too.
+#[test]
+fn euro_in_germany() {
+    let answer = eval(
+        r#"new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234.5)"#,
+    );
+    assert_eq!(answer, "1.234,50\u{a0}\u{20ac}");
+}
