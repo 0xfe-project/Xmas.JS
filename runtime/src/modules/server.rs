@@ -6,10 +6,13 @@
 //! Nothing on this path is Send. A request is a direct call into the realm, and a handler that
 //! answers later calls __serve_respond, which is what the waiting connection wakes on.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_lite::future;
@@ -17,10 +20,13 @@ use quickjs_oxide::engine::api::core::{
     CallableRef, Context, FromJs, IntoJs, RuntimeError, Scope, Value,
 };
 use trillium::Conn;
-use trillium_http::Body;
+use trillium_http::{Body, HttpContext};
+use trillium_smol::SmolTransport;
 
 use crate::driver::Driver;
-use crate::host::pending::{Payload, Pending};
+use crate::host::bridge::{Bridge, Event, Request as Incoming};
+use crate::host::net::{Net, TcpListener, TcpStream};
+use crate::host::pending::{Job, Payload, Pending};
 use crate::host::server::{self, Answer, AnswerBody, Server};
 use crate::modules::bytes;
 
@@ -36,6 +42,20 @@ pub type Answering = Pin<Box<dyn Future<Output = Conn>>>;
 /// What the server calls for every request. Boxed so a realm that failed to boot and a realm that
 /// booted are the same type to the accept loop.
 pub type Handler = Box<dyn Fn(Conn) -> Answering>;
+
+thread_local! {
+    /// True on a thread `serve` (below) runs a worker on: a realm built there is hosted, its address
+    /// is the listener's, and serve() in it registers a handler instead of binding a port.
+    static HOSTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The servers serve() bound on its own in this realm (outside `xmas serve`), by the id JS named
+/// them: how to stop each accept loop, and who is waiting for it to have stopped.
+#[derive(Default)]
+struct Listening {
+    stops: RefCell<BTreeMap<u64, smol::channel::Sender<()>>>,
+    waiters: RefCell<BTreeMap<u64, Vec<Job>>>,
+}
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
     let global = driver
@@ -219,6 +239,111 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__serve_fail: {error}"))?;
     }
 
+    // __serve_hosted(): whether this realm is served by `xmas serve`'s listener.
+    driver
+        .context()
+        .define_function(
+            &global,
+            "__serve_hosted",
+            0,
+            |_scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+                Ok(Value::Bool(HOSTED.with(Cell::get)))
+            },
+        )
+        .map_err(|error| format!("__serve_hosted: {error}"))?;
+
+    let listening = Rc::new(Listening::default());
+
+    // __serve_listen(id, hostname, port) -> the port the listener actually got. Binding here rather
+    // than in a task is what lets serve() hand back the real port and throw EADDRINUSE.
+    {
+        let listening = Rc::clone(&listening);
+        let bridge = driver.host.bridge.clone();
+        let realm_slots = Rc::clone(&driver.server);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__serve_listen",
+                3,
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      hostname: String,
+                      port: f64|
+                      -> Result<Value, RuntimeError> {
+                    let id = id as u64;
+                    let host = if hostname.contains(':') && !hostname.starts_with('[') {
+                        format!("[{hostname}]")
+                    } else {
+                        hostname
+                    };
+                    let address = format!("{host}:{}", port as u16);
+                    let listener = Net.listen(&address)
+                        .map_err(|error| super::throw(scope, &format!("listen {address}: {error}")))?;
+                    let bound = listener
+                        .local_addr()
+                        .map(|address| address.port())
+                        .unwrap_or(port as u16);
+                    let (stop, stopped) = smol::channel::bounded(1);
+                    listening.stops.borrow_mut().insert(id, stop);
+                    bridge.spawn(accept(
+                        listener,
+                        id,
+                        Arc::new(HttpContext::new()),
+                        bridge.clone(),
+                        Rc::clone(&realm_slots),
+                        stopped,
+                        Rc::clone(&listening),
+                    ));
+                    Ok((bound as f64).into_js(scope)?)
+                },
+            )
+            .map_err(|error| format!("__serve_listen: {error}"))?;
+    }
+
+    // __serve_close(id) -> a promise that settles once the listener is closed and its port free.
+    // Connections already open finish on their own.
+    {
+        let listening = Rc::clone(&listening);
+        let pending = driver.host.pending.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__serve_close",
+                1,
+                move |scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
+                    let id = id as u64;
+                    let capability = scope.new_promise()?;
+                    let promise = capability.promise.clone();
+                    let stop = listening.stops.borrow_mut().remove(&id);
+                    match stop {
+                        Some(stop) => {
+                            let job = pending.park(Box::new(move |context: &mut Context, _reply| {
+                                let _ = capability.resolve(context, Value::Undefined);
+                            }));
+                            listening.waiters.borrow_mut().entry(id).or_default().push(job);
+                            let _ = stop.try_send(());
+                        }
+                        None => {
+                            // Already closed, or closing: whoever asked first is told when it is.
+                            let closing = listening.waiters.borrow().contains_key(&id);
+                            if closing {
+                                let job = pending.park(Box::new(move |context: &mut Context, _reply| {
+                                    let _ = capability.resolve(context, Value::Undefined);
+                                }));
+                                listening.waiters.borrow_mut().entry(id).or_default().push(job);
+                            } else {
+                                let _ = capability.resolve(scope, Value::Undefined);
+                            }
+                        }
+                    }
+                    Ok(Value::Object(promise))
+                },
+            )
+            .map_err(|error| format!("__serve_close: {error}"))?;
+    }
+
     driver
         .context()
         .eval(PRELUDE)
@@ -232,6 +357,14 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     let dispatch = CallableRef::from_js(driver.context(), dispatch)
         .map_err(|error| format!("__serve_dispatch: {error}"))?;
     *driver.server.dispatch.borrow_mut() = Some(dispatch);
+
+    let dispatch_on = driver
+        .context()
+        .eval("__serve_dispatch_on")
+        .map_err(|error| format!("__serve_dispatch_on: {error}"))?;
+    let dispatch_on = CallableRef::from_js(driver.context(), dispatch_on)
+        .map_err(|error| format!("__serve_dispatch_on: {error}"))?;
+    driver.host.bridge.set_serve(dispatch_on);
 
     let module = driver
         .context()
@@ -256,6 +389,8 @@ where
     let (report, reports) = smol::channel::bounded::<Result<(), String>>(count);
 
     let server = server::serve(addr, count, move |index, executor, stop| {
+        // Every realm built on this thread is served by this listener.
+        HOSTED.with(|hosted| hosted.set(true));
         // A panic while booting must not leave the caller waiting for a report that never comes.
         let booted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| boot(index)))
             .unwrap_or_else(|_| Err(String::from("the realm panicked while it booted")));
@@ -406,6 +541,176 @@ async fn answer(realm: Rc<RefCell<Driver>>, mut conn: Conn) -> Conn {
             "the handler did not answer within {}s",
             ANSWER_WITHIN.as_secs()
         )),
+        Some(Err(error)) => server_error(conn, &format!("the answer was lost: {error}")),
+    }
+}
+
+/// Take connections for one server serve() bound on its own, until it is stopped. Every
+/// connection is another future on the realm's bridge, on the realm's thread.
+async fn accept(
+    listener: TcpListener,
+    server: u64,
+    context: Arc<HttpContext>,
+    bridge: Bridge,
+    realm_slots: Rc<server::State>,
+    stopped: smol::channel::Receiver<()>,
+    listening: Rc<Listening>,
+) {
+    loop {
+        let accepted = future::or(
+            async { Some(listener.accept().await) },
+            async {
+                stopped.recv().await.ok();
+                None
+            },
+        )
+        .await;
+        let Some(accepted) = accepted else {
+            break;
+        };
+        match accepted {
+            Ok((stream, peer)) => {
+                let context = Arc::clone(&context);
+                let connection_bridge = bridge.clone();
+                let realm_slots = Rc::clone(&realm_slots);
+                bridge.spawn(async move {
+                    connection(stream, peer.ip(), context, connection_bridge, realm_slots, server)
+                        .await
+                });
+            }
+            // A connection that dies during the handshake is the peer's business.
+            Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
+            Err(error) => {
+                // One that keeps repeating would spin, so give up on this server.
+                eprintln!("serve accept failed: {error}");
+                break;
+            }
+        }
+    }
+    // The port is free once the listener is gone, and only then is stop() done.
+    drop(listener);
+    listening.stops.borrow_mut().remove(&server);
+    let waiters = listening.waiters.borrow_mut().remove(&server).unwrap_or_default();
+    for job in waiters {
+        job.finish(Ok(Payload::Text(String::new())));
+    }
+}
+
+/// One connection of a server serve() bound on its own: every request on it, then the websocket
+/// loop if a handler upgraded it.
+async fn connection(
+    stream: TcpStream,
+    peer_ip: std::net::IpAddr,
+    context: Arc<HttpContext>,
+    bridge: Bridge,
+    realm_slots: Rc<server::State>,
+    server: u64,
+) {
+    let transport = SmolTransport::from(stream);
+    let request_bridge = bridge.clone();
+    let request_slots = Rc::clone(&realm_slots);
+    let served = context
+        .run(transport, move |http| {
+            let mut conn = Conn::from(http);
+            conn.set_peer_ip(Some(peer_ip));
+            let bridge = request_bridge.clone();
+            let realm_slots = Rc::clone(&request_slots);
+            async move { answer_on(conn, bridge, realm_slots, server).await.into_inner() }
+        })
+        .await;
+    let error = match served {
+        Ok(Some(upgrade)) => {
+            let key = upgrade
+                .received_headers()
+                .get("sec-websocket-key")
+                .and_then(|value| value.as_str())
+                .map(|value| value.to_string());
+            let Some(key) = key else {
+                eprintln!("an upgrade arrived with no sec-websocket-key");
+                return;
+            };
+            let Some((ws, pipes)) = realm_slots.take_ws(&key) else {
+                eprintln!("an upgrade arrived that no handler asked for");
+                return;
+            };
+            bridge.spawn(crate::host::websocket::serve(ws, pipes, upgrade));
+            return;
+        }
+        Ok(None) => return,
+        Err(error) => error,
+    };
+    // A peer that vanished mid-request is ordinary and does not deserve a log line.
+    let quiet = match &error {
+        trillium_http::Error::Io(io) => matches!(
+            io.kind(),
+            io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::WouldBlock
+        ),
+        trillium_http::Error::Closed => true,
+        _ => false,
+    };
+    if !quiet {
+        eprintln!("http error: {error:?}");
+    }
+}
+
+/// One request of a server serve() bound on its own: posted to the realm, which answers it through
+/// the same slots `xmas serve` uses.
+async fn answer_on(
+    mut conn: Conn,
+    bridge: Bridge,
+    realm_slots: Rc<server::State>,
+    server: u64,
+) -> Conn {
+    let method = conn.method().to_string();
+    let url = conn.path_and_query().to_string();
+    let headers = request_headers(&conn);
+    let peer = conn.peer_ip().map(|ip| ip.to_string()).unwrap_or_default();
+    let body = match conn.request_body().read_bytes().await {
+        Ok(body) => body,
+        Err(error) => {
+            return conn
+                .with_status(400)
+                .with_body(format!("could not read the request body: {error}"));
+        }
+    };
+
+    let (id, receiver) = realm_slots.open();
+    let slot = Slot {
+        state: Rc::clone(&realm_slots),
+        id,
+    };
+    bridge.post(Event::Serve(Incoming {
+        server,
+        request: id,
+        method,
+        url,
+        headers,
+        body,
+        peer,
+    }));
+
+    let outcome = future::or(
+        async { Some(receiver.recv().await) },
+        async {
+            smol::Timer::after(ANSWER_WITHIN).await;
+            None
+        },
+    )
+    .await;
+    drop(slot);
+    match outcome {
+        Some(Ok(ready)) => settle(conn, ready),
+        None => {
+            realm_slots.close(id);
+            conn.with_status(504).with_body(format!(
+                "the handler did not answer within {}s",
+                ANSWER_WITHIN.as_secs()
+            ))
+        }
         Some(Err(error)) => server_error(conn, &format!("the answer was lost: {error}")),
     }
 }

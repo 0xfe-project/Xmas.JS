@@ -179,7 +179,7 @@ fn wait_for_result(driver: &mut crate::driver::Driver) -> Result<(), String> {
             return Ok(());
         }
         let pending = driver.runtime().is_job_pending().map_err(|error| format!("{error}"))?;
-        if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 {
+        if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
             continue;
         }
         match driver.host.timers.next_deadline() {
@@ -188,6 +188,12 @@ fn wait_for_result(driver: &mut crate::driver::Driver) -> Result<(), String> {
                 if wait > Duration::ZERO {
                     std::thread::sleep(wait.min(Duration::from_millis(5)));
                 }
+            }
+            // A server a test started (or a client socket) is carried by the realm's own futures:
+            // wait for one of them to wake, or for host work to land, whichever comes first.
+            None if driver.host.bridge.has_work() => {
+                let pending = driver.host.pending.clone();
+                smol::block_on(driver.host.bridge.wait(&pending));
             }
             None if driver.host.pending.outstanding() > 0 => driver.host.pending.wait_blocking(),
             None => return Ok(()),
