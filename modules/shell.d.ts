@@ -30,7 +30,11 @@ declare module "xmas:shell" {
     export interface Options {
         /** Directory the command runs in; `null` (the default) is the process's own working directory. */
         cwd?: string | null;
-        /** Variables added to the inherited environment. Values must be strings (`undefined` drops the key). */
+        /**
+         * The command's whole environment: it replaces `process.env` rather than adding to it, so
+         * spread `process.env` in to keep it (`{ ...process.env, FOO: '1' }`). Defaults to
+         * `process.env` itself. `undefined` drops a key; other values become strings.
+         */
         env?: Record<string, string | undefined>;
         /** Print each line before it runs and its output after it finishes. Default `true`. */
         verbose?: boolean;
@@ -170,7 +174,7 @@ declare module "xmas:shell" {
         timeout(ms: Duration): this;
         /** Run it in this directory. */
         cwd(directory: string): this;
-        /** Add these variables to its environment. */
+        /** Run with exactly this environment, replacing `$.env` and `process.env`. */
         env(environment: Record<string, string | undefined>): this;
         /** Give it this standard input. */
         stdin(input: ProcessInput): this;
