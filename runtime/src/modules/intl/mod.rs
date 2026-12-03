@@ -1,15 +1,17 @@
-//! Intl: DateTimeFormat over CLDR pattern data, and nothing else yet.
+//! Intl: DateTimeFormat and NumberFormat over CLDR data, and nothing else yet.
 //!
 //! There is no ICU here and no C. The zone rules and the calendar come from temporal_rs, which
-//! this runtime already carries for Temporal; the rendering is the CLDR table in cldr_data.rs.
-//! Two host functions are the whole boundary -- __intl_format and __intl_zone_names -- and the
-//! classes, the option reading, the locale negotiation and the Date patches are in js/intl.js.
+//! this runtime already carries for Temporal; the rendering is the CLDR table in cldr_data.rs, and
+//! number.rs rounds and lays out a number on its decimal digits. The host functions below are the
+//! whole boundary; the classes, the option reading, the locale negotiation and the Date, Number
+//! and BigInt patches are in js/intl.js.
 //!
-//! What is missing is listed in docs/intl.md: no PluralRules, Collator, NumberFormat,
-//! ListFormat, RelativeTimeFormat or DisplayNames, and a locale outside the table falls back to
-//! the language it shares, then to en-US.
+//! What is missing is listed in docs/intl.md: no PluralRules, Collator, ListFormat,
+//! RelativeTimeFormat or DisplayNames, no compact, scientific or unit numbers, and a locale
+//! outside the table falls back to the language it shares, then to en-US.
 
 mod cldr_data;
+mod number;
 
 // The timezone_provider singleton macro expands to `alloc::borrow::Cow`, which resolves only
 // where a crate names alloc itself, is `no_std`, or uses edition 2018 (this is 2024).
@@ -284,6 +286,65 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .context()
             .define_function(&global, "__intl_zone_names", 0, closure)
             .map_err(|error| format!("__intl_zone_names: {error}"))?;
+    }
+
+    // __intl_number(value, optionsJson): one number's parts, as a JSON array. The value is a
+    // Number, or decimal text for a BigInt or a numeric string.
+    {
+        let closure =
+            |scope: &mut Scope<'_>, value: Value, options: String| -> Result<Value, RuntimeError> {
+                let text = match &value {
+                    Value::Int(number) => number.to_string(),
+                    Value::Float(number) => number::shortest(*number),
+                    Value::String(text) => text.to_utf8_lossy(),
+                    _ => "NaN".to_string(),
+                };
+                let options: serde_json::Value = serde_json::from_str(&options)
+                    .map_err(|error| range_error(scope, &format!("number options: {error}")))?;
+                let mut json = String::from("[");
+                for (index, part) in number::format(&text, &options).iter().enumerate() {
+                    if index > 0 {
+                        json.push(',');
+                    }
+                    json.push_str("{\"type\":");
+                    json.push_str(&quote(part.kind));
+                    json.push_str(",\"value\":");
+                    json.push_str(&quote(&part.value));
+                    json.push('}');
+                }
+                json.push(']');
+                Ok(text_value(&json))
+            };
+        driver
+            .context()
+            .define_function(&global, "__intl_number", 2, closure)
+            .map_err(|error| format!("__intl_number: {error}"))?;
+    }
+
+    // __intl_currency_digits(code): the fraction digits a currency is written with.
+    {
+        let closure = |_: &mut Scope<'_>, code: String| -> Result<Value, RuntimeError> {
+            Ok(Value::Int(i32::from(number::currency_digits(&code))))
+        };
+        driver
+            .context()
+            .define_function(&global, "__intl_currency_digits", 1, closure)
+            .map_err(|error| format!("__intl_currency_digits: {error}"))?;
+    }
+
+    // __intl_currencies(): the currency codes the table names, as one JSON array.
+    {
+        let closure = |_: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            let names: Vec<String> = number::known_currencies()
+                .iter()
+                .map(|code| quote(code))
+                .collect();
+            Ok(text_value(&format!("[{}]", names.join(","))))
+        };
+        driver
+            .context()
+            .define_function(&global, "__intl_currencies", 0, closure)
+            .map_err(|error| format!("__intl_currencies: {error}"))?;
     }
 
     driver
