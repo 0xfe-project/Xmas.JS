@@ -215,7 +215,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .context()
         .global_object()
         .map_err(|error| format!("global: {error}"))?;
-    let realms = Realms::default();
+    // The table the host already holds, not a new one: the engine's interrupt was handed a clone of
+    // it when the runtime was built (Host::engine), and a kill has to land where that clone reads.
+    // A fresh table here would leave the interrupt watching one no realm is ever added to, so
+    // `kill()` -- from JS or from another thread -- would never stop code that is running.
+    let realms = driver.host.realms.clone();
     let counter = Rc::new(Cell::new(0u64));
 
     {
@@ -468,7 +472,6 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .context()
         .eval("globalThis.__realm_module")
         .map_err(|error| format!("__realm_module: {error}"))?;
-    driver.host.realms = realms;
     let names = ["createRealm", "Realm", "default"];
     let exports = super::collect(driver, &module, &names)?;
     super::define_name(driver, "xmas:realm", exports)
