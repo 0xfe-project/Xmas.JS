@@ -167,9 +167,9 @@ pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
     total.fail == 0 && broken == 0
 }
 
-/// Turn the realm until the framework has left its summary. Not until the realm is idle: a test's
-/// timeout timer that was cleared can still sit in the timer table, and waiting for it to drain
-/// would hold every file for the length of the timeout.
+/// Turn the realm until the framework has left its summary. Not until the realm is idle: a timer
+/// the test file left running (an interval nobody cleared, a long timeout) would hold every file
+/// for as long as it is pending.
 fn wait_for_result(driver: &mut crate::driver::Driver) -> Result<(), String> {
     use std::time::{Duration, Instant};
     loop {

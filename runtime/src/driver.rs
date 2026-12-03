@@ -393,22 +393,19 @@ impl Driver {
             if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
                 continue;
             }
-            match self.host.timers.next_deadline() {
-                Some(when) => {
-                    let wait = when.saturating_duration_since(Instant::now());
-                    if wait > Duration::ZERO {
-                        smol::Timer::after(wait).await;
-                    }
-                }
+            // Only a ref'd timer keeps the loop alive; an unref'd one still fires on time while
+            // something else does, so every wait below also ends at the next deadline.
+            let deadline = self.host.timers.next_deadline();
+            if self.host.timers.has_ref() {
+                until(deadline).await;
+            } else if self.host.bridge.has_work() {
                 // A listed socket is not idle: wait for its next byte, or for host work to land.
-                None if self.host.bridge.has_work() => {
-                    self.host.bridge.wait(&self.host.pending).await;
-                }
+                future::or(self.host.bridge.wait(&self.host.pending), until(deadline)).await;
+            } else if self.host.pending.outstanding() > 0 {
                 // No timers, no sockets, but host work is still in flight: wait for it to report back.
-                None if self.host.pending.outstanding() > 0 => {
-                    self.host.pending.wait().await;
-                }
-                None => return Ok(()),
+                future::or(self.host.pending.wait(), until(deadline)).await;
+            } else {
+                return Ok(());
             }
         }
     }
@@ -424,20 +421,26 @@ impl Driver {
             if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
                 continue;
             }
-            match self.host.timers.next_deadline() {
-                Some(when) => {
+            let deadline = self.host.timers.next_deadline();
+            if self.host.timers.has_ref() {
+                if let Some(when) = deadline {
                     let wait = when.saturating_duration_since(Instant::now());
                     if wait > Duration::ZERO {
                         std::thread::sleep(wait);
                     }
                 }
-                None if self.host.bridge.has_work() => {
-                    smol::block_on(self.host.bridge.wait(&self.host.pending));
+            } else if self.host.bridge.has_work() {
+                smol::block_on(future::or(
+                    self.host.bridge.wait(&self.host.pending),
+                    until(deadline),
+                ));
+            } else if self.host.pending.outstanding() > 0 {
+                match deadline {
+                    None => self.host.pending.wait_blocking(),
+                    Some(_) => smol::block_on(future::or(self.host.pending.wait(), until(deadline))),
                 }
-                None if self.host.pending.outstanding() > 0 => {
-                    self.host.pending.wait_blocking();
-                }
-                None => return Ok(()),
+            } else {
+                return Ok(());
             }
         }
     }
@@ -500,5 +503,18 @@ impl Driver {
         self.runtime
             .is_job_pending()
             .map_err(|error| format!("{error}"))
+    }
+}
+
+/// Sleep until `deadline`, or forever when there is none: the timer half of an idle wait.
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(when) => {
+            let wait = when.saturating_duration_since(Instant::now());
+            if wait > Duration::ZERO {
+                smol::Timer::after(wait).await;
+            }
+        }
+        None => future::pending::<()>().await,
     }
 }
