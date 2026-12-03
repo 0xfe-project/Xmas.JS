@@ -5,6 +5,8 @@
 
 use std::process::Command;
 
+use xmas_runtime::testkit::{WATCHDOG, watchdog};
+
 /// Crates that link or build something from the host: openssl and its bindings,
 /// the platform TLS shims, the aws-lc build (needs cmake), and the C zlib/zstd.
 /// (`libsqlite3-sys` is not here: with rusqlite's `bundled` feature it compiles SQLite's own
@@ -33,29 +35,35 @@ fn package_name(line: &str) -> &str {
 
 #[test]
 fn the_runtime_links_no_system_library() {
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let manifest = env!("CARGO_MANIFEST_DIR");
-    let output = Command::new(cargo)
-        .args(["tree", "--edges", "normal", "--package", "xmas-runtime"])
-        .current_dir(manifest)
-        .output()
-        .expect("run cargo tree");
-    assert!(
-        output.status.success(),
-        "cargo tree failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    // `cargo tree` can wait on the package cache lock or the index; a test is not where to
+    // wait for that forever.
+    watchdog("the_runtime_links_no_system_library", WATCHDOG, |steps| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        steps.step("run cargo tree");
+        let output = Command::new(cargo)
+            .args(["tree", "--edges", "normal", "--package", "xmas-runtime"])
+            .current_dir(manifest)
+            .output()
+            .expect("run cargo tree");
+        steps.step("cargo tree finished");
+        assert!(
+            output.status.success(),
+            "cargo tree failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
 
-    let tree = String::from_utf8_lossy(&output.stdout);
-    let found: Vec<&str> = tree
-        .lines()
-        .map(package_name)
-        .filter(|name| FORBIDDEN.contains(name))
-        .collect();
+        let tree = String::from_utf8_lossy(&output.stdout);
+        let found: Vec<&str> = tree
+            .lines()
+            .map(package_name)
+            .filter(|name| FORBIDDEN.contains(name))
+            .collect();
 
-    assert!(
-        found.is_empty(),
-        "the runtime tree contains crates that need a system library: {found:?}\n\
-         keep TLS, compression and crypto in Rust: rustls, miniz_oxide, the RustCrypto crates"
-    );
+        assert!(
+            found.is_empty(),
+            "the runtime tree contains crates that need a system library: {found:?}\n\
+             keep TLS, compression and crypto in Rust: rustls, miniz_oxide, the RustCrypto crates"
+        );
+    });
 }
