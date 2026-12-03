@@ -18,7 +18,8 @@ const PRELUDE: &str = include_str!("../../js/timers.js");
 
 struct State {
     next_handle: i64,
-    handles: HashMap<i64, TimerId>,
+    /// Live timers by handle: the entry in the host table and the plan that re-arms it.
+    handles: HashMap<i64, (TimerId, Rc<Plan>)>,
 }
 
 /// A timer that has already been scheduled. If repeat is Some, it is an interval.
@@ -28,6 +29,8 @@ struct Plan {
     callback: Value,
     args: Value,
     next_at: Cell<Instant>,
+    /// Whether the timer keeps the loop alive; an interval carries it over to each re-arm.
+    refed: Cell<bool>,
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
@@ -50,7 +53,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         handles: HashMap::new(),
     }));
 
-    // __timer_set(callback, ms, args, repeat) -> handle
+    // __timer_set(callback, ms, args, repeat, reuse) -> handle
+    // `reuse` is a handle to schedule again under (Timeout#refresh), or 0 for a new one.
     {
         let timers = timers.clone();
         let console = console.clone();
@@ -61,14 +65,16 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__timer_set",
-                4,
+                5,
                 move |scope: &mut Scope<'_>,
                       callback: Value,
                       ms: f64,
                       args: Value,
-                      repeat: bool| {
+                      repeat: bool,
+                      reuse: f64| {
                     set(
                         &timers, &console, &state, scope, &invoke, callback, ms, args, repeat,
+                        reuse as i64,
                     )
                 },
             )
@@ -87,7 +93,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |_scope: &mut Scope<'_>, handle: f64| {
                     let handle = handle as i64;
-                    if let Some(id) = state.borrow_mut().handles.remove(&handle) {
+                    let removed = state.borrow_mut().handles.remove(&handle);
+                    if let Some((id, _)) = removed {
                         timers.cancel(id);
                         Ok::<Value, RuntimeError>(Value::Bool(true))
                     } else {
@@ -98,12 +105,41 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__timer_clear: {error}"))?;
     }
 
+    // __timer_ref(handle, refed) -> whether the timer is still pending.
+    // An unref'd timer fires as usual while something else keeps the loop alive, but it does not
+    // keep the loop alive by itself (Node's Timeout#unref).
+    {
+        let timers = timers.clone();
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__timer_ref",
+                2,
+                move |_scope: &mut Scope<'_>, handle: f64, refed: bool| {
+                    let live = state
+                        .borrow()
+                        .handles
+                        .get(&(handle as i64))
+                        .map(|(id, plan)| (*id, Rc::clone(plan)));
+                    let Some((id, plan)) = live else {
+                        return Ok::<Value, RuntimeError>(Value::Bool(false));
+                    };
+                    plan.refed.set(refed);
+                    Ok(Value::Bool(timers.set_ref(id, refed)))
+                },
+            )
+            .map_err(|error| format!("__timer_ref: {error}"))?;
+    }
+
     let names = [
         "setTimeout",
         "setInterval",
         "setImmediate",
         "clearTimeout",
         "clearInterval",
+        "clearImmediate",
         "queueMicrotask",
     ];
     let module = driver
@@ -133,6 +169,7 @@ fn set(
     ms: f64,
     args: Value,
     repeat: bool,
+    reuse: i64,
 ) -> Result<Value, RuntimeError> {
     let Value::Object(object) = &callback else {
         return Err(RuntimeError::Invariant("timer callback is not a function"));
@@ -149,9 +186,17 @@ fn set(
 
     let handle = {
         let mut state = state.borrow_mut();
-        let handle = state.next_handle;
-        state.next_handle += 1;
-        handle
+        if reuse > 0 && reuse < state.next_handle {
+            // Rescheduling under the same handle: drop whatever is still pending for it.
+            if let Some((id, _)) = state.handles.remove(&reuse) {
+                timers.cancel(id);
+            }
+            reuse
+        } else {
+            let handle = state.next_handle;
+            state.next_handle += 1;
+            handle
+        }
     };
 
     // setImmediate must be ordered before setTimeout(fn, 0): use a time far in the past.
@@ -170,6 +215,7 @@ fn set(
         callback,
         args,
         next_at: Cell::new(when),
+        refed: Cell::new(true),
     });
     arm(timers, state, console, &invoke, &plan);
     Ok(Value::Float(handle as f64))
@@ -199,11 +245,16 @@ fn arm(
             if let Err(error) = outcome {
                 console_next.line(Level::Error, &format!("timer callback threw: {error}"));
             }
-            match plan_next.repeat {
-                Some(every) => {
-                    // The callback may already have called clearInterval: if the handle is not in the table, don't reschedule,
-                    // otherwise this rescheduling will revive the interval that was just cleared.
-                    if state_next.borrow().handles.contains_key(&plan_next.handle) {
+            // The callback may have cleared this timer, or refreshed it (which put a new plan under
+            // the same handle). Either way the handle is no longer this plan's to re-arm or drop.
+            let current = state_next
+                .borrow()
+                .handles
+                .get(&plan_next.handle)
+                .is_some_and(|(_, plan)| Rc::ptr_eq(plan, &plan_next));
+            if current {
+                match plan_next.repeat {
+                    Some(every) => {
                         plan_next.next_at.set(Instant::now() + every);
                         arm(
                             &timers_next,
@@ -213,13 +264,19 @@ fn arm(
                             &plan_next,
                         );
                     }
-                }
-                None => {
-                    state_next.borrow_mut().handles.remove(&plan_next.handle);
+                    None => {
+                        state_next.borrow_mut().handles.remove(&plan_next.handle);
+                    }
                 }
             }
             Ok(())
         }),
     );
-    state.borrow_mut().handles.insert(plan.handle, id);
+    if !plan.refed.get() {
+        timers.set_ref(id, false);
+    }
+    state
+        .borrow_mut()
+        .handles
+        .insert(plan.handle, (id, Rc::clone(plan)));
 }

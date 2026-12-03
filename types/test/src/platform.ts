@@ -20,24 +20,25 @@ import cryptoDefault, { createHash, createHmac, createCipheriv, createDecipheriv
 import { createHash as createHash2 } from "crypto";
 
 // ---- globals: timers
-const handle: number = setTimeout((a: number, b: string) => void [a, b], 10, 1, "x");
+const handle: XmasTimeout = setTimeout((a: number, b: string) => void [a, b], 10, 1, "x");
 clearTimeout(handle);
+clearTimeout(+handle);
 clearTimeout(null);
 clearInterval(setInterval(() => {}, 5));
-const imm: number = setImmediate(() => {});
-clearTimeout(imm);
-queueMicrotask(() => {});
-// @ts-expect-error: there is no clearImmediate in Xmas.JS
+const imm: XmasImmediate = setImmediate(() => {});
 clearImmediate(imm);
-// @ts-expect-error: handles are numbers, not Timeout objects
-setTimeout(() => {}, 1).unref();
-const h2: number = st(() => {}, 1);
+queueMicrotask(() => {});
+const refd: boolean = setTimeout(() => {}, 1).unref().ref().refresh().hasRef();
+handle.close();
+// @ts-expect-error: an Immediate has no refresh()
+imm.refresh();
+const h2: XmasTimeout = st(() => {}, 1);
 ct(h2);
 si(() => {});
 
 // ---- timers/promises
 async function timersPromises(signal: AbortSignal) {
-    const v: string = await sleep(10, "done", { signal });
+    const v: string = await sleep(10, "done", { signal, ref: false });
     await nextTick();
     await scheduler.wait(5);
     await scheduler.yield();

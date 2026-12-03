@@ -213,8 +213,8 @@ fn entry_loaded(driver: &mut crate::driver::Driver) -> Result<bool, String> {
 /// Turn the realm until `done` says so, answering true; false once there is nothing left that
 /// could make it true.
 ///
-/// Not until the realm is idle: a test's timeout timer that was cleared can still sit in the timer
-/// table, and waiting for it to drain would hold every file for the length of the timeout.
+/// Not until the realm is idle: a timer the test file left running (an interval nobody cleared, a
+/// long timeout) would hold every file for as long as it is pending.
 ///
 /// "Nothing left" counts every source of progress the driver has: jobs, timers, host work in
 /// flight, and the realm's own sockets. The last one is what an in-process server (and a fetch of
@@ -236,10 +236,14 @@ fn turn_until(
         }
         let sockets = driver.host.bridge.has_work();
         let outstanding = driver.host.pending.outstanding() > 0;
+        // An unref'd timer alone does not keep the realm going, as in the main loop.
+        if !driver.host.timers.has_ref() && !sockets && !outstanding {
+            return Ok(false);
+        }
         match driver.host.timers.next_deadline() {
             Some(when) => {
-                // Capped, because the deadline may be a cleared timer's (see above); woken early by
-                // host work landing or a socket becoming ready, so neither waits on the cap.
+                // Capped, so `done` is asked again often; woken early by host work landing or a
+                // socket becoming ready, so neither waits on the cap.
                 let wait = when.saturating_duration_since(Instant::now()).min(Duration::from_millis(5));
                 if wait.is_zero() {
                     continue;

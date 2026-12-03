@@ -4,8 +4,7 @@
 //! a promise needs a &mut runtime entry point; not just any thread can do it whenever it wants.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -16,9 +15,22 @@ pub type TimerCallback = Box<dyn FnOnce(&mut Context) -> Result<(), String>>;
 
 type Key = (Instant, u64);
 
+struct Entry {
+    callback: TimerCallback,
+    /// Whether this timer keeps the event loop alive (Node's ref/unref).
+    refed: bool,
+}
+
 struct Table {
     next_id: u64,
-    entries: BTreeMap<Key, TimerCallback>,
+    entries: BTreeMap<Key, Entry>,
+    /// Where each live entry sits in `entries`, so cancel can take it out at once.
+    index: HashMap<u64, Instant>,
+    /// How many live entries are ref'd.
+    refs: usize,
+    /// Taken out by the running fire_due but not run yet: a callback in the same batch may still
+    /// cancel one of these, and that has to stop it.
+    firing: HashSet<u64>,
     cancelled: HashSet<u64>,
 }
 
@@ -39,6 +51,9 @@ impl Timers {
         Timers(Rc::new(RefCell::new(Table {
             next_id: 1,
             entries: BTreeMap::new(),
+            index: HashMap::new(),
+            refs: 0,
+            firing: HashSet::new(),
             cancelled: HashSet::new(),
         })))
     }
@@ -47,7 +62,9 @@ impl Timers {
         let mut table = self.0.borrow_mut();
         let id = table.next_id;
         table.next_id += 1;
-        table.entries.insert((when, id), callback);
+        table.entries.insert((when, id), Entry { callback, refed: true });
+        table.index.insert(id, when);
+        table.refs += 1;
         TimerId(id)
     }
 
@@ -55,13 +72,52 @@ impl Timers {
         self.at(Instant::now() + after, callback)
     }
 
+    /// Take the timer out of the table. A cancelled timer neither fires nor holds a deadline, so
+    /// the loop no longer waits for it.
     pub fn cancel(&self, id: TimerId) {
         let mut table = self.0.borrow_mut();
-        table.cancelled.insert(id.0);
+        if let Some(when) = table.index.remove(&id.0) {
+            if let Some(entry) = table.entries.remove(&(when, id.0))
+                && entry.refed
+            {
+                table.refs -= 1;
+            }
+        } else if table.firing.contains(&id.0) {
+            table.cancelled.insert(id.0);
+        }
     }
 
+    /// Whether the timer keeps the loop alive. Returns false if it is no longer in the table.
+    pub fn set_ref(&self, id: TimerId, refed: bool) -> bool {
+        let mut table = self.0.borrow_mut();
+        let Some(when) = table.index.get(&id.0).copied() else {
+            return false;
+        };
+        let Some(entry) = table.entries.get_mut(&(when, id.0)) else {
+            return false;
+        };
+        if entry.refed == refed {
+            return true;
+        }
+        entry.refed = refed;
+        if refed {
+            table.refs += 1;
+        } else {
+            table.refs -= 1;
+        }
+        true
+    }
+
+    /// The earliest deadline among all timers, ref'd or not: the time the loop has to wake up
+    /// to fire something, if it is awake at all.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.0.borrow().entries.keys().next().map(|(when, _)| *when)
+    }
+
+    /// Whether any timer keeps the loop alive. Timers that were unref'd still fire while
+    /// something else holds the loop open, but on their own they let it end.
+    pub fn has_ref(&self) -> bool {
+        self.0.borrow().refs > 0
     }
 
     pub fn len(&self) -> usize {
@@ -82,19 +138,33 @@ impl Timers {
                 if when > now {
                     break;
                 }
-                let callback = table.entries.remove(&(when, id)).expect("entry");
-                if table.cancelled.remove(&id) {
-                    continue;
+                let entry = table.entries.remove(&(when, id)).expect("entry");
+                table.index.remove(&id);
+                if entry.refed {
+                    table.refs -= 1;
                 }
-                due.push((id, callback));
+                table.firing.insert(id);
+                due.push((id, entry.callback));
             }
             due
         };
-        let count = due.len();
-        for (_, callback) in due {
-            callback(context)?;
+        let mut count = 0;
+        let mut outcome = Ok(());
+        for (id, callback) in due {
+            let cancelled = {
+                let mut table = self.0.borrow_mut();
+                table.firing.remove(&id);
+                table.cancelled.remove(&id)
+            };
+            if cancelled || outcome.is_err() {
+                continue;
+            }
+            count += 1;
+            if let Err(error) = callback(context) {
+                outcome = Err(error);
+            }
         }
-        Ok(count)
+        outcome.map(|()| count)
     }
 
     /// Attach a promise to a timer. The foundation of setTimeout.

@@ -164,14 +164,34 @@ fn queue_microtask_runs_before_timers() {
 }
 
 #[test]
-fn timer_handle_is_a_number() {
+fn timer_handle_is_a_timeout_that_converts_to_a_number() {
+    // Node: setTimeout returns a Timeout object, and `+timeout` is a number clearTimeout accepts.
     let mut h = Harness::with_modules();
-    let handle = h.eval("setTimeout(() => {}, 1000)").unwrap();
-    assert!(
-        number_of(&handle).is_some(),
-        "the handle must be a number: {handle:?}"
-    );
-    h.eval("clearTimeout(0)").unwrap();
+    h.eval(
+        "globalThis.fired = 0;
+         globalThis.t = setTimeout(() => { fired++; }, 1);
+         globalThis.shape = [typeof t, typeof +t, t.hasRef(), t.unref() === t, t.hasRef(), t.ref() === t].join(',');
+         clearTimeout(+t);
+         clearTimeout(0);",
+    )
+    .unwrap();
+    idle(&mut h);
+    assert_eq!(h.expect_text("shape"), "object,number,true,true,false,true");
+    assert_eq!(h.expect_number("fired"), 0.0);
+}
+
+#[test]
+fn idle_does_not_wait_for_cleared_or_unrefd_timers() {
+    let mut h = Harness::with_modules();
+    h.eval(
+        "clearTimeout(setTimeout(() => {}, 30000));
+         clearInterval(setInterval(() => {}, 30000));
+         setTimeout(() => {}, 30000).unref();",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    idle(&mut h);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
 }
 
 #[test]
