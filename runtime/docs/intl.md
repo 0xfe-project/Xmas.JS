@@ -1,7 +1,7 @@
 # Intl
 
-`Intl` is a global with two formatters, `DateTimeFormat` and `NumberFormat`, plus
-`Intl.supportedValuesOf` and `Intl.getCanonicalLocales`. There is no ICU and no C behind it: the
+`Intl` is a global with two formatters, `DateTimeFormat` and `NumberFormat`, the
+`PluralRules` they choose words by, a `Segmenter`, plus `Intl.supportedValuesOf` and `Intl.getCanonicalLocales`. There is no ICU and no C behind it: the
 CLDR data the two formatters need is a small table in Rust (`runtime/src/modules/intl/cldr_data.rs`),
 and everything else is ordinary code.
 
@@ -17,8 +17,13 @@ that make `Date.prototype.toLocale*String`, `Number.prototype.toLocaleString` an
 | `__intl_format(zone, epochMs, fields)` | one date, as text and parts |
 | `__intl_zone_names()` | the IANA zones the compiled tzdb knows |
 | `__intl_number(value, options)` | one number, as parts |
+| `__intl_plural(value, options)` | the plural form `PluralRules.prototype.select` answers |
+| `__intl_plural_categories(locale, ordinal)` | the forms a rule can answer, for `resolvedOptions` |
+| `__intl_plural_range(locale, start, end)` | the form of a range by the forms of its ends |
 | `__intl_currency_digits(code)` | the minor unit of a currency |
 | `__intl_currencies()` | the currencies the table names, for `supportedValuesOf('currency')` |
+| `__intl_segment(granularity, string, start)` | the ends of the segments from one boundary on, one window's worth |
+| `__intl_segment_containing(granularity, string, index)` | the segment holding one code unit |
 
 ## Locales
 
@@ -47,7 +52,8 @@ for, not the one the table resolved it to; Node would report the best match it h
 different answer for a language this table does not carry.
 
 The number data -- separators, group sizes, the affix pattern for every style and sign, currency
-symbols and names -- is not written by hand. `scripts/gen-intl-numbers.mjs` reads it out of the
+symbols and names, the compact patterns for every magnitude and plural form, the plural categories
+and plural ranges -- is not written by hand. `scripts/gen-intl-numbers.mjs` reads it out of the
 Intl of the Node that runs it (ICU, so CLDR) and rewrites the generated section of
 `cldr_data.rs`. Run it again with a newer Node to move to a newer CLDR.
 
@@ -70,7 +76,8 @@ What it does:
 - `useGrouping`: `true`/`'always'`, `false`, `'auto'`, `'min2'`; `'auto'` follows the locale's
   minimum grouping digits.
 - `signDisplay`: `auto`, `never`, `always`, `exceptZero`, `negative`.
-- `notation: 'standard'`.
+- `notation`: `standard`, `compact` (with `compactDisplay` `short` and `long`), `scientific` and
+  `engineering`. See below.
 - `format` (a getter returning a function bound to the formatter), `formatToParts`,
   `resolvedOptions`, `NumberFormat.supportedLocalesOf`. The constructor may be called without
   `new`.
@@ -90,13 +97,30 @@ NaN, ±Infinity and -0 follow the specification: `-0` formats as `-0` under `sig
 and a negative value that rounds to zero keeps its sign the same way (`-0.001` to two places is
 `-0`).
 
+### Compact, scientific and engineering notation
+
+`notation: 'compact'` renders `12K`, `12 thousand`, `1.2M`, `1.2万`; de-DE's short form leaves a
+number under a million alone (`12.345`), as CLDR does. The patterns are CLDR's, read out of Node
+for each magnitude up to 10^24 and each plural form of the scaled number (fr `mille` for exactly a
+thousand, `1,1 millier`, `2 millions`); past the last one the last one applies, so `1e21` is
+`1,000,000,000T`, as in ICU. With no digit options, compact rounds to two significant digits or to
+a whole number, whichever keeps more (`1.2K`, `12K`, `123K`), and a value that rounds up into the
+next magnitude is scaled again (`999950` is `1M`, not `1000K`). Its default `useGrouping` is
+`min2`. A compact currency is always short (there is no long compact currency in CLDR), and a
+compact percent takes its sign from the unit pattern, as ICU does: `12 %` with a plain space, a
+part of type `unit`. A currency name after a compact number takes the plural of the whole value
+(`1,2 k euros`).
+
+`scientific` and `engineering` write the mantissa with the locale's exponent separator (`E`, sv
+`×10^`) and the exponent as `exponentSeparator`, `exponentMinusSign` and `exponentInteger` parts;
+the mantissa is never grouped.
+
 ### Not supported
 
 These throw rather than render something wrong:
 
 | option | error |
 | --- | --- |
-| `notation: 'scientific'`, `'engineering'`, `'compact'` | RangeError |
 | `style: 'unit'` | RangeError (a TypeError when `unit` is missing, as the specification asks) |
 
 Also missing, without an error because there is nothing to call:
@@ -104,7 +128,7 @@ Also missing, without an error because there is nothing to call:
 - `formatRange` and `formatRangeToParts`.
 - Numbering systems other than `latn`. The `numberingSystem` option and a `-u-nu-` extension are
   accepted and ignored; `resolvedOptions().numberingSystem` is always `latn`.
-- `compactDisplay` and `unitDisplay` are read and validated, and have nothing to apply to.
+- `unitDisplay` is read and validated, and has nothing to apply to.
 
 ### Where it differs from Node
 
@@ -130,7 +154,44 @@ The parts are the same as Node 24's for every locale and currency in the table; 
 locales in the table above; the CLDR patterns cover the four date and time styles and the
 numeric, short and long fields.
 
+## Intl.PluralRules
+
+`select`, `selectRange`, `resolvedOptions` and `supportedLocalesOf`, with `type` `cardinal` and
+`ordinal` and every digit option of NumberFormat; the number is rounded by them before its form is
+chosen (`{ minimumFractionDigits: 1 }` makes `1` "other" in English). The rules are CLDR's for the
+languages of the table: en (cardinal one/other; ordinal one/two/few/other), de, es and fr (fr and es
+have "many" for whole millions, fr's ordinal "one" is 1), sv (ordinal "one" for 1 and 2), ja and zh
+(one form). The categories and the plural ranges are read out of Node with the rest of the number
+data; the rules themselves are written in `modules/intl/number.rs`.
+
+`resolvedOptions().locale` is the language alone (`en-US` resolves to `en`), as in V8, since the
+rules are a language's; a language outside the table resolves to the default locale and uses the
+English rules, where Node would have rules of its own for it.
+
+## Intl.Segmenter
+
+`segment`, `resolvedOptions` and `supportedLocalesOf`, with the `grapheme`, `word` and `sentence`
+granularities. `segment(string)` returns a Segments object that iterates `{ segment, index, input }`
+(plus `isWordLike` for words) and has `containing(index)`. The boundaries are UAX #29's, from the
+pure-Rust `unicode-segmentation` crate (`runtime/src/modules/intl/segment.rs`):
+
+- Graphemes are extended grapheme clusters, the full rule set: emoji ZWJ sequences, flags, skin-tone
+  modifiers, combining marks, Hangul syllables and jamo, CRLF, Indic conjuncts. They match Node.
+- Words and sentences follow UAX #29's default rules. `isWordLike` is true when the segment holds a
+  letter or a number (kana and ideographs included).
+- Iteration is lazy: the prelude asks Rust for the segments of one window of the string at a time
+  (2048 code units, growing when a segment is longer), so the first segment of a long string costs
+  as much as the first of a short one. `containing(index)` walks windows from the start of the string.
+
+Where it differs from Node: ICU, behind Node, splits Chinese and Japanese ideographs (and Thai, Lao,
+Khmer, Burmese) into words with a dictionary or an LSTM model; that data is megabytes and is left
+out. Here those scripts get UAX #29's default word rules: each Han ideograph is a word of its own
+(`中文` is `中` and `文`, where Node gives `中文`), and Thai and the other complex-context scripts break
+at every grapheme (`สวัสดีครับ` is seven words, where Node gives `สวัสดี` and `ครับ`). Kana runs, Hangul and
+every space-separated script match Node. The locale is reported back by `resolvedOptions` but does
+not change the rules, as it does not for ICU's root rules either.
+
 ## Not there yet
 
-`PluralRules`, `Collator`, `ListFormat`, `RelativeTimeFormat`, `DisplayNames`, `Segmenter` and
-`Locale` are not implemented; `Intl.PluralRules` and the others are `undefined`.
+`Collator`, `ListFormat`, `RelativeTimeFormat`, `DisplayNames` and `Locale` are not
+implemented; `Intl.Collator` and the others are `undefined`.

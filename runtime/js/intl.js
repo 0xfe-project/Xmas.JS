@@ -1,6 +1,6 @@
 
-// Intl.DateTimeFormat and Intl.NumberFormat, and the Date, Number and BigInt methods that
-// delegate to them.
+// Intl.DateTimeFormat, Intl.NumberFormat, Intl.PluralRules and Intl.Segmenter, and the Date,
+// Number and BigInt methods that delegate to them.
 //
 // The heavy part -- the zone rules, the calendar, the CLDR patterns and the decimal rounding -- is
 // in Rust behind __intl_format and __intl_number. What is here is the part the specification puts in JS: reading the options,
@@ -395,8 +395,9 @@
   const ROUNDING_INCREMENTS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
   const ROUNDING_MODES = ['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', 'halfTrunc', 'halfEven'];
 
-  // SetNumberFormatDigitOptions.
-  function digitOptions(options, resolved, mnfdDefault, mxfdDefault) {
+  // SetNumberFormatDigitOptions. Compact notation with no digit options rounds its own way: two
+  // significant digits or a whole number, whichever keeps more (1.2K, 12K, 123K).
+  function digitOptions(options, resolved, mnfdDefault, mxfdDefault, notation) {
     const mnid = getNumberOption(options, 'minimumIntegerDigits', 1, 21, 1);
     let mnfd = options.minimumFractionDigits;
     let mxfd = options.maximumFractionDigits;
@@ -415,7 +416,14 @@
     let needFd = true;
     if (roundingPriority === 'auto') {
       needSd = hasSd;
-      if (needSd) needFd = false;
+      if (needSd || (!hasFd && notation === 'compact')) needFd = false;
+    }
+    if (!needSd && !needFd) {
+      resolved.minimumFractionDigits = 0;
+      resolved.maximumFractionDigits = 0;
+      resolved.minimumSignificantDigits = 1;
+      resolved.maximumSignificantDigits = 2;
+      return { roundingType: 'morePrecision', roundingIncrement, roundingMode, roundingPriority: 'morePrecision', trailingZeroDisplay };
     }
     // Read in the specification's order; reported below with the fraction digits first.
     let significant;
@@ -493,30 +501,30 @@
       resolved.currency = currency;
       resolved.currencyDisplay = currencyDisplay;
       resolved.currencySign = currencySign;
-      mnfdDefault = mxfdDefault = __intl_currency_digits(currency);
     }
 
     const notation = getOption(options, 'notation', 'string', ['standard', 'scientific', 'engineering', 'compact'], 'standard');
-    if (notation !== 'standard') {
-      throw rangeError('Intl.NumberFormat: notation "' + notation + '" is not supported by this runtime');
-    }
-    const digits = digitOptions(options, resolved, mnfdDefault, mxfdDefault);
-    getOption(options, 'compactDisplay', 'string', ['short', 'long'], 'short');
+    // The currency's own minor unit is the default only in standard notation.
+    if (style === 'currency' && notation === 'standard') mnfdDefault = mxfdDefault = __intl_currency_digits(currency);
+    const digits = digitOptions(options, resolved, mnfdDefault, mxfdDefault, notation);
+    const compactDisplay = getOption(options, 'compactDisplay', 'string', ['short', 'long'], 'short');
+    const defaultUseGrouping = notation === 'compact' ? 'min2' : 'auto';
 
     // GetBooleanOrStringNumberFormatOption for useGrouping.
     let useGrouping = options.useGrouping;
-    if (useGrouping === undefined) useGrouping = 'auto';
+    if (useGrouping === undefined) useGrouping = defaultUseGrouping;
     else if (useGrouping === true) useGrouping = 'always';
     else if (!useGrouping) useGrouping = false;
     else {
       useGrouping = String(useGrouping);
-      if (useGrouping === 'true' || useGrouping === 'false') useGrouping = 'auto';
+      if (useGrouping === 'true' || useGrouping === 'false') useGrouping = defaultUseGrouping;
       else if (!['min2', 'auto', 'always'].includes(useGrouping)) throw rangeError('useGrouping value ' + useGrouping + ' is out of range.');
     }
     const signDisplay = getOption(options, 'signDisplay', 'string', ['auto', 'never', 'always', 'exceptZero', 'negative'], 'auto');
 
     resolved.useGrouping = useGrouping;
     resolved.notation = notation;
+    if (notation === 'compact') resolved.compactDisplay = compactDisplay;
     resolved.signDisplay = signDisplay;
     resolved.roundingIncrement = digits.roundingIncrement;
     resolved.roundingMode = digits.roundingMode;
@@ -659,11 +667,241 @@
     if (typeof BigInt === 'function') patch(BigInt.prototype, BigInt.prototype.valueOf);
   }
 
+  // --- Intl.PluralRules -----------------------------------------------------
+  //
+  // The digit options are NumberFormat's, and the number is rounded by them before its form is
+  // chosen (1.0004 is "one" in English, 1.5 is not); the rules themselves are in Rust, next to the
+  // number data (modules/intl/number.rs).
+
+  const pluralRulesSlots = new WeakMap();
+
+  function pluralRulesSlot(object, method) {
+    const slot = typeof object === 'object' && object !== null ? pluralRulesSlots.get(object) : undefined;
+    if (slot === undefined) {
+      throw typeError('Method Intl.PluralRules.prototype.' + method + ' called on incompatible receiver');
+    }
+    return slot;
+  }
+
+  // The plural rules are a language's, so the locale they resolve to is the language alone, as
+  // in V8 ("en-US" resolves to "en"); a language without rules here is the default locale.
+  const PLURAL_LANGUAGES = ['en', 'de', 'fr', 'es', 'sv', 'ja', 'zh'];
+
+  function pluralLocale(list) {
+    for (const tag of list) {
+      const language = tag.split('-')[0].toLowerCase();
+      if (PLURAL_LANGUAGES.includes(language)) return language;
+    }
+    return defaultLocale('LC_NUMERIC');
+  }
+
+  function PluralRules(locales, options) {
+    if (new.target === undefined) throw typeError("Constructor Intl.PluralRules requires 'new'");
+    const list = localeList(locales);
+    if (options === undefined) options = {};
+    else if (options === null) throw typeError('Cannot convert undefined or null to object');
+    else options = Object(options);
+    getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    const type = getOption(options, 'type', 'string', ['cardinal', 'ordinal'], 'cardinal');
+    const resolved = { locale: pluralLocale(list), type };
+    const digits = digitOptions(options, resolved, 0, 3, 'standard');
+    resolved.pluralCategories = JSON.parse(__intl_plural_categories(resolved.locale, type === 'ordinal'));
+    resolved.roundingIncrement = digits.roundingIncrement;
+    resolved.roundingMode = digits.roundingMode;
+    resolved.roundingPriority = digits.roundingPriority;
+    resolved.trailingZeroDisplay = digits.trailingZeroDisplay;
+    const render = JSON.stringify(Object.assign({}, resolved, { pluralCategories: undefined, roundingType: digits.roundingType }));
+    pluralRulesSlots.set(this, { resolved, render });
+  }
+  Object.defineProperty(PluralRules, 'length', { value: 0 });
+
+  function selectPlural(slot, n) {
+    return __intl_plural(n, slot.render);
+  }
+
+  Object.defineProperties(PluralRules.prototype, {
+    select: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function select(value) {
+        const slot = pluralRulesSlot(this, 'select');
+        return selectPlural(slot, +value);
+      },
+    },
+    selectRange: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function selectRange(start, end) {
+        const slot = pluralRulesSlot(this, 'selectRange');
+        if (start === undefined) throw typeError('Invalid startRange : undefined');
+        if (end === undefined) throw typeError('Invalid endRange : undefined');
+        const x = +start;
+        const y = +end;
+        if (Number.isNaN(x)) throw rangeError('Invalid startRange : NaN');
+        if (Number.isNaN(y)) throw rangeError('Invalid endRange : NaN');
+        return __intl_plural_range(slot.resolved.locale, selectPlural(slot, x), selectPlural(slot, y));
+      },
+    },
+    resolvedOptions: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function resolvedOptions() {
+        const resolved = Object.assign({}, pluralRulesSlot(this, 'resolvedOptions').resolved);
+        resolved.pluralCategories = resolved.pluralCategories.slice();
+        return resolved;
+      },
+    },
+    [Symbol.toStringTag]: { configurable: true, value: 'Intl.PluralRules' },
+  });
+  Object.defineProperty(PluralRules, 'supportedLocalesOf', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value: function supportedLocalesOf(locales) {
+      return localeList(locales).slice();
+    },
+  });
+
+  // --- Intl.Segmenter ------------------------------------------------------
+  //
+  // The boundaries are UAX #29's, found in Rust (modules/intl/segment.rs) a batch at a time:
+  // __intl_segment(granularity, string, start) hands back the ends of the segments that start at
+  // `start`, as many as one window of the string settles. Iterating never cuts the whole string
+  // up front. A word segment's end comes doubled, plus one when the word is word-like.
+
+  const GRANULARITIES = ['grapheme', 'word', 'sentence'];
+  const segmenterSlots = new WeakMap();
+  const segmentsSlots = new WeakMap();
+  const segmentIteratorSlots = new WeakMap();
+  const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+
+  function segmentData(input, start, end, granularity, wordLike) {
+    const data = { segment: input.slice(start, end), index: start, input };
+    if (granularity === 'word') data.isWordLike = wordLike;
+    return data;
+  }
+
+  function Segmenter(locales, options) {
+    if (new.target === undefined) throw typeError("Constructor Intl.Segmenter requires 'new'");
+    const list = localeList(locales);
+    if (options === undefined) options = Object.create(null);
+    else if (options === null || (typeof options !== 'object' && typeof options !== 'function')) {
+      throw typeError('Options must be an object');
+    }
+    getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    const granularity = options.granularity === undefined ? 'grapheme' : String(options.granularity);
+    if (!GRANULARITIES.includes(granularity)) {
+      throw rangeError('Value ' + granularity + ' out of range for Intl.Segmenter options property granularity');
+    }
+    const locale = list.length ? list[0] : defaultLocale('LC_CTYPE');
+    segmenterSlots.set(this, { locale, granularity });
+  }
+  Object.defineProperty(Segmenter, 'length', { value: 0 });
+
+  function segmenterSlot(object, method) {
+    const slot = typeof object === 'object' && object !== null ? segmenterSlots.get(object) : undefined;
+    if (slot === undefined) throw typeError('Method Intl.Segmenter.prototype.' + method + ' called on incompatible receiver');
+    return slot;
+  }
+
+  // %SegmentsPrototype%: what segment() returns. It has no constructor of its own.
+  const SegmentsPrototype = {
+    containing(index) {
+      const slot = segmentsSlots.get(this);
+      if (slot === undefined) throw typeError('Method %Segments.prototype%.containing called on incompatible receiver');
+      let n = Number(index);
+      n = Number.isNaN(n) ? 0 : Math.trunc(n);
+      if (n < 0 || n >= slot.input.length) return undefined;
+      const found = JSON.parse(__intl_segment_containing(slot.granularity, slot.input, n));
+      if (found === null) return undefined;
+      const [start, code] = found;
+      const word = slot.granularity === 'word';
+      const end = word ? Math.floor(code / 2) : code;
+      return segmentData(slot.input, start, end, slot.granularity, word && (code & 1) === 1);
+    },
+    [Symbol.iterator]() {
+      const slot = segmentsSlots.get(this);
+      if (slot === undefined) throw typeError('Method %Segments.prototype%[@@iterator] called on incompatible receiver');
+      const iterator = Object.create(SegmentIteratorPrototype);
+      segmentIteratorSlots.set(iterator, { input: slot.input, granularity: slot.granularity, position: 0, ends: [], next: 0 });
+      return iterator;
+    },
+  };
+  for (const name of ['containing', Symbol.iterator]) {
+    Object.defineProperty(SegmentsPrototype, name, { enumerable: false });
+  }
+  Object.defineProperty(SegmentsPrototype[Symbol.iterator], 'name', { value: '[Symbol.iterator]' });
+
+  // %SegmentIteratorPrototype%: one batch of ends at a time, fetched when the last runs out.
+  const SegmentIteratorPrototype = Object.create(IteratorPrototype);
+  Object.defineProperty(SegmentIteratorPrototype, 'next', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value: function next() {
+      const slot = segmentIteratorSlots.get(this);
+      if (slot === undefined) throw typeError('Method %SegmentIterator.prototype%.next called on incompatible receiver');
+      if (slot.next >= slot.ends.length) {
+        if (slot.position >= slot.input.length) return { value: undefined, done: true };
+        slot.ends = JSON.parse(__intl_segment(slot.granularity, slot.input, slot.position));
+        slot.next = 0;
+        if (slot.ends.length === 0) {
+          slot.position = slot.input.length;
+          return { value: undefined, done: true };
+        }
+      }
+      const code = slot.ends[slot.next++];
+      const word = slot.granularity === 'word';
+      const end = word ? Math.floor(code / 2) : code;
+      const start = slot.position;
+      slot.position = end;
+      return { value: segmentData(slot.input, start, end, slot.granularity, word && code % 2 === 1), done: false };
+    },
+  });
+  Object.defineProperty(SegmentIteratorPrototype, Symbol.toStringTag, { configurable: true, value: 'Segmenter String Iterator' });
+
+  Object.defineProperties(Segmenter.prototype, {
+    resolvedOptions: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function resolvedOptions() {
+        const slot = segmenterSlot(this, 'resolvedOptions');
+        return { locale: slot.locale, granularity: slot.granularity };
+      },
+    },
+    segment: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function segment(string) {
+        const slot = segmenterSlot(this, 'segment');
+        const segments = Object.create(SegmentsPrototype);
+        segmentsSlots.set(segments, { input: String(string), granularity: slot.granularity });
+        return segments;
+      },
+    },
+    [Symbol.toStringTag]: { configurable: true, value: 'Intl.Segmenter' },
+  });
+  Object.defineProperty(Segmenter, 'supportedLocalesOf', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value: function supportedLocalesOf(locales) {
+      return localeList(locales).slice();
+    },
+  });
+
   // --- the namespace --------------------------------------------------------
 
   const Intl = {
     DateTimeFormat,
     NumberFormat,
+    PluralRules,
+    Segmenter,
     supportedValuesOf(key) {
       const text = String(key);
       if (text === 'timeZone') return allZones.slice();

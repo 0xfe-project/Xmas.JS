@@ -18,8 +18,12 @@ declare module "node:child_process" {
     export interface CommonOptions {
         /** Working directory of the child. */
         cwd?: string;
-        /** Variables added to (not replacing) this process's environment. Values must be strings. */
-        env?: Record<string, string | undefined>;
+        /**
+         * The child's whole environment, as in Node: it replaces this process's rather than adding
+         * to it (`{ ...process.env, FOO: '1' }` to keep it). Leave it out for the current
+         * `process.env`. `undefined` drops a key; other values become strings.
+         */
+        env?: Record<string, string | number | boolean | undefined>;
     }
 
     export interface SpawnOptions extends CommonOptions {

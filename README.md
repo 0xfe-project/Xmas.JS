@@ -105,6 +105,21 @@ cargo build --release      # needs a recent nightly Rust, no C compiler
 ./target/release/xmas --help
 ```
 
+### GitHub Actions
+
+[setup-xmas](https://github.com/0xfe-project/setup-xmas) installs a released `xmas` on Linux,
+macOS and Windows runners, checks it against the release's `SHA256SUMS`, puts it on `PATH`, and
+caches both the binary and the package store (`.xmas/store`, keyed on `xmas.lock`):
+
+```yaml
+- uses: actions/checkout@v7
+- uses: 0xfe-project/setup-xmas@v1
+  with:
+    xmas-version: latest   # or rc, 0.10.0-rc.3, ^0.10; or xmas-version-file: .xmas-version
+- run: xmas install --immutable
+- run: xmas test
+```
+
 ### TypeScript types
 
 `xmas-types` (in [types/](types/README.md)) declares every global and built-in module, `node:*` and
@@ -162,6 +177,8 @@ There is no REPL and no `xmas file.ts` shortcut at the moment. Use `serve`, or `
 ## Status
 
 Pre-1.0. The WASM engine, the HTTP server and the package manager are young. Pin your versions.
+
+Console output matches Node: `console.log('x')` writes exactly `x\n` to stdout, with no `[log]` prefix (earlier versions printed `[log] x`, `[warn] x` and so on, all on stdout). `log`, `info`, `debug` and `dir` go to stdout; `warn`, `error`, `trace` and failed `assert`s go to stderr. So stdout can carry JSON lines, an LSP/MCP stdio protocol, or a pipe like `xmas x.js | jq .`.
 
 Not done yet: `import.meta.resolve`, `new WebAssembly.Table()`/`Global()` constructors from JS, streaming zlib classes (`createGzip` and friends), and the benchmark comparison against other runtimes.
 

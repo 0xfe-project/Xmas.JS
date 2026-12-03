@@ -1,19 +1,21 @@
 // node:timers and node:timers/promises (runtime/js/timers.js).
 //
-// Handles are numbers (see globals/timers.d.ts). There is no clearImmediate, no Timeout/Immediate
-// class and no promisified `scheduler.wait` beyond what is declared here.
+// Handles are Timeout/Immediate objects (see globals/timers.d.ts). There is no promisified
+// `scheduler.wait` beyond what is declared here.
 
 declare module "node:timers" {
     /** The global `setTimeout`. */
     export var setTimeout: typeof globalThis.setTimeout;
     /** The global `setInterval`. */
     export var setInterval: typeof globalThis.setInterval;
-    /** The global `setImmediate`; cancel with `clearTimeout` (there is no `clearImmediate`). */
+    /** The global `setImmediate`. */
     export var setImmediate: typeof globalThis.setImmediate;
     /** The global `clearTimeout`. */
     export var clearTimeout: typeof globalThis.clearTimeout;
     /** The global `clearInterval`. */
     export var clearInterval: typeof globalThis.clearInterval;
+    /** The global `clearImmediate`. */
+    export var clearImmediate: typeof globalThis.clearImmediate;
     /** The global `queueMicrotask`. */
     export var queueMicrotask: typeof globalThis.queueMicrotask;
 }
@@ -23,10 +25,12 @@ declare module "timers" {
 }
 
 declare module "node:timers/promises" {
-    /** Options for the promise timers. Only `signal` is read; `ref` is ignored. */
+    /** Options for the promise timers. */
     export interface TimerOptions {
         /** Aborting rejects the pending promise with an `AbortError` (code `ABORT_ERR`). */
         signal?: AbortSignal;
+        /** `false`: the pending timer does not keep the event loop alive (default `true`). */
+        ref?: boolean;
     }
 
     /** Resolves with `value` after `delay` milliseconds (default 0). */

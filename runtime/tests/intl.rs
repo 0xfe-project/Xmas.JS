@@ -403,8 +403,7 @@ fn the_api_surface() {
 #[test]
 fn unsupported_options_are_range_errors() {
     let answer = eval(
-        r#"JSON.stringify([{notation:'compact'}, {notation:'scientific'}, {notation:'engineering'},
-            {style:'unit', unit:'meter'}, {style:'unit'}, {style:'currency'}, {style:'currency', currency:'US'},
+        r#"JSON.stringify([{style:'unit', unit:'meter'}, {style:'unit'}, {style:'currency'}, {style:'currency', currency:'US'},
             {minimumFractionDigits:3, maximumFractionDigits:1}, {maximumSignificantDigits:22},
             {roundingIncrement:3}, {roundingIncrement:5, maximumSignificantDigits:2}, {roundingMode:'up'},
             {useGrouping:'x'}, {signDisplay:'x'}, {style:'x'}].map((o) => {
@@ -413,7 +412,7 @@ fn unsupported_options_are_range_errors() {
     );
     assert_eq!(
         answer,
-        r#"["RangeError","RangeError","RangeError","RangeError","TypeError","TypeError","RangeError","RangeError","RangeError","RangeError","TypeError","RangeError","RangeError","RangeError","RangeError"]"#
+        r#"["RangeError","TypeError","TypeError","RangeError","RangeError","RangeError","RangeError","TypeError","RangeError","RangeError","RangeError","RangeError"]"#
     );
 }
 
@@ -439,4 +438,229 @@ fn euro_in_germany() {
         r#"new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234.5)"#,
     );
     assert_eq!(answer, "1.234,50\u{a0}\u{20ac}");
+}
+
+/// Compact notation, short and long, in the six locales the task names, on the values it names.
+#[test]
+fn compact_short_and_long_in_six_locales_like_node() {
+    let answer = eval(
+        r#"JSON.stringify((() => { const out = {}; for (const l of ['en-US','de-DE','fr-FR','ja-JP','zh-CN','en-IN']) for (const d of ['short','long']) { const nf = new Intl.NumberFormat(l, {notation:'compact', compactDisplay:d}); out[l + ' ' + d] = [0, 999, 1000, 12345, 1.5e6, -12345, 1e12].map((v) => nf.format(v)); } return out; })())"#,
+    );
+    assert_eq!(
+        answer,
+        "{\"en-US short\":[\"0\",\"999\",\"1K\",\"12K\",\"1.5M\",\"-12K\",\"1T\"],\"en-US long\":[\"0\",\"999\",\"1 thousand\",\"12 thousand\",\"1.5 million\",\"-12 thousand\",\"1 trillion\"],\"de-DE short\":[\"0\",\"999\",\"1000\",\"12.345\",\"1,5\u{a0}Mio.\",\"-12.345\",\"1\u{a0}Bio.\"],\"de-DE long\":[\"0\",\"999\",\"1 Tausend\",\"12 Tausend\",\"1,5 Millionen\",\"-12 Tausend\",\"1 Billion\"],\"fr-FR short\":[\"0\",\"999\",\"1\u{a0}k\",\"12\u{a0}k\",\"1,5\u{a0}M\",\"-12\u{a0}k\",\"1\u{a0}Bn\"],\"fr-FR long\":[\"0\",\"999\",\"mille\",\"12 mille\",\"1,5 million\",\"-12 mille\",\"1 billion\"],\"ja-JP short\":[\"0\",\"999\",\"1000\",\"1.2\u{4e07}\",\"150\u{4e07}\",\"-1.2\u{4e07}\",\"1\u{5146}\"],\"ja-JP long\":[\"0\",\"999\",\"1000\",\"1.2\u{4e07}\",\"150\u{4e07}\",\"-1.2\u{4e07}\",\"1\u{5146}\"],\"zh-CN short\":[\"0\",\"999\",\"1000\",\"1.2\u{4e07}\",\"150\u{4e07}\",\"-1.2\u{4e07}\",\"1\u{4e07}\u{4ebf}\"],\"zh-CN long\":[\"0\",\"999\",\"1000\",\"1.2\u{4e07}\",\"150\u{4e07}\",\"-1.2\u{4e07}\",\"1\u{4e07}\u{4ebf}\"],\"en-IN short\":[\"0\",\"999\",\"1K\",\"12K\",\"15L\",\"-12K\",\"1LCr\"],\"en-IN long\":[\"0\",\"999\",\"1 thousand\",\"12 thousand\",\"15\u{202f}lakh\",\"-12 thousand\",\"1\u{202f}lakh\u{202f}crore\"]}"
+    );
+}
+
+/// The compact default rounding, the carry into the next magnitude, and digit options that replace it.
+#[test]
+fn compact_rounds_to_two_significant_digits_or_a_whole_number() {
+    let answer = eval(
+        r#"JSON.stringify([[{},1234],[{},1250],[{},9999],[{},99999],[{},999950],[{},999999],[{},1050],[{},0.5],[{},-0.001],[{},123456789],[{maximumFractionDigits:2},1234],[{minimumSignificantDigits:3},1234567],[{maximumSignificantDigits:1},1500],[{signDisplay:'always'},12345],[{roundingMode:'floor'},1999]].map(([o, v]) => new Intl.NumberFormat('en-US', Object.assign({notation:'compact'}, o)).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"1.2K\",\"1.3K\",\"10K\",\"100K\",\"1M\",\"1M\",\"1.1K\",\"0.5\",\"-0.001\",\"123M\",\"1.23K\",\"1.234567M\",\"2K\",\"+12K\",\"1.9K\"]"
+    );
+}
+
+/// The plural form picks the pattern (fr "mille", "millier", "millions"), and a value past the last row keeps its last row.
+#[test]
+fn compact_patterns_by_plural_and_past_the_last_row() {
+    let answer = eval(
+        r#"JSON.stringify([['fr-FR',1000],['fr-FR',1100],['fr-FR',2000],['fr-FR',1e6],['fr-FR',2e6],['fr-FR',1e30],['es-ES',1.5e6],['de-DE',1e6],['de-DE',2e9],['en-US',1e21],['sv-SE',1e6],['zh-TW',12345],['en-GB',1e15]].map(([l, v]) => new Intl.NumberFormat(l, {notation:'compact', compactDisplay:'long'}).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"mille\",\"1,1 millier\",\"2 mille\",\"1 million\",\"2 millions\",\"1\u{202f}000\u{202f}000\u{202f}000\u{202f}000\u{202f}000\u{202f}000 billion\",\"1,5 millones\",\"1 Million\",\"2 Milliarden\",\"1,000,000,000 trillion\",\"1 miljon\",\"1.2\u{842c}\",\"1000 trillion\"]"
+    );
+}
+
+/// A compact currency is always short; its name takes the plural of the whole value; percent is a unit.
+#[test]
+fn compact_currency_and_percent() {
+    let answer = eval(
+        r#"JSON.stringify([['en-US',{style:'currency',currency:'USD'},1234567],['en-US',{style:'currency',currency:'USD',compactDisplay:'long'},1234567],['de-DE',{style:'currency',currency:'EUR'},12345678],['ja-JP',{style:'currency',currency:'JPY'},123456],['fr-FR',{style:'currency',currency:'EUR',currencyDisplay:'name'},1234],['es-ES',{style:'currency',currency:'EUR',currencyDisplay:'name'},1000],['en-US',{style:'currency',currency:'EUR',currencyDisplay:'code'},1234],['de-DE',{style:'percent'},1234],['de-CH',{style:'percent'},0.5],['en-US',{style:'percent'},1234]].map(([l, o, v]) => new Intl.NumberFormat(l, Object.assign({notation:'compact'}, o)).format(v)))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"$1.2M\",\"$1.2M\",\"12\u{a0}Mio.\u{a0}\u{20ac}\",\"\u{ffe5}12\u{4e07}\",\"1,2\u{a0}k euros\",\"1\u{a0}mil euros\",\"EUR\u{a0}1.2K\",\"123.400 %\",\"50 %\",\"123K%\"]"
+    );
+}
+
+/// formatToParts gives the compact text its own part, and resolvedOptions reports the notation.
+#[test]
+fn compact_parts_and_resolved_options() {
+    let answer = eval(
+        r#"JSON.stringify([new Intl.NumberFormat('en-US',{notation:'compact'}).formatToParts(-12345), new Intl.NumberFormat('fr-FR',{notation:'compact',compactDisplay:'long'}).formatToParts(1000), new Intl.NumberFormat('en-US',{notation:'compact',style:'percent'}).formatToParts(12.3), new Intl.NumberFormat('en-US',{notation:'compact'}).resolvedOptions(), new Intl.NumberFormat('en-US',{notation:'compact', compactDisplay:'long', maximumFractionDigits:1}).resolvedOptions(), (1234567n).toLocaleString('zh-CN',{notation:'compact'}), (12345).toLocaleString('ja-JP',{notation:'compact'})])"#,
+    );
+    assert_eq!(
+        answer,
+        "[[{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"integer\",\"value\":\"12\"},{\"type\":\"compact\",\"value\":\"K\"}],[{\"type\":\"compact\",\"value\":\"mille\"}],[{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"decimal\",\"value\":\".\"},{\"type\":\"fraction\",\"value\":\"2\"},{\"type\":\"compact\",\"value\":\"K\"},{\"type\":\"unit\",\"value\":\"%\"}],{\"locale\":\"en-US\",\"numberingSystem\":\"latn\",\"style\":\"decimal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":0,\"minimumSignificantDigits\":1,\"maximumSignificantDigits\":2,\"useGrouping\":\"min2\",\"notation\":\"compact\",\"compactDisplay\":\"short\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"morePrecision\",\"trailingZeroDisplay\":\"auto\"},{\"locale\":\"en-US\",\"numberingSystem\":\"latn\",\"style\":\"decimal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":1,\"useGrouping\":\"min2\",\"notation\":\"compact\",\"compactDisplay\":\"long\",\"signDisplay\":\"auto\",\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"},\"123\u{4e07}\",\"1.2\u{4e07}\"]"
+    );
+}
+
+/// Scientific and engineering notation: the mantissa, the exponent parts, and the separator of each locale.
+#[test]
+fn scientific_and_engineering() {
+    let answer = eval(
+        r#"JSON.stringify([[{notation:'scientific'},'en-US',12345],[{notation:'scientific'},'en-US',-0.00012345],[{notation:'scientific'},'en-US',0],[{notation:'scientific'},'en-US',999999],[{notation:'engineering'},'en-US',12345],[{notation:'engineering'},'en-US',0.00012345],[{notation:'engineering'},'de-DE',1.5e21],[{notation:'scientific'},'sv-SE',12345],[{notation:'scientific',style:'percent'},'fr-FR',12.34],[{notation:'scientific',maximumFractionDigits:1},'en-US',98765]].map(([o, l, v]) => new Intl.NumberFormat(l, o).format(v)).concat([new Intl.NumberFormat('en-US',{notation:'scientific'}).formatToParts(-0.00012)]))"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"1.235E4\",\"-1.235E-4\",\"0E0\",\"1E6\",\"12.345E3\",\"123.45E-6\",\"1,5E21\",\"1,235\u{d7}10^4\",\"1E3\u{a0}%\",\"9.9E4\",[{\"type\":\"minusSign\",\"value\":\"-\"},{\"type\":\"integer\",\"value\":\"1\"},{\"type\":\"decimal\",\"value\":\".\"},{\"type\":\"fraction\",\"value\":\"2\"},{\"type\":\"exponentSeparator\",\"value\":\"E\"},{\"type\":\"exponentMinusSign\",\"value\":\"-\"},{\"type\":\"exponentInteger\",\"value\":\"4\"}]]"
+    );
+}
+
+/// Intl.PluralRules, cardinal, in every language of the table.
+#[test]
+fn plural_rules_cardinal_like_node() {
+    let answer = eval(
+        r#"JSON.stringify((() => { const out = {}; for (const l of ['en-US','de-DE','fr-FR','es-ES','sv-SE','ja-JP','zh-CN','en-IN']) { const pr = new Intl.PluralRules(l); out[l] = [0, 1, 2, 1.5, 1.0, 0.5, 1e6, 2e6, 1000001, -1, 21].map((v) => pr.select(v)); } return out; })())"#,
+    );
+    assert_eq!(
+        answer,
+        "{\"en-US\":[\"other\",\"one\",\"other\",\"other\",\"one\",\"other\",\"other\",\"other\",\"other\",\"one\",\"other\"],\"de-DE\":[\"other\",\"one\",\"other\",\"other\",\"one\",\"other\",\"other\",\"other\",\"other\",\"one\",\"other\"],\"fr-FR\":[\"one\",\"one\",\"other\",\"one\",\"one\",\"one\",\"many\",\"many\",\"other\",\"one\",\"other\"],\"es-ES\":[\"other\",\"one\",\"other\",\"other\",\"one\",\"other\",\"many\",\"many\",\"other\",\"one\",\"other\"],\"sv-SE\":[\"other\",\"one\",\"other\",\"other\",\"one\",\"other\",\"other\",\"other\",\"other\",\"one\",\"other\"],\"ja-JP\":[\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"],\"zh-CN\":[\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"],\"en-IN\":[\"other\",\"one\",\"other\",\"other\",\"one\",\"other\",\"other\",\"other\",\"other\",\"one\",\"other\"]}"
+    );
+}
+
+/// Intl.PluralRules, ordinal: 1st 2nd 3rd 4th 11th 21st in English, and the others.
+#[test]
+fn plural_rules_ordinal_like_node() {
+    let answer = eval(
+        r#"JSON.stringify((() => { const out = {}; for (const l of ['en-US','de-DE','fr-FR','es-ES','sv-SE','ja-JP','zh-CN','en-IN']) { const pr = new Intl.PluralRules(l, {type:'ordinal'}); out[l] = [0, 1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 101, 111, 1.5].map((v) => pr.select(v)); } return out; })())"#,
+    );
+    assert_eq!(
+        answer,
+        "{\"en-US\":[\"other\",\"one\",\"two\",\"few\",\"other\",\"other\",\"other\",\"other\",\"one\",\"two\",\"few\",\"one\",\"other\",\"other\"],\"de-DE\":[\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"],\"fr-FR\":[\"other\",\"one\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"],\"es-ES\":[\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"],\"sv-SE\":[\"other\",\"one\",\"one\",\"other\",\"other\",\"other\",\"other\",\"other\",\"one\",\"one\",\"other\",\"one\",\"other\",\"other\"],\"ja-JP\":[\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"],\"zh-CN\":[\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\",\"other\"],\"en-IN\":[\"other\",\"one\",\"two\",\"few\",\"other\",\"other\",\"other\",\"other\",\"one\",\"two\",\"few\",\"one\",\"other\",\"other\"]}"
+    );
+}
+
+/// Digit options round before the form is chosen; selectRange; resolvedOptions; the class itself.
+#[test]
+fn plural_rules_options_ranges_and_resolved() {
+    let answer = eval(
+        r#"JSON.stringify([new Intl.PluralRules('en',{minimumFractionDigits:1}).select(1), new Intl.PluralRules('en',{maximumFractionDigits:0}).select(1.4), new Intl.PluralRules('en',{maximumSignificantDigits:1}).select(1.2), new Intl.PluralRules('fr').selectRange(0, 1), new Intl.PluralRules('fr').selectRange(1, 2), new Intl.PluralRules('en').selectRange(1, 2), new Intl.PluralRules('es').selectRange(1, 1e6), new Intl.PluralRules('en-US').resolvedOptions(), new Intl.PluralRules('fr-CA', {type:'ordinal'}).resolvedOptions(), new Intl.PluralRules(['zh-Hant-TW']).resolvedOptions().locale, Object.prototype.toString.call(new Intl.PluralRules('en')), Intl.PluralRules.length, typeof Intl.PluralRules.supportedLocalesOf, new Intl.PluralRules('en').select(NaN), new Intl.PluralRules('en').select('1')])"#,
+    );
+    assert_eq!(
+        answer,
+        "[\"other\",\"one\",\"one\",\"one\",\"other\",\"other\",\"other\",{\"locale\":\"en\",\"type\":\"cardinal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":3,\"pluralCategories\":[\"one\",\"other\"],\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"},{\"locale\":\"fr\",\"type\":\"ordinal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":3,\"pluralCategories\":[\"one\",\"other\"],\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"},\"zh\",\"[object Intl.PluralRules]\",0,\"function\",\"other\",\"one\"]"
+    );
+}
+
+// --- Intl.Segmenter ---------------------------------------------------------
+//
+// Every expected value below is what Node 24.20 printed for the same script.
+
+/// The cases a terminal measures widths with: ZWJ families, flags, skin tones, a decomposed é,
+/// Hangul syllables and conjoining jamo, CRLF and an Indic conjunct.
+#[test]
+fn graphemes_are_extended_grapheme_clusters() {
+    let answer = eval(
+        r#"const g = new Intl.Segmenter('en', { granularity: 'grapheme' });
+        const segs = (s) => [...g.segment(s)].map((x) => x.segment);
+        JSON.stringify([segs('👨‍👩‍👧‍👦🇨🇳👍🏽éx'), segs('한국어 각'),
+            segs('a\r\nbक्ष'), [...g.segment('🇨🇳x')].map((x) => x.index)])"#,
+    );
+    assert_eq!(
+        answer,
+        concat!(
+            r#"[["👨‍👩‍👧‍👦","🇨🇳","👍🏽","#,
+            "\"e\u{301}\"",
+            r#","x"],["한","국","어"," ","#,
+            "\"\u{1100}\u{1161}\u{11a8}\"",
+            r#"],["a","\r\n","b","क्ष"],[0,4]]"#
+        )
+    );
+}
+
+#[test]
+fn words_carry_is_word_like() {
+    let answer = eval(
+        r#"const w = new Intl.Segmenter('en', { granularity: 'word' });
+        JSON.stringify([...w.segment("Hello, world! It's 3.14 now.")]
+            .map((x) => [x.segment, x.index, x.isWordLike]))"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[["Hello",0,true],[",",5,false],[" ",6,false],["world",7,true],["!",12,false],[" ",13,false],["It's",14,true],[" ",18,false],["3.14",19,true],[" ",23,false],["now",24,true],[".",27,false]]"#
+    );
+}
+
+/// Korean and kana words match Node. Han runs do not: ICU splits them with a dictionary
+/// (Node gives 中文 / 分词 / 测试 and 日本語), and UAX #29's default rules give one ideograph per
+/// word. docs/intl.md says so.
+#[test]
+fn cjk_words_follow_the_default_rules() {
+    let answer = eval(
+        r#"const w = new Intl.Segmenter('zh', { granularity: 'word' });
+        JSON.stringify([...w.segment('中文 日本語のテキスト 한국어 문장')]
+            .map((x) => [x.segment, x.isWordLike]))"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[["中",true],["文",true],[" ",false],["日",true],["本",true],["語",true],["の",true],["テキスト",true],[" ",false],["한국어",true],[" ",false],["문장",true]]"#
+    );
+}
+
+#[test]
+fn sentences() {
+    let answer = eval(
+        r#"const s = new Intl.Segmenter('en', { granularity: 'sentence' });
+        JSON.stringify([...s.segment('Hello there. How are you? I am fine! Mr. Smith went to Washington. 你好。再见。')]
+            .map((x) => x.segment))"#,
+    );
+    assert_eq!(
+        answer,
+        r#"["Hello there. ","How are you? ","I am fine! ","Mr. ","Smith went to Washington. ","你好。","再见。"]"#
+    );
+}
+
+#[test]
+fn containing_finds_the_segment_around_an_index() {
+    let answer = eval(
+        r#"const w = new Intl.Segmenter('en', { granularity: 'word' }).segment('Hello, world!');
+        JSON.stringify([w.containing(0), w.containing(5), w.containing(7), w.containing(-1),
+            w.containing(99), w.containing(12),
+            new Intl.Segmenter('en').segment('👨‍👩‍👧‍👦x').containing(3),
+            new Intl.Segmenter('en', { granularity: 'sentence' }).segment('A b. C d.').containing(6)])"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[{"segment":"Hello","index":0,"input":"Hello, world!","isWordLike":true},{"segment":",","index":5,"input":"Hello, world!","isWordLike":false},{"segment":"world","index":7,"input":"Hello, world!","isWordLike":true},null,null,{"segment":"!","index":12,"input":"Hello, world!","isWordLike":false},{"segment":"👨‍👩‍👧‍👦","index":0,"input":"👨‍👩‍👧‍👦x"},{"segment":"C d.","index":5,"input":"A b. C d."}]"#
+    );
+}
+
+#[test]
+fn segmenter_options_and_shape() {
+    let answer = eval(
+        r#"const g = new Intl.Segmenter('en');
+        const w = new Intl.Segmenter('en', { granularity: 'word' });
+        const out = [g.resolvedOptions(), w.resolvedOptions(),
+            new Intl.Segmenter().resolvedOptions().granularity,
+            new Intl.Segmenter('zh-CN', { granularity: 'word' }).resolvedOptions(),
+            Intl.Segmenter.supportedLocalesOf(['en-US', 'zh']),
+            Object.keys([...g.segment('a')][0]), Object.keys([...w.segment('a')][0]),
+            Object.prototype.toString.call(g),
+            Object.prototype.toString.call(g.segment('a')[Symbol.iterator]()),
+            Intl.Segmenter.length];
+        try { new Intl.Segmenter('en', { granularity: 'line' }); } catch (e) { out.push(e.name); }
+        try { Intl.Segmenter(); } catch (e) { out.push(e.name); }
+        JSON.stringify(out)"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[{"locale":"en","granularity":"grapheme"},{"locale":"en","granularity":"word"},"grapheme",{"locale":"zh-CN","granularity":"word"},["en-US","zh"],["segment","index","input"],["segment","index","input","isWordLike"],"[object Intl.Segmenter]","[object Segmenter String Iterator]",0,"RangeError","TypeError"]"#
+    );
+}
+
+/// A long string is cut a window at a time, and the windows agree with Node at every seam.
+#[test]
+fn a_long_string_iterates_to_the_end() {
+    let answer = eval(
+        r#"const big = 'Hello wörld 👨‍👩‍👧‍👦 한국어. '.repeat(2000);
+        const count = (granularity) => { let n = 0; for (const _ of new Intl.Segmenter('en', { granularity }).segment(big)) n++; return n; };
+        JSON.stringify([count('grapheme'), count('word'), count('sentence')])"#,
+    );
+    assert_eq!(answer, "[38000,18000,2000]");
 }

@@ -33,6 +33,8 @@ const TICKS: usize = 64;
 pub enum Event {
     /// One HTTP request: everything a handler reads off `req` before it answers.
     Request(Request),
+    /// One request for a server xmas:server's serve() bound itself (outside `xmas serve`).
+    Serve(Request),
 }
 
 /// A parsed request, on its way to the JS handler.
@@ -52,7 +54,7 @@ pub struct Request {
 }
 
 impl Request {
-    /// The arguments `__http_dispatch` is called with, built where the engine can be reached.
+    /// The arguments `__http_dispatch` (and `__serve_dispatch_on`) is called with, built where the engine can be reached.
     fn arguments(self, context: &mut Context) -> Result<Vec<Value>, RuntimeError> {
         use quickjs_oxide::engine::api::core::IntoJs;
         Ok(vec![
@@ -82,6 +84,8 @@ struct Inner {
     queue: RefCell<VecDeque<Event>>,
     /// The realm's request dispatcher, installed with node:http.
     http: RefCell<Option<CallableRef>>,
+    /// The dispatcher for servers xmas:server's serve() bound on its own, installed with it.
+    serve: RefCell<Option<CallableRef>>,
     /// How many futures are alive. The idle wait uses it: a realm with a listening server is not
     /// idle, even when no job is queued.
     live: Rc<Cell<usize>>,
@@ -100,6 +104,7 @@ impl Bridge {
                 executor: Box::leak(Box::new(LocalExecutor::new())),
                 queue: RefCell::new(VecDeque::new()),
                 http: RefCell::new(None),
+                serve: RefCell::new(None),
                 live: Rc::new(Cell::new(0)),
             }),
         }
@@ -130,6 +135,10 @@ impl Bridge {
 
     pub fn set_http(&self, dispatch: CallableRef) {
         *self.inner.http.borrow_mut() = Some(dispatch);
+    }
+
+    pub fn set_serve(&self, dispatch: CallableRef) {
+        *self.inner.serve.borrow_mut() = Some(dispatch);
     }
 
     /// True while any future spawned here is still running: a listening server, an open
@@ -168,21 +177,20 @@ impl Bridge {
     }
 
     fn dispatch(&self, context: &mut Context, event: Event) -> Result<(), String> {
-        match event {
-            Event::Request(request) => {
-                let dispatch = self.inner.http.borrow().clone();
-                let Some(dispatch) = dispatch else {
-                    // Nothing to hand it to: the module was torn down under a live connection.
-                    return Ok(());
-                };
-                let args = request
-                    .arguments(context)
-                    .map_err(|error| format!("request arguments: {error}"))?;
-                context
-                    .call(&dispatch, Value::Undefined, &args)
-                    .map_err(|error| format!("the http dispatcher failed: {error}"))?;
-            }
-        }
+        let (dispatch, request, which) = match event {
+            Event::Request(request) => (self.inner.http.borrow().clone(), request, "http"),
+            Event::Serve(request) => (self.inner.serve.borrow().clone(), request, "serve"),
+        };
+        let Some(dispatch) = dispatch else {
+            // Nothing to hand it to: the module was torn down under a live connection.
+            return Ok(());
+        };
+        let args = request
+            .arguments(context)
+            .map_err(|error| format!("request arguments: {error}"))?;
+        context
+            .call(&dispatch, Value::Undefined, &args)
+            .map_err(|error| format!("the {which} dispatcher failed: {error}"))?;
         Ok(())
     }
 }

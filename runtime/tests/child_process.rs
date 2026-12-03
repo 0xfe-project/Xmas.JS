@@ -304,3 +304,123 @@ fn max_buffer_stops_a_command_that_says_too_much() {
         );
     });
 }
+
+/// A variable this test process holds before any harness takes its snapshot of the environment:
+/// it stands for a token the parent has and a child given its own `env` must not get.
+#[cfg(unix)]
+fn with_secret() -> Harness {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        // SAFETY: std's own environment lock covers every read std makes, and nothing in these
+        // tests reads the environment outside std.
+        unsafe { std::env::set_var("XMAS_SECRET_TEST", "hunter2") };
+    });
+    harness()
+}
+
+/// The names in `env`'s output, one per line, in order.
+#[cfg(unix)]
+const NAMES: &str = r#"(text) => String(text).split('\n').filter(Boolean).map((line) => line.split('=')[0])"#;
+
+#[cfg(unix)]
+#[test]
+fn spawn_with_env_replaces_the_environment_instead_of_adding_to_it() {
+    let mut h = with_secret();
+    h.eval(&format!(
+        r#"(async () => {{
+            const names = {NAMES};
+            const child = spawn('/usr/bin/env', [], {{ env: {{ A: '1' }} }});
+            const chunks = [];
+            child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+            await new Promise((done) => child.on('close', done));
+            globalThis.result = names(chunks.map((chunk) => chunk.toString()).join('')).join(',');
+            globalThis.done = 'yes';
+        }})()"#
+    ))
+    .expect("eval");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(globalThis.result)"), "A");
+}
+
+#[cfg(unix)]
+#[test]
+fn exec_sync_with_env_does_not_see_the_parent_environment() {
+    let mut h = with_secret();
+    // Through /bin/sh, which may add its own (PWD, SHLVL): what matters is A in and the secret out.
+    let out = h.expect_text(
+        r#"(() => {
+            const text = String(execSync('/usr/bin/env', { env: { A: '1' }, encoding: 'utf8' }));
+            return [text.includes('A=1\n'), text.includes('XMAS_SECRET_TEST')].join('/');
+        })()"#,
+    );
+    assert_eq!(out, "true/false");
+}
+
+#[cfg(unix)]
+#[test]
+fn without_env_a_child_inherits_process_env_as_js_left_it() {
+    let mut h = with_secret();
+    let out = h.expect_text(
+        r#"(() => {
+            const before = String(execFileSync('/usr/bin/env', [], { encoding: 'utf8' })).includes('XMAS_SECRET_TEST=hunter2\n');
+            process.env.XMAS_CHANGED_TEST = 'changed';
+            process.env.XMAS_SECRET_TEST = 'rotated';
+            const after = String(execFileSync('/usr/bin/env', [], { encoding: 'utf8' }));
+            delete process.env.XMAS_CHANGED_TEST;
+            const removed = String(execSync('/usr/bin/env', { encoding: 'utf8' })).includes('XMAS_CHANGED_TEST');
+            return [
+                before,
+                after.includes('XMAS_CHANGED_TEST=changed\n'),
+                after.includes('XMAS_SECRET_TEST=rotated\n'),
+                removed,
+            ].join('/');
+        })()"#,
+    );
+    assert_eq!(out, "true/true/true/false");
+}
+
+#[cfg(unix)]
+#[test]
+fn spawn_without_env_inherits() {
+    let mut h = with_secret();
+    h.eval(
+        r#"(async () => {
+            process.env.XMAS_SPAWNED_TEST = 'seen';
+            const child = spawn('/usr/bin/env');
+            const chunks = [];
+            child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+            await new Promise((done) => child.on('close', done));
+            const text = chunks.map((chunk) => chunk.toString()).join('');
+            globalThis.result = [text.includes('XMAS_SECRET_TEST=hunter2\n'), text.includes('XMAS_SPAWNED_TEST=seen\n')].join('/');
+            globalThis.done = 'yes';
+        })()"#,
+    )
+    .expect("eval");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(globalThis.result)"), "true/true");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_env_is_an_empty_environment() {
+    let mut h = with_secret();
+    // No shell in between, so nothing is added: the child has no variables at all.
+    assert_eq!(
+        h.expect_text(r#"JSON.stringify(String(execFileSync('/usr/bin/env', [], { env: {}, encoding: 'utf8' })))"#),
+        r#""""#
+    );
+    assert_eq!(
+        h.expect_text(r#"spawnSync('/usr/bin/env', [], { env: {} }).stdout.toString()"#),
+        ""
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn env_values_become_strings_and_undefined_ones_are_left_out() {
+    let mut h = with_secret();
+    let out = h.expect_text(
+        r#"String(execFileSync('/usr/bin/env', [], { env: { N: 1, B: true, U: undefined }, encoding: 'utf8' })).split('\n').filter(Boolean).sort().join(',')"#,
+    );
+    assert_eq!(out, "B=true,N=1");
+}

@@ -200,6 +200,274 @@
   // What this realm actually has, so a caller can check instead of guessing.
   const getCiphers = () => [GCM];
 
+  // ---- Web Crypto: Crypto, SubtleCrypto, CryptoKey.
+  //
+  // What is implemented (see runtime/docs/webcrypto.md): digest with SHA-1/256/384/512, and HMAC
+  // through generateKey, importKey('raw' | 'jwk'), exportKey('raw' | 'jwk'), sign and verify.
+  // Every other method or algorithm rejects with a NotSupportedError DOMException. The hashing is
+  // the same Rust code createHash and createHmac use, so the bytes match Node's.
+  const domError = (message, name) => new globalThis.DOMException(message, name);
+  const notSupported = (what) => domError(`${what} is not supported`, 'NotSupportedError');
+  const illegal = () => new TypeError('Illegal constructor');
+  const token = Symbol('internal');
+
+  const DIGESTS = { 'SHA-1': 'sha1', 'SHA-256': 'sha256', 'SHA-384': 'sha384', 'SHA-512': 'sha512' };
+  // Block sizes in bits: the default HMAC key length per the spec.
+  const BLOCK_BITS = { 'SHA-1': 512, 'SHA-256': 512, 'SHA-384': 1024, 'SHA-512': 1024 };
+  const KNOWN = ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512', 'HMAC'];
+
+  // WebIDL AlgorithmIdentifier: a string or an object with a `name`, matched case-insensitively.
+  // Returns the canonical name plus the dictionary, or throws the error the spec asks for.
+  const normalize = (algorithm) => {
+    let dict;
+    if (typeof algorithm === 'string') dict = { name: algorithm };
+    else if (algorithm !== null && typeof algorithm === 'object') dict = algorithm;
+    else throw new TypeError('Algorithm must be a string or an object with a name');
+    if (dict.name === undefined) throw new TypeError("Algorithm: 'name' is required");
+    const upper = String(dict.name).toUpperCase();
+    const name = KNOWN.find((known) => known === upper);
+    if (!name) throw notSupported(`Algorithm '${dict.name}'`);
+    return { name, dict };
+  };
+
+  const normalizeHash = (hash) => {
+    if (hash === undefined) throw new TypeError("HMAC: 'hash' is required");
+    const { name } = normalize(hash);
+    if (!DIGESTS[name]) throw notSupported(`Hash '${name}'`);
+    return name;
+  };
+
+  // BufferSource → a private copy of exactly the viewed bytes (the spec copies at call time).
+  const bufferSource = (data, what) => {
+    if (data instanceof ArrayBuffer) return new Uint8Array(data.slice(0));
+    if (ArrayBuffer.isView(data)) {
+      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+    }
+    if (typeof SharedArrayBuffer === 'function' && data instanceof SharedArrayBuffer) {
+      return new Uint8Array(data).slice();
+    }
+    throw new TypeError(`${what} must be an ArrayBuffer, a TypedArray or a DataView`);
+  };
+
+  const freshBuffer = (bytes) => {
+    const view = new Uint8Array(bytes.byteLength);
+    view.set(new Uint8Array(bytes));
+    return view.buffer;
+  };
+
+  const hmacBytes = (hash, key, data) => {
+    const id = __hmac_new(DIGESTS[hash], key);
+    if (!id) throw notSupported(`HMAC with ${hash}`);
+    __hmac_update(id, data);
+    return new Uint8Array(__hmac_digest(id));
+  };
+
+  const base64url = {
+    encode: (bytes) => Buffer.from(bytes).toString('base64url'),
+    decode: (text) => new Uint8Array(Buffer.from(String(text), 'base64url')),
+  };
+  const JWK_ALG = { 'SHA-1': 'HS1', 'SHA-256': 'HS256', 'SHA-384': 'HS384', 'SHA-512': 'HS512' };
+
+  const keys = new WeakMap();
+
+  class CryptoKey {
+    constructor() { throw illegal(); }
+    get type() { return slot(this).type; }
+    get extractable() { return slot(this).extractable; }
+    get algorithm() { return slot(this).algorithm; }
+    get usages() { return slot(this).usages; }
+  }
+  Object.defineProperty(CryptoKey.prototype, Symbol.toStringTag, { value: 'CryptoKey', configurable: true });
+
+  function slot(key) {
+    const internal = keys.get(key);
+    if (!internal) throw new TypeError('Illegal invocation: not a CryptoKey');
+    return internal;
+  }
+
+  const HMAC_USAGES = ['sign', 'verify'];
+  const checkUsages = (usages, allowed) => {
+    const list = Array.from(usages, String);
+    for (const usage of list) {
+      if (!allowed.includes(usage)) throw domError(`Unsupported key usage '${usage}'`, 'SyntaxError');
+    }
+    if (list.length === 0) throw domError('Key usages must not be empty', 'SyntaxError');
+    return allowed.filter((usage) => list.includes(usage));
+  };
+
+  const makeHmacKey = (secret, hash, length, extractable, usages) => {
+    const key = Object.create(CryptoKey.prototype);
+    keys.set(key, {
+      type: 'secret',
+      extractable: Boolean(extractable),
+      algorithm: Object.freeze({ name: 'HMAC', hash: Object.freeze({ name: hash }), length }),
+      usages: Object.freeze(usages),
+      secret,
+    });
+    return key;
+  };
+
+  const hmacLength = (dict, available) => {
+    if (dict.length === undefined) return available;
+    const length = Number(dict.length);
+    if (!Number.isInteger(length) || length <= 0) throw domError('HMAC: invalid length', 'DataError');
+    if (available !== undefined && (length > available || length <= available - 8)) {
+      throw domError('HMAC: length does not match the key data', 'DataError');
+    }
+    return length;
+  };
+
+  const brands = new WeakSet();
+  const brand = (self) => {
+    if (!brands.has(self)) throw new TypeError('Illegal invocation: not a SubtleCrypto');
+  };
+  const usable = (key, algorithmName, usage) => {
+    const internal = slot(key);
+    if (internal.algorithm.name !== algorithmName) {
+      throw domError(`Key algorithm is ${internal.algorithm.name}, not ${algorithmName}`, 'InvalidAccessError');
+    }
+    if (!internal.usages.includes(usage)) {
+      throw domError(`Key usages do not include '${usage}'`, 'InvalidAccessError');
+    }
+    return internal;
+  };
+
+  class SubtleCrypto {
+    constructor() { throw illegal(); }
+
+    async digest(algorithm, data) {
+      brand(this);
+      const { name } = normalize(algorithm);
+      if (!DIGESTS[name]) throw notSupported(`digest with '${name}'`);
+      const bytes = bufferSource(data, 'digest: data');
+      return freshBuffer(__hash_once(DIGESTS[name], bytes));
+    }
+
+    async generateKey(algorithm, extractable, keyUsages) {
+      brand(this);
+      const { name, dict } = normalize(algorithm);
+      if (name !== 'HMAC') throw notSupported(`generateKey with '${name}'`);
+      const hash = normalizeHash(dict.hash);
+      const usages = checkUsages(keyUsages, HMAC_USAGES);
+      const length = dict.length === undefined ? BLOCK_BITS[hash] : hmacLength(dict);
+      const secret = new Uint8Array(__random_bytes(Math.ceil(length / 8)));
+      if (length % 8) secret[secret.length - 1] &= 0xff << (8 - (length % 8));
+      return makeHmacKey(secret, hash, length, extractable, usages);
+    }
+
+    async importKey(format, keyData, algorithm, extractable, keyUsages) {
+      brand(this);
+      format = String(format);
+      const { name, dict } = normalize(algorithm);
+      if (name !== 'HMAC') throw notSupported(`importKey with '${name}'`);
+      const hash = normalizeHash(dict.hash);
+      const usages = checkUsages(keyUsages, HMAC_USAGES);
+      let secret;
+      if (format === 'raw') {
+        secret = bufferSource(keyData, 'importKey: keyData');
+      } else if (format === 'jwk') {
+        if (keyData === null || typeof keyData !== 'object' || ArrayBuffer.isView(keyData) || keyData instanceof ArrayBuffer) {
+          throw new TypeError('importKey: a jwk must be an object');
+        }
+        if (keyData.kty !== 'oct' || typeof keyData.k !== 'string') throw domError('JWK: kty must be oct with k', 'DataError');
+        if (keyData.alg !== undefined && keyData.alg !== JWK_ALG[hash]) throw domError(`JWK: alg must be ${JWK_ALG[hash]}`, 'DataError');
+        if (keyData.use !== undefined && keyData.use !== 'sig') throw domError("JWK: use must be 'sig'", 'DataError');
+        if (keyData.ext === false && extractable) throw domError('JWK: ext is false but extractable was requested', 'DataError');
+        secret = base64url.decode(keyData.k);
+      } else {
+        throw notSupported(`importKey format '${format}'`);
+      }
+      if (secret.length === 0) throw domError('HMAC: the key must not be empty', 'DataError');
+      const length = hmacLength(dict, secret.length * 8);
+      return makeHmacKey(secret, hash, length, extractable, usages);
+    }
+
+    async exportKey(format, key) {
+      brand(this);
+      format = String(format);
+      const internal = slot(key);
+      if (internal.algorithm.name !== 'HMAC') throw notSupported(`exportKey of '${internal.algorithm.name}'`);
+      if (format !== 'raw' && format !== 'jwk') throw notSupported(`exportKey format '${format}'`);
+      if (!internal.extractable) throw domError('The key is not extractable', 'InvalidAccessError');
+      if (format === 'raw') return freshBuffer(internal.secret);
+      return {
+        kty: 'oct',
+        k: base64url.encode(internal.secret),
+        alg: JWK_ALG[internal.algorithm.hash.name],
+        key_ops: [...internal.usages],
+        ext: internal.extractable,
+      };
+    }
+
+    async sign(algorithm, key, data) {
+      brand(this);
+      const { name } = normalize(algorithm);
+      const bytes = bufferSource(data, 'sign: data');
+      if (name !== 'HMAC') throw notSupported(`sign with '${name}'`);
+      const internal = usable(key, name, 'sign');
+      return freshBuffer(hmacBytes(internal.algorithm.hash.name, internal.secret, bytes));
+    }
+
+    async verify(algorithm, key, signature, data) {
+      brand(this);
+      const { name } = normalize(algorithm);
+      const expected = bufferSource(signature, 'verify: signature');
+      const bytes = bufferSource(data, 'verify: data');
+      if (name !== 'HMAC') throw notSupported(`verify with '${name}'`);
+      const internal = usable(key, name, 'verify');
+      const actual = hmacBytes(internal.algorithm.hash.name, internal.secret, bytes);
+      if (actual.length !== expected.length) return false;
+      let diff = 0;
+      for (let i = 0; i < actual.length; i += 1) diff |= actual[i] ^ expected[i];
+      return diff === 0;
+    }
+  }
+
+  // The rest of the interface exists so feature checks see a function, and each one rejects the
+  // way the spec says an unrecognised algorithm does.
+  const unsupported = {
+    encrypt: ['algorithm', 'key', 'data'],
+    decrypt: ['algorithm', 'key', 'data'],
+    deriveBits: ['algorithm', 'baseKey', 'length'],
+    deriveKey: ['algorithm', 'baseKey', 'derivedKeyType', 'extractable', 'keyUsages'],
+    wrapKey: ['format', 'key', 'wrappingKey', 'wrapAlgorithm'],
+    unwrapKey: ['format', 'wrappedKey', 'unwrappingKey', 'unwrapAlgorithm', 'unwrappedKeyAlgorithm', 'extractable', 'keyUsages'],
+  };
+  for (const [method, params] of Object.entries(unsupported)) {
+    const fn = {
+      async [method]() {
+        brand(this);
+        throw notSupported(`SubtleCrypto.${method}`);
+      },
+    }[method];
+    Object.defineProperty(fn, 'length', { value: params.length });
+    Object.defineProperty(SubtleCrypto.prototype, method, {
+      value: fn, writable: true, enumerable: true, configurable: true,
+    });
+  }
+  // WebIDL operations are enumerable; class methods are not by default.
+  for (const method of ['digest', 'generateKey', 'importKey', 'exportKey', 'sign', 'verify']) {
+    Object.defineProperty(SubtleCrypto.prototype, method, { enumerable: true });
+  }
+  Object.defineProperty(SubtleCrypto.prototype, Symbol.toStringTag, { value: 'SubtleCrypto', configurable: true });
+
+  const subtle = Object.create(SubtleCrypto.prototype);
+  brands.add(subtle);
+
+  class Crypto {
+    constructor() { throw illegal(); }
+    get subtle() { return subtle; }
+    getRandomValues(array) { return getRandomValues(array); }
+    randomUUID() { return randomUUID(); }
+  }
+  for (const member of ['subtle', 'getRandomValues', 'randomUUID']) {
+    Object.defineProperty(Crypto.prototype, member, { enumerable: true });
+  }
+  Object.defineProperty(Crypto.prototype, Symbol.toStringTag, { value: 'Crypto', configurable: true });
+
+  // node:crypto's webcrypto: a real Crypto instance.
+  const webcrypto = Object.create(Crypto.prototype);
+
   const crypto = {
     createHash: (algorithm) => new Hash(algorithm),
     createHmac: (algorithm, key) => new Hmac(algorithm, key),
@@ -213,10 +481,17 @@
     createCipheriv,
     createDecipheriv,
     getCiphers,
-    webcrypto: { getRandomValues, randomUUID },
+    webcrypto,
+    subtle,
   };
+  // globalThis.crypto stays the node:crypto module object (createHash and friends are reached
+  // through it), but it inherits from Crypto.prototype so `crypto instanceof Crypto` holds and it
+  // reads like a Web Crypto object: getRandomValues, randomUUID and the same `subtle`.
+  Object.setPrototypeOf(crypto, Crypto.prototype);
 
   globalThis.crypto = crypto;
-  globalThis.Crypto = { prototype: crypto };
+  for (const [name, value] of [['Crypto', Crypto], ['SubtleCrypto', SubtleCrypto], ['CryptoKey', CryptoKey]]) {
+    Object.defineProperty(globalThis, name, { value, writable: true, enumerable: false, configurable: true });
+  }
   globalThis.__crypto_module = crypto;
 })();
