@@ -194,7 +194,7 @@ const IMPORTS_MANIFEST: &str = r##"{
   }
 }"##;
 
-fn imports_tree<'a>(app: &'a str) -> Vec<(&'a str, &'a str)> {
+fn imports_tree(app: &str) -> Vec<(&str, &str)> {
     vec![
         ("package.json", IMPORTS_MANIFEST),
         ("app.ts", app),
