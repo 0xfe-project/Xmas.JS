@@ -295,7 +295,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         stopped,
                         Rc::clone(&listening),
                     ));
-                    Ok((bound as f64).into_js(scope)?)
+                    (bound as f64).into_js(scope)
                 },
             )
             .map_err(|error| format!("__serve_listen: {error}"))?;
