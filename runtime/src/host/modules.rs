@@ -13,6 +13,9 @@ use quickjs_oxide::engine::api::core::{
 
 use crate::compile::{Kind, compile, kind_of};
 
+/// A module's exports by name, in the order they were given.
+type Exports = Vec<(String, Value)>;
+
 #[derive(Debug)]
 pub struct Module {
     pub specifier: String,
@@ -35,7 +38,7 @@ pub struct Modules {
     /// an import that came earlier. This table exists for the window before that happens: a
     /// `provide` followed by an `evaluate` in one turn loads the entry module while the engine is
     /// still entered, and this is what answers it.
-    provided: Rc<RefCell<BTreeMap<String, Vec<(String, Value)>>>>,
+    provided: Rc<RefCell<BTreeMap<String, Exports>>>,
     /// Specifiers somebody else already resolved, keyed by the module that wrote them.
     ///
     /// A module compiled from a string (xmas:realm, whose caller linked the graph itself) does not

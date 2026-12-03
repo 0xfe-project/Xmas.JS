@@ -89,6 +89,7 @@ jobs:
         with:
           toolchain: stable
           target: ${{ matrix.target }}
+          components: clippy
           cache: false
       - name: Set up mbx
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
@@ -99,3 +100,9 @@ jobs:
         working-directory: Xmas.JS
         shell: bash
         run: mbx check --workspace --all-targets --target ${{ matrix.target }}
+      # On the target's own runner, so the lints behind cfg(windows) and cfg(target_os = "macos")
+      # are seen too.
+      - name: Clippy ${{ matrix.target }}
+        working-directory: Xmas.JS
+        shell: bash
+        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings

@@ -949,7 +949,7 @@ fn process_hrtime_counts_forward() {
     h.eval("globalThis.first = process.hrtime();").unwrap();
     let seconds = h.expect_number("first[0]");
     let nanos = h.expect_number("first[1]");
-    assert!(seconds >= 0.0 && nanos >= 0.0 && nanos < 1e9);
+    assert!(seconds >= 0.0 && (0.0..1e9).contains(&nanos));
     assert_eq!(
         h.expect_text("String(typeof process.hrtime.bigint())"),
         "bigint"

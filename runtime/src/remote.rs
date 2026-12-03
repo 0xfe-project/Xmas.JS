@@ -28,7 +28,7 @@ pub fn body(url: &str) -> Result<Fetched, String> {
         return data_url(url, rest);
     }
     let (path, type_path) = cache_paths(url)?;
-    if let Some(bytes) = std::fs::read(&path).ok() {
+    if let Ok(bytes) = std::fs::read(&path) {
         let media_type = std::fs::read_to_string(&type_path)
             .unwrap_or_default()
             .trim()
@@ -133,15 +133,16 @@ fn percent_decode(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        if bytes[at] == b'%' && at + 2 < bytes.len() {
-            if let (Some(high), Some(low)) = (
+        if bytes[at] == b'%'
+            && at + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (
                 crate::host::http::hex(bytes[at + 1]),
                 crate::host::http::hex(bytes[at + 2]),
-            ) {
-                out.push(high * 16 + low);
-                at += 3;
-                continue;
-            }
+            )
+        {
+            out.push(high * 16 + low);
+            at += 3;
+            continue;
         }
         out.push(bytes[at]);
         at += 1;

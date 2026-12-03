@@ -104,6 +104,9 @@ const LEAKED: &[&str] = &[
     "brand", "fields", "integer", "op", "read", "record", "tagged",
 ];
 
+/// `(local, exported)` name pairs of an export list.
+type Renames = Vec<(String, String)>;
+
 /// What one `declare module "..." { }` says it exports.
 #[derive(Default, Debug)]
 struct Declared {
@@ -114,7 +117,7 @@ struct Declared {
     /// `export { local as exported }` without a source.
     specifiers: Vec<(String, String)>,
     /// `export * from "m"` (None) and `export { a as b } from "m"` (Some).
-    from: Vec<(String, Option<Vec<(String, String)>>)>,
+    from: Vec<(String, Option<Renames>)>,
 }
 
 #[derive(Default)]

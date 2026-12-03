@@ -82,7 +82,7 @@ fn asks_for_node(path: &Path) -> bool {
     match words.next() {
         // `#!/usr/bin/env node`, with or without flags before the name (`env -S node`).
         Some(env) if env.ends_with("/env") || env == "env" => {
-            words.filter(|w| !w.starts_with('-')).next() == Some("node")
+            words.find(|w| !w.starts_with('-')) == Some("node")
         }
         Some(interpreter) => {
             Path::new(interpreter)

@@ -46,21 +46,21 @@ pub fn heap_from_env() -> usize {
             if let Some(bytes) = megabytes(value) {
                 return bytes;
             }
-        } else if arg == "--max-old-space-size" {
-            if let Some(bytes) = args.next().as_deref().and_then(megabytes) {
-                return bytes;
-            }
-        }
-    }
-    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_BYTES") {
-        if let Some(bytes) = text.trim().parse::<usize>().ok().filter(|bytes| *bytes > 0) {
+        } else if arg == "--max-old-space-size"
+            && let Some(bytes) = args.next().as_deref().and_then(megabytes)
+        {
             return bytes;
         }
     }
-    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_MB") {
-        if let Some(bytes) = megabytes(text.trim()) {
-            return bytes;
-        }
+    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_BYTES")
+        && let Some(bytes) = text.trim().parse::<usize>().ok().filter(|bytes| *bytes > 0)
+    {
+        return bytes;
+    }
+    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_MB")
+        && let Some(bytes) = megabytes(text.trim())
+    {
+        return bytes;
     }
     DEFAULT_HEAP
 }
@@ -355,17 +355,17 @@ impl Driver {
                 break;
             }
             jobs += 1;
-            if jobs % CLOCK_EVERY == 0 && started.elapsed() >= SLICE {
+            if jobs.is_multiple_of(CLOCK_EVERY) && started.elapsed() >= SLICE {
                 break;
             }
         }
 
         let now = Instant::now();
-        if let Some(when) = self.host.timers.next_deadline() {
-            if when <= now {
-                let late = now.saturating_duration_since(when).as_micros() as f64;
-                self.notice_us = self.notice_us.max(late);
-            }
+        if let Some(when) = self.host.timers.next_deadline()
+            && when <= now
+        {
+            let late = now.saturating_duration_since(when).as_micros() as f64;
+            self.notice_us = self.notice_us.max(late);
         }
         // Results coming back from host async work must be settled on this thread (resolve needs &mut Js)
         let settled = self.host.pending.drain(&mut self.context)?;

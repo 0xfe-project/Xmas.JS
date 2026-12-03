@@ -55,12 +55,10 @@ pub struct Response {
 /// runtime opened, and a file `fetch` was asked for by `file:` URL. Both are read the same way,
 /// so nothing above this type has to know which one it got.
 pub enum Body {
-    Received(ResponseBody<'static>),
+    /// Boxed: a `ResponseBody` is some 550 bytes, and every `Body` would otherwise be that big.
+    Received(Box<ResponseBody<'static>>),
     /// Read whole when the response is made: a file has a length, and `fetch` answers with one.
-    Bytes {
-        bytes: Vec<u8>,
-        at: usize,
-    },
+    Bytes { bytes: Vec<u8>, at: usize },
 }
 
 impl Body {
@@ -189,36 +187,36 @@ pub async fn send(
         let status_text = status.canonical_reason().to_string();
         let response_headers = collect(conn.response_headers());
 
-        if follow && matches!(code, 301 | 302 | 303 | 307 | 308) {
-            if let Some(location) = header(&response_headers, "location") {
-                hops += 1;
-                if hops > MAX_REDIRECTS {
-                    return Err("redirect count exceeded".to_string());
-                }
-                let next = parsed
-                    .join(&location)
-                    .map_err(|error| format!("invalid redirect location: {error}"))?;
-                // 303 always turns into a GET; 301 and 302 do the same for a POST, which is
-                // what every browser does and what the fetch specification says.
-                if code == 303 || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post"))
-                {
-                    method = "GET".to_string();
-                    body = None;
-                    headers.retain(|(name, _)| {
-                        !name.eq_ignore_ascii_case("content-type")
-                            && !name.eq_ignore_ascii_case("content-length")
-                    });
-                }
-                if next.origin() != parsed.origin() {
-                    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
-                }
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(ABORTED.to_string());
-                }
-                redirected = true;
-                url = next.to_string();
-                continue;
+        if follow
+            && matches!(code, 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = header(&response_headers, "location")
+        {
+            hops += 1;
+            if hops > MAX_REDIRECTS {
+                return Err("redirect count exceeded".to_string());
             }
+            let next = parsed
+                .join(&location)
+                .map_err(|error| format!("invalid redirect location: {error}"))?;
+            // 303 always turns into a GET; 301 and 302 do the same for a POST, which is
+            // what every browser does and what the fetch specification says.
+            if code == 303 || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post")) {
+                method = "GET".to_string();
+                body = None;
+                headers.retain(|(name, _)| {
+                    !name.eq_ignore_ascii_case("content-type")
+                        && !name.eq_ignore_ascii_case("content-length")
+                });
+            }
+            if next.origin() != parsed.origin() {
+                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ABORTED.to_string());
+            }
+            redirected = true;
+            url = next.to_string();
+            continue;
         }
 
         let encoding = Encoding::of(&response_headers);
@@ -237,7 +235,7 @@ pub async fn send(
             url: if redirected { url } else { original },
             redirected,
             encoding,
-            body: Body::Received(body),
+            body: Body::Received(Box::new(body)),
         });
     }
 }

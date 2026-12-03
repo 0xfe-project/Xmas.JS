@@ -133,7 +133,8 @@ fn main() {
         line(label, micros, chunks, bytes);
     }
 
-    for (label, call) in [("write", "__bench.write_result")] {
+    {
+        let (label, call) = ("write", "__bench.write_result");
         let _ = label;
         h.eval("__bench.write(20000, 4096)").expect("write");
         h.driver().run_until_idle_blocking().expect("pump");

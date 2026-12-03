@@ -618,11 +618,11 @@ fn push_literal(parts: &mut Vec<Part>, text: &str) {
     if text.is_empty() {
         return;
     }
-    if let Some(last) = parts.last_mut() {
-        if last.kind == "literal" {
-            last.value.push_str(text);
-            return;
-        }
+    if let Some(last) = parts.last_mut()
+        && last.kind == "literal"
+    {
+        last.value.push_str(text);
+        return;
     }
     parts.push(Part {
         kind: "literal",

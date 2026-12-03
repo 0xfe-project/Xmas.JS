@@ -86,16 +86,16 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
     while let Some(dir) = current {
         let root = dir.join("node_modules").join(package);
         if root.is_dir() {
-            if let Some(target) = exports_target(&root, subpath, mode) {
-                if let Some(found) = probe(&root.join(target), mode) {
-                    return Ok(found);
-                }
+            if let Some(target) = exports_target(&root, subpath, mode)
+                && let Some(found) = probe(&root.join(target), mode)
+            {
+                return Ok(found);
             }
             if subpath.is_empty() {
-                if let Some(target) = package_entry(&root, mode) {
-                    if let Some(found) = probe(&root.join(target), mode) {
-                        return Ok(found);
-                    }
+                if let Some(target) = package_entry(&root, mode)
+                    && let Some(found) = probe(&root.join(target), mode)
+                {
+                    return Ok(found);
                 }
                 if let Some(found) = index(&root) {
                     return Ok(found);
@@ -134,33 +134,33 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
 fn workspace_package(start: &Path, name: &str) -> Option<PathBuf> {
     let mut current = Some(start.to_path_buf());
     while let Some(dir) = current {
-        if let Ok(text) = std::fs::read_to_string(dir.join("package.json")) {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-                let list = match json.get("workspaces") {
-                    Some(serde_json::Value::Array(list)) => Some(list.clone()),
-                    Some(serde_json::Value::Object(o)) => o.get("packages").and_then(|p| p.as_array()).cloned(),
-                    _ => None,
-                };
-                if let Some(list) = list {
-                    for pattern in list.iter().filter_map(|p| p.as_str()) {
-                        let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
-                        let candidates: Vec<PathBuf> = match pattern.strip_suffix("/**").or_else(|| pattern.strip_suffix("/*")) {
-                            Some(parent) => std::fs::read_dir(dir.join(parent))
-                                .map(|it| it.flatten().map(|e| e.path()).collect())
-                                .unwrap_or_default(),
-                            None => vec![dir.join(pattern)],
-                        };
-                        for candidate in candidates {
-                            let named = std::fs::read_to_string(candidate.join("package.json")).ok()
-                                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                                .and_then(|j| j.get("name").and_then(|n| n.as_str()).map(|n| n == name));
-                            if named == Some(true) {
-                                return Some(candidate);
-                            }
+        if let Ok(text) = std::fs::read_to_string(dir.join("package.json"))
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let list = match json.get("workspaces") {
+                Some(serde_json::Value::Array(list)) => Some(list.clone()),
+                Some(serde_json::Value::Object(o)) => o.get("packages").and_then(|p| p.as_array()).cloned(),
+                _ => None,
+            };
+            if let Some(list) = list {
+                for pattern in list.iter().filter_map(|p| p.as_str()) {
+                    let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
+                    let candidates: Vec<PathBuf> = match pattern.strip_suffix("/**").or_else(|| pattern.strip_suffix("/*")) {
+                        Some(parent) => std::fs::read_dir(dir.join(parent))
+                            .map(|it| it.flatten().map(|e| e.path()).collect())
+                            .unwrap_or_default(),
+                        None => vec![dir.join(pattern)],
+                    };
+                    for candidate in candidates {
+                        let named = std::fs::read_to_string(candidate.join("package.json")).ok()
+                            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                            .and_then(|j| j.get("name").and_then(|n| n.as_str()).map(|n| n == name));
+                        if named == Some(true) {
+                            return Some(candidate);
                         }
                     }
-                    return None;
                 }
+                return None;
             }
         }
         current = dir.parent().map(Path::to_path_buf);
@@ -208,7 +208,7 @@ fn is_relative(specifier: &str) -> bool {
 fn is_absolute(specifier: &str) -> bool {
     let bytes = specifier.as_bytes();
     matches!(bytes.first(), Some(b'/') | Some(b'\\'))
-        || (bytes.len() > 2 && bytes[1] == b':' && matches!(bytes[0], b'A'..=b'Z' | b'a'..=b'z'))
+        || (bytes.len() > 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
 }
 
 /// The directory a referrer's relative imports are relative to. A referrer that is only a name
@@ -248,10 +248,10 @@ fn probe(candidate: &Path, mode: Mode) -> Option<String> {
         return canonical(candidate);
     }
     if candidate.is_dir() {
-        if let Some(target) = package_entry(candidate, mode) {
-            if let Some(found) = probe(&candidate.join(target), mode) {
-                return Some(found);
-            }
+        if let Some(target) = package_entry(candidate, mode)
+            && let Some(found) = probe(&candidate.join(target), mode)
+        {
+            return Some(found);
         }
         if let Some(found) = index(candidate) {
             return Some(found);
@@ -274,10 +274,10 @@ fn probe(candidate: &Path, mode: Mode) -> Option<String> {
         // './name.js' is how a project written in types spells its own source: the .js is replaced,
         // not appended to.
         let path = candidate.with_extension(paired);
-        if path.is_file() {
-            if let Some(found) = canonical(&path) {
-                return Some(found);
-            }
+        if path.is_file()
+            && let Some(found) = canonical(&path)
+        {
+            return Some(found);
         }
     }
     for extension in EXTENSIONS {

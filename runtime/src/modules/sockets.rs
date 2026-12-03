@@ -176,12 +176,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let opening = state_of_settle.opening.borrow_mut().remove(&key);
-                            if reply.is_ok() {
-                                if let Some(opening) = opening {
-                                    // The stream was sent before the job finished, so it is here.
-                                    if let Ok(stream) = opening.try_recv() {
-                                        state_of_settle.sockets.borrow_mut().insert(key, stream);
-                                    }
+                            if reply.is_ok()
+                                && let Some(opening) = opening
+                            {
+                                // The stream was sent before the job finished, so it is here.
+                                if let Ok(stream) = opening.try_recv() {
+                                    state_of_settle.sockets.borrow_mut().insert(key, stream);
                                 }
                             }
                             settle(context, capability, reply);
@@ -228,12 +228,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let opening = state_of_settle.opening.borrow_mut().remove(&key);
-                            if reply.is_ok() {
-                                if let Some(opening) = opening {
-                                    if let Ok(stream) = opening.try_recv() {
-                                        state_of_settle.sockets.borrow_mut().insert(key, stream);
-                                    }
-                                }
+                            if reply.is_ok()
+                                && let Some(opening) = opening
+                                && let Ok(stream) = opening.try_recv()
+                            {
+                                state_of_settle.sockets.borrow_mut().insert(key, stream);
                             }
                             settle(context, capability, reply);
                         }));
@@ -446,19 +445,18 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let binding = state_of_settle.binding.borrow_mut().remove(&key);
-                            if reply.is_ok() {
-                                if let Some(binding) = binding {
-                                    if let Ok((socket, stop, stopped)) = binding.try_recv() {
-                                        state_of_settle.datagrams.borrow_mut().insert(
-                                            key,
-                                            Datagram {
-                                                socket,
-                                                stop,
-                                                stopped,
-                                            },
-                                        );
-                                    }
-                                }
+                            if reply.is_ok()
+                                && let Some(binding) = binding
+                                && let Ok((socket, stop, stopped)) = binding.try_recv()
+                            {
+                                state_of_settle.datagrams.borrow_mut().insert(
+                                    key,
+                                    Datagram {
+                                        socket,
+                                        stop,
+                                        stopped,
+                                    },
+                                );
                             }
                             settle(context, capability, reply);
                         }));
@@ -645,20 +643,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let listening = state_of_settle.listening.borrow_mut().remove(&key);
-                            if reply.is_ok() {
-                                if let Some(listening) = listening {
-                                    if let Ok(socket) = listening.try_recv() {
-                                        let (stop, stopped) = smol::channel::unbounded();
-                                        state_of_settle.listeners.borrow_mut().insert(
-                                            key,
-                                            Listener {
-                                                socket,
-                                                stop,
-                                                stopped,
-                                            },
-                                        );
-                                    }
-                                }
+                            if reply.is_ok()
+                                && let Some(listening) = listening
+                                && let Ok(socket) = listening.try_recv()
+                            {
+                                let (stop, stopped) = smol::channel::unbounded();
+                                state_of_settle.listeners.borrow_mut().insert(
+                                    key,
+                                    Listener {
+                                        socket,
+                                        stop,
+                                        stopped,
+                                    },
+                                );
                             }
                             settle(context, capability, reply);
                         }));
@@ -704,20 +701,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let listening = state_of_settle.listening.borrow_mut().remove(&key);
-                            if reply.is_ok() {
-                                if let Some(listening) = listening {
-                                    if let Ok(socket) = listening.try_recv() {
-                                        let (stop, stopped) = smol::channel::unbounded();
-                                        state_of_settle.listeners.borrow_mut().insert(
-                                            key,
-                                            Listener {
-                                                socket,
-                                                stop,
-                                                stopped,
-                                            },
-                                        );
-                                    }
-                                }
+                            if reply.is_ok()
+                                && let Some(listening) = listening
+                                && let Ok(socket) = listening.try_recv()
+                            {
+                                let (stop, stopped) = smol::channel::unbounded();
+                                state_of_settle.listeners.borrow_mut().insert(
+                                    key,
+                                    Listener {
+                                        socket,
+                                        stop,
+                                        stopped,
+                                    },
+                                );
                             }
                             settle(context, capability, reply);
                         }));
@@ -770,10 +766,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let accepting = state_of_settle.accepting.borrow_mut().remove(&key);
-                            if let Some(accepting) = accepting {
-                                if let Ok(stream) = accepting.try_recv() {
-                                    state_of_settle.sockets.borrow_mut().insert(key, stream);
-                                }
+                            if let Some(accepting) = accepting
+                                && let Ok(stream) = accepting.try_recv()
+                            {
+                                state_of_settle.sockets.borrow_mut().insert(key, stream);
                             }
                             settle(context, capability, reply);
                         }));

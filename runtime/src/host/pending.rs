@@ -85,11 +85,7 @@ impl Pending {
     /// Settle all results that have already come back, and return how many were settled.
     pub fn drain(&self, context: &mut Context) -> Result<usize, String> {
         let mut settled = 0;
-        loop {
-            let (id, reply) = match self.inner.receiver.try_recv() {
-                Ok(item) => item,
-                Err(_) => break,
-            };
+        while let Ok((id, reply)) = self.inner.receiver.try_recv() {
             let settle = self.inner.slots.borrow_mut().remove(&id);
             match settle {
                 Some(settle) => {

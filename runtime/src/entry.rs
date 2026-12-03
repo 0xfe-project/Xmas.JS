@@ -155,7 +155,7 @@ pub fn evaluate_named(driver: &mut Driver, name: &str, source: &str) -> Result<V
     // Compiling the entry into this realm's table is the point: the bootstrap's import then reads it
     // from there, so the file is read and compiled once.
     // The compiler's own message already starts with the path and the position.
-    driver.host.modules.load(&name, &name, source)?;
+    driver.host.modules.load(name, name, source)?;
     let context = driver.context();
     // Compiling the entry here would put its record in the engine's module table without its
     // requests resolved — the engine resolves a module's imports when it creates the record, and a

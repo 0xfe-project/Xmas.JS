@@ -32,6 +32,9 @@ use crate::driver::Driver;
 
 const PRELUDE: &str = include_str!("../../js/realm.js");
 
+/// A module's exports by name, in the order they were given.
+type Exports = Vec<(String, Value)>;
+
 pub(crate) fn text(body: &str) -> Result<Value, RuntimeError> {
     let body =
         JsString::try_from_utf8(body).map_err(|error| RuntimeError::Internal(error.to_string()))?;
@@ -72,7 +75,7 @@ pub struct Realms {
     /// runs inside it. So a provide is held here and defined by the driver between jobs. Defining is
     /// what makes a replacement work: it also drops the name from the map of already-evaluated
     /// modules, so an import after a second provide answers with the second one.
-    staged: Rc<RefCell<Vec<(String, Vec<(String, Value)>)>>>,
+    staged: Rc<RefCell<Vec<(String, Exports)>>>,
 }
 
 /// A realm's kill switch, in a form another thread can hold.
