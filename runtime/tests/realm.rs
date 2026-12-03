@@ -447,6 +447,128 @@ fn parses_registers_nothing() {
     assert_eq!(h.driver().host.modules.len(), before);
 }
 
+// ---- isolation --------------------------------------------------------------------------------
+//
+// Every realm of a driver shares the driver's module table, so what one realm provides or compiles
+// has to be filed where no other realm can reach it.
+
+#[test]
+fn two_realms_providing_one_name_each_import_their_own() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:who', { default: 'A' });
+         globalThis.__b.provide('host:who', { default: 'B' });
+         return 'ok';",
+    );
+    // Both in flight at once, the first one awaiting so the second finishes inside it.
+    let body = "Promise.all([
+         globalThis.__a.evaluate(\"import who from 'host:who'; await null; export default who;\"),
+         globalThis.__b.evaluate(\"import who from 'host:who'; export default who;\"),
+       ]).then(function (both) { return { value: both.map(function (r) { return r.value; }) }; })";
+    assert_eq!(settled(&mut h, body), r#"value:["A","B"]"#);
+    // And one after the other, the first realm again after the second provided.
+    assert_eq!(
+        settled(&mut h, "globalThis.__a.evaluate(\"import who from 'host:who'; export default who;\")"),
+        r#"value:"A""#
+    );
+}
+
+#[test]
+fn a_linker_naming_a_provided_module_gets_its_own_realms() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:who', { default: 'A' });
+         globalThis.__b.provide('host:who', { default: 'B' });
+         return 'ok';",
+    );
+    let body = r#"globalThis.__a.evaluate(
+        'import who from "x"; export default who;',
+        { identifier: "main.js", linker: function () { return globalThis.__a.named("host:who"); } },
+      )"#;
+    assert_eq!(settled(&mut h, body), r#"value:"A""#);
+}
+
+#[test]
+fn a_realm_does_not_see_a_name_only_another_realm_provided() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:only-a', { default: 1 });
+         return 'ok';",
+    );
+    let out = settled(
+        &mut h,
+        "globalThis.__b.evaluate(\"import v from 'host:only-a'; export default v;\")",
+    );
+    assert!(out.starts_with("error:"), "{out}");
+}
+
+#[test]
+fn one_identifier_in_two_realms_is_two_modules() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         return 'ok';",
+    );
+    let body = "Promise.all([
+         globalThis.__a.evaluate(\"await null; export default 'a';\", { identifier: 'same.js' }),
+         globalThis.__b.evaluate(\"export default 'b';\", { identifier: 'same.js' }),
+         globalThis.__a.evaluate(\"export default 'a2';\", { identifier: 'same.js' }),
+       ]).then(function (all) { return { value: all.map(function (r) { return r.value; }) }; })";
+    assert_eq!(settled(&mut h, body), r#"value:["a","b","a2"]"#);
+}
+
+#[test]
+fn kill_releases_what_the_table_held_for_the_realm() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:x', { default: 1 });
+         globalThis.__b.provide('host:x', { default: 2 });
+         return 'ok';",
+    );
+    assert_eq!(
+        settled(&mut h, "globalThis.__a.evaluate(\"import x from 'host:x'; export default x;\")"),
+        "value:1"
+    );
+    let modules = h.driver().host.modules.clone();
+    assert!(modules.owned_by(0) > 0);
+    run(&mut h, "globalThis.__a.kill(); return 'ok';");
+    assert_eq!(modules.owned_by(0), 0, "realm a's modules were kept after kill");
+    // The other realm keeps its own.
+    assert_eq!(
+        settled(&mut h, "globalThis.__b.evaluate(\"import x from 'host:x'; export default x;\")"),
+        "value:2"
+    );
+}
+
+#[test]
+fn one_evaluation_settling_leaves_the_other_realms_watched() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__slow = globalThis.__b.evaluate('await new Promise(function () {});');
+         return 'ok';",
+    );
+    assert_eq!(settled(&mut h, "globalThis.__a.evaluate('export default 1;')"), "value:1");
+    // b is still in flight: a's evaluation finishing must not have stopped watching it.
+    assert_eq!(h.driver().host.realms.watching(), vec![1]);
+}
+
 // ---- async linkers and host bindings, through the loop ------------------------------------------
 //
 // `settle` above turns the queue a bounded number of times and does not wait for a timer. An async

@@ -32,9 +32,6 @@ use crate::driver::Driver;
 
 const PRELUDE: &str = include_str!("../../js/realm.js");
 
-/// A module's exports by name, in the order they were given.
-type Exports = Vec<(String, Value)>;
-
 pub(crate) fn text(body: &str) -> Result<Value, RuntimeError> {
     let body =
         JsString::try_from_utf8(body).map_err(|error| RuntimeError::Internal(error.to_string()))?;
@@ -67,15 +64,12 @@ pub struct Realms {
     /// JS-level `kill()` cannot serve is the interesting one: something outside this thread
     /// stopping a run that is already spinning.
     killed: Rc<RefCell<Vec<Arc<AtomicBool>>>>,
-    /// The realm whose source the engine is currently evaluating, if any.
-    running: Rc<Cell<Option<usize>>>,
-    /// Modules `provide` handed over while the engine was entered.
+    /// The realms with an evaluation in progress, once per evaluation.
     ///
-    /// Defining one is `Context::define_module`, which needs the runtime free, and a host function
-    /// runs inside it. So a provide is held here and defined by the driver between jobs. Defining is
-    /// what makes a replacement work: it also drops the name from the map of already-evaluated
-    /// modules, so an import after a second provide answers with the second one.
-    staged: Rc<RefCell<Vec<(String, Exports)>>>,
+    /// A list rather than one slot: evaluations of different realms interleave (a test file starts
+    /// several and awaits them together), and one of them finishing must not make the interrupt
+    /// stop watching the others.
+    running: Rc<RefCell<Vec<usize>>>,
 }
 
 /// A realm's kill switch, in a form another thread can hold.
@@ -121,42 +115,42 @@ impl Realms {
         self.killed.borrow().get(id).map(|s| KillSwitch(Arc::clone(s)))
     }
 
-    /// Whether the evaluation in progress belongs to a realm that was killed under it.
+    /// Whether an evaluation in progress belongs to a realm that was killed under it.
     pub fn interrupted(&self) -> bool {
-        match self.running.get() {
-            Some(id) => !self.alive(id),
-            None => false,
-        }
+        self.running.borrow().iter().any(|id| !self.alive(*id))
     }
 
     /// What the interrupt is looking at, for a test that has to see why it did not fire.
-    pub fn watching(&self) -> Option<usize> {
-        self.running.get()
+    pub fn watching(&self) -> Vec<usize> {
+        self.running.borrow().clone()
     }
 
-    /// The realm whose source is being evaluated from now on.
+    /// An evaluation of realm `id` starts.
     ///
-    /// Set before the `import` that starts it, because the interrupt has to answer during that
+    /// Said before the `import` that starts it, because the interrupt has to answer during that
     /// import and JS gets no turn then.
     fn begin(&self, id: usize) {
-        self.running.set(Some(id));
+        self.running.borrow_mut().push(id);
     }
 
-    /// Holds a module for `provide` until the engine is free to define it.
-    fn stage(&self, name: String, exports: Vec<(String, Value)>) {
-        self.staged.borrow_mut().push((name, exports));
+    /// One evaluation of realm `id` is over: it settled. The others keep being watched.
+    fn finish(&self, id: usize) {
+        let mut running = self.running.borrow_mut();
+        if let Some(at) = running.iter().position(|running| *running == id) {
+            running.remove(at);
+        }
     }
 
-    /// The stage, emptied.
-    fn take_staged(&self) -> Vec<(String, Vec<(String, Value)>)> {
-        std::mem::take(&mut *self.staged.borrow_mut())
-    }
-
-    /// Nothing is being evaluated any more. Called when the evaluation settles, and by `abandon`
-    /// when it was stopped instead: the interrupt has to stop answering once the run is over, or
-    /// the driver would refuse every loop after it.
+    /// Stops watching every evaluation of a killed realm. Called once the interrupt stopped a run:
+    /// it has to stop answering then, or the driver would refuse every loop after it. A realm that
+    /// is still alive goes on being watched.
     pub fn end(&self) {
-        self.running.set(None);
+        let killed = self.killed.borrow();
+        self.running.borrow_mut().retain(|id| {
+            killed
+                .get(*id)
+                .is_none_or(|switch| !switch.load(Ordering::Relaxed))
+        });
     }
 }
 
@@ -183,34 +177,17 @@ pub(crate) fn entries(scope: &mut Scope<'_>, object: &Value) -> Result<Vec<(Stri
     Ok(exports)
 }
 
-/// Rejects whatever was waiting on an evaluation the interrupt stopped.
+/// Rejects whatever was waiting on an evaluation of a killed realm the interrupt stopped.
 ///
 /// The module's evaluation was thrown out of, so no `import` answer is coming and whoever awaited
-/// `evaluate` would wait forever. Returns whether anything was waiting; nothing is when the
-/// interrupt came from a deadline or a driver-level cancel rather than a realm kill.
+/// `evaluate` would wait forever. Only killed realms: an evaluation of a live realm that happened
+/// to be in flight at the same time is left to finish. Returns whether anything was waiting.
 pub fn abandon(driver: &mut Driver, reason: &str) -> bool {
     let call = format!(
         "globalThis.__realm_module.abandon(new Error({}))",
         super::quote(reason)
     );
     matches!(driver.context().eval(&call), Ok(Value::Bool(true)))
-}
-
-/// Defines the modules `provide` held while the engine was entered.
-///
-/// The driver calls this between jobs, which is the one place the engine is free. `define_module`
-/// rather than a loader-level table, because defining also empties the name from the map of
-/// evaluated modules: a second provide for a name has to be seen by an import that comes after it,
-/// and only this gets that.
-pub fn apply_staged(driver: &mut Driver) -> Result<(), String> {
-    let staged = driver.host.realms.take_staged();
-    for (name, exports) in staged {
-        driver
-            .context()
-            .define_module(&name, exports)
-            .map_err(|error| format!("provide {name}: {error}"))?;
-    }
-    Ok(())
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
@@ -238,32 +215,77 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__realm_add: {error}"))?;
     }
 
+    // __realm_provide(id, specifier, exports): realm `id`'s own module `specifier`.
+    //
+    // The values are filed under a name of their own (`host:x#r2-7`), and only realm `id`'s modules
+    // are told that `specifier` means it. Another realm providing the same specifier files its
+    // values under another name, so neither can answer an import of the other's -- and a second
+    // provide in the same realm is a new name too, so the engine's record of the first one is never
+    // handed back for it.
     {
-        let realms = realms.clone();
         let modules = driver.host.modules.clone();
+        let counter = counter.clone();
         driver
             .context()
             .define_function(
                 &global,
                 "__realm_provide",
-                2,
-                move |scope: &mut Scope<'_>, name: String, exports: Value| {
-                    if name.is_empty() {
+                3,
+                move |scope: &mut Scope<'_>, id: f64, specifier: String, exports: Value| {
+                    if specifier.is_empty() {
                         return Err(super::throw(scope, "provide: a module needs a name"));
                     }
-                    match entries(scope, &exports) {
-                        Ok(list) => {
-                            // Both: the table answers an entry load in this turn, and defining
-                            // what is staged makes the name visible to an import that came before.
-                            modules.provide(&name, list.clone());
-                            realms.stage(name, list);
-                            Ok(Value::Undefined)
-                        }
-                        Err(reason) => Err(super::throw(scope, &reason)),
-                    }
+                    let list = match entries(scope, &exports) {
+                        Ok(list) => list,
+                        Err(reason) => return Err(super::throw(scope, &reason)),
+                    };
+                    let realm = id.max(0.0) as usize;
+                    counter.set(counter.get() + 1);
+                    let name = counted(&specifier, realm, counter.get());
+                    modules.provide_in(realm, &specifier, &name, list);
+                    Ok(Value::Undefined)
                 },
             )
             .map_err(|error| format!("__realm_provide: {error}"))?;
+    }
+
+    // __realm_named(id, name) -> what `name` means to realm `id`: its own provide if it has one,
+    // the name as it stands otherwise. A linker answering named('host:x') means this realm's.
+    {
+        let modules = driver.host.modules.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__realm_named",
+                2,
+                move |_: &mut Scope<'_>, id: f64, name: String| {
+                    let scoped = modules.scoped(id.max(0.0) as usize, &name);
+                    text(scoped.as_deref().unwrap_or(&name))
+                },
+            )
+            .map_err(|error| format!("__realm_named: {error}"))?;
+    }
+
+    // __realm_release(id): forget everything the module table holds for realm `id`. A killed or
+    // collected realm's sources, provided values and aliases would otherwise stay for as long as
+    // the driver does.
+    {
+        let modules = driver.host.modules.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__realm_release",
+                1,
+                move |_: &mut Scope<'_>, id: f64| {
+                    if id >= 0.0 {
+                        modules.release(id as usize);
+                    }
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__realm_release: {error}"))?;
     }
 
     {
@@ -324,9 +346,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__realm_end",
-                0,
-                move |_: &mut Scope<'_>| {
-                    realms.end();
+                1,
+                move |_: &mut Scope<'_>, id: f64| {
+                    if id >= 0.0 {
+                        realms.finish(id as usize);
+                    } else {
+                        realms.end();
+                    }
                     Ok::<Value, RuntimeError>(Value::Undefined)
                 },
             )
@@ -351,9 +377,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         return Err(super::throw(scope, "evaluate: a module needs a name"));
                     }
                     counter.set(counter.get() + 1);
-                    let specifier = counted(&name, id.max(0.0) as usize, counter.get());
+                    let realm = id.max(0.0) as usize;
+                    let specifier = counted(&name, realm, counter.get());
                     match modules.load(&specifier, &specifier, &source) {
-                        Ok(_) => text(&specifier),
+                        Ok(_) => {
+                            modules.own(&specifier, realm);
+                            text(&specifier)
+                        }
                         Err(reason) => Err(super::throw(scope, &reason)),
                     }
                 },
@@ -381,9 +411,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         return Err(super::throw(scope, "evaluate: a module needs an identifier"));
                     }
                     counter.set(counter.get() + 1);
-                    let name = counted(&identifier, id.max(0.0) as usize, counter.get());
+                    let realm = id.max(0.0) as usize;
+                    let name = counted(&identifier, realm, counter.get());
                     match modules.load(&name, &identifier, &source) {
-                        Ok(_) => text(&name),
+                        Ok(_) => {
+                            modules.own(&name, realm);
+                            text(&name)
+                        }
                         Err(reason) => Err(super::throw(scope, &reason)),
                     }
                 },
@@ -440,8 +474,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Err(reason) => return Err(super::throw(scope, &reason)),
                     };
                     counter.set(counter.get() + 1);
-                    let name = counted(&identifier, id.max(0.0) as usize, counter.get());
+                    let realm = id.max(0.0) as usize;
+                    let name = counted(&identifier, realm, counter.get());
                     modules.provide(&name, list);
+                    modules.own(&name, realm);
                     text(&name)
                 },
             )

@@ -47,6 +47,17 @@ pub struct Modules {
     /// specifier may well name a real file or a module this runtime ships and the answer must still
     /// be the caller's.
     aliases: Rc<RefCell<BTreeMap<(String, String), String>>>,
+    /// Which xmas:realm each module compiled or provided for one belongs to.
+    ///
+    /// A realm's modules live in the same table as everything else, under names that cannot
+    /// collide, so this is how the loader knows whose `provide` an import inside one of them reads.
+    owners: Rc<RefCell<BTreeMap<String, usize>>>,
+    /// What a realm's `provide` made of a specifier: the realm, the name it wrote, and the name the
+    /// values were filed under.
+    ///
+    /// Per realm, not per driver: two realms providing "eta" are two modules, and an import inside
+    /// either answers with its own. A provide never touches the names every other realm reads.
+    scoped: Rc<RefCell<BTreeMap<(usize, String), String>>>,
     /// What `import.meta` needs beyond a module's own path: the entry, and the environment.
     /// Shared, so the answer does not change between the first module and the last one compiled.
     context: Rc<RefCell<crate::meta::Context>>,
@@ -65,6 +76,8 @@ impl Modules {
             native: Rc::new(RefCell::new(BTreeSet::new())),
             provided: Rc::new(RefCell::new(BTreeMap::new())),
             aliases: Rc::new(RefCell::new(BTreeMap::new())),
+            owners: Rc::new(RefCell::new(BTreeMap::new())),
+            scoped: Rc::new(RefCell::new(BTreeMap::new())),
             context: Rc::new(RefCell::new(crate::meta::Context::default())),
         }
     }
@@ -101,6 +114,68 @@ impl Modules {
             (referrer.to_owned(), specifier.to_owned()),
             name.to_owned(),
         );
+    }
+
+    /// Records that the module `name` was made for realm `realm`.
+    pub fn own(&self, name: &str, realm: usize) {
+        self.owners.borrow_mut().insert(name.to_owned(), realm);
+    }
+
+    /// The realm the module `name` was made for, if it was made for one.
+    pub fn owner(&self, name: &str) -> Option<usize> {
+        self.owners.borrow().get(name).copied()
+    }
+
+    /// Realm `realm`'s `provide`: `specifier`, imported from any module of that realm, is the
+    /// module `name`, whose values are `exports`. Nothing outside the realm sees it.
+    pub fn provide_in(&self, realm: usize, specifier: &str, name: &str, exports: Exports) {
+        self.provide(name, exports);
+        self.own(name, realm);
+        self.scoped
+            .borrow_mut()
+            .insert((realm, specifier.to_owned()), name.to_owned());
+    }
+
+    /// The module realm `realm` provided as `specifier`, if it did.
+    pub fn scoped(&self, realm: usize, specifier: &str) -> Option<String> {
+        self.scoped
+            .borrow()
+            .get(&(realm, specifier.to_owned()))
+            .cloned()
+    }
+
+    /// Forgets everything held for realm `realm`: its compiled sources, the values it provided
+    /// (and with them whatever host callbacks they hold), its aliases and its provide table.
+    ///
+    /// Called when the realm is killed or collected. A module the engine already linked keeps
+    /// working -- the engine holds its own copy -- but nothing here grows with realms that are
+    /// gone.
+    pub fn release(&self, realm: usize) {
+        let names: BTreeSet<String> = {
+            let mut owners = self.owners.borrow_mut();
+            let names = owners
+                .iter()
+                .filter(|(_, owner)| **owner == realm)
+                .map(|(name, _)| name.clone())
+                .collect::<BTreeSet<_>>();
+            owners.retain(|_, owner| *owner != realm);
+            names
+        };
+        self.scoped.borrow_mut().retain(|(owner, _), _| *owner != realm);
+        if names.is_empty() {
+            return;
+        }
+        self.sources.borrow_mut().retain(|name, _| !names.contains(name));
+        self.provided.borrow_mut().retain(|name, _| !names.contains(name));
+        self.aliases
+            .borrow_mut()
+            .retain(|(referrer, _), _| !names.contains(referrer));
+    }
+
+    /// How many modules are held for realm `realm`; a test reads it to see a release happen.
+    pub fn owned_by(&self, realm: usize) -> usize {
+        self.owners.borrow().values().filter(|owner| **owner == realm).count()
+            + self.scoped.borrow().keys().filter(|(owner, _)| *owner == realm).count()
     }
 
     /// The module `specifier` stands for, when a caller resolved it itself.
@@ -273,6 +348,13 @@ impl ModuleLoader for Loader {
         // A specifier somebody resolved already answers from that decision first: it may name a
         // file, or a module this runtime ships, and either way the caller's answer is the one meant.
         if let Some(name) = self.modules.aliased(referrer, specifier) {
+            return Ok(name);
+        }
+        // Inside a realm, a name that realm provided means its own values, whatever any other
+        // realm provided under the same name.
+        if let Some(realm) = self.modules.owner(referrer)
+            && let Some(name) = self.modules.scoped(realm, specifier)
+        {
             return Ok(name);
         }
         if self.modules.is_native(specifier)
