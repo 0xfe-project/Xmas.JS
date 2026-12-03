@@ -1,6 +1,6 @@
 
-// Intl.DateTimeFormat and Intl.NumberFormat, and the Date, Number and BigInt methods that
-// delegate to them.
+// Intl.DateTimeFormat, Intl.NumberFormat and Intl.PluralRules, and the Date, Number and BigInt
+// methods that delegate to them.
 //
 // The heavy part -- the zone rules, the calendar, the CLDR patterns and the decimal rounding -- is
 // in Rust behind __intl_format and __intl_number. What is here is the part the specification puts in JS: reading the options,
@@ -395,8 +395,9 @@
   const ROUNDING_INCREMENTS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
   const ROUNDING_MODES = ['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', 'halfTrunc', 'halfEven'];
 
-  // SetNumberFormatDigitOptions.
-  function digitOptions(options, resolved, mnfdDefault, mxfdDefault) {
+  // SetNumberFormatDigitOptions. Compact notation with no digit options rounds its own way: two
+  // significant digits or a whole number, whichever keeps more (1.2K, 12K, 123K).
+  function digitOptions(options, resolved, mnfdDefault, mxfdDefault, notation) {
     const mnid = getNumberOption(options, 'minimumIntegerDigits', 1, 21, 1);
     let mnfd = options.minimumFractionDigits;
     let mxfd = options.maximumFractionDigits;
@@ -415,7 +416,14 @@
     let needFd = true;
     if (roundingPriority === 'auto') {
       needSd = hasSd;
-      if (needSd) needFd = false;
+      if (needSd || (!hasFd && notation === 'compact')) needFd = false;
+    }
+    if (!needSd && !needFd) {
+      resolved.minimumFractionDigits = 0;
+      resolved.maximumFractionDigits = 0;
+      resolved.minimumSignificantDigits = 1;
+      resolved.maximumSignificantDigits = 2;
+      return { roundingType: 'morePrecision', roundingIncrement, roundingMode, roundingPriority: 'morePrecision', trailingZeroDisplay };
     }
     // Read in the specification's order; reported below with the fraction digits first.
     let significant;
@@ -493,30 +501,30 @@
       resolved.currency = currency;
       resolved.currencyDisplay = currencyDisplay;
       resolved.currencySign = currencySign;
-      mnfdDefault = mxfdDefault = __intl_currency_digits(currency);
     }
 
     const notation = getOption(options, 'notation', 'string', ['standard', 'scientific', 'engineering', 'compact'], 'standard');
-    if (notation !== 'standard') {
-      throw rangeError('Intl.NumberFormat: notation "' + notation + '" is not supported by this runtime');
-    }
-    const digits = digitOptions(options, resolved, mnfdDefault, mxfdDefault);
-    getOption(options, 'compactDisplay', 'string', ['short', 'long'], 'short');
+    // The currency's own minor unit is the default only in standard notation.
+    if (style === 'currency' && notation === 'standard') mnfdDefault = mxfdDefault = __intl_currency_digits(currency);
+    const digits = digitOptions(options, resolved, mnfdDefault, mxfdDefault, notation);
+    const compactDisplay = getOption(options, 'compactDisplay', 'string', ['short', 'long'], 'short');
+    const defaultUseGrouping = notation === 'compact' ? 'min2' : 'auto';
 
     // GetBooleanOrStringNumberFormatOption for useGrouping.
     let useGrouping = options.useGrouping;
-    if (useGrouping === undefined) useGrouping = 'auto';
+    if (useGrouping === undefined) useGrouping = defaultUseGrouping;
     else if (useGrouping === true) useGrouping = 'always';
     else if (!useGrouping) useGrouping = false;
     else {
       useGrouping = String(useGrouping);
-      if (useGrouping === 'true' || useGrouping === 'false') useGrouping = 'auto';
+      if (useGrouping === 'true' || useGrouping === 'false') useGrouping = defaultUseGrouping;
       else if (!['min2', 'auto', 'always'].includes(useGrouping)) throw rangeError('useGrouping value ' + useGrouping + ' is out of range.');
     }
     const signDisplay = getOption(options, 'signDisplay', 'string', ['auto', 'never', 'always', 'exceptZero', 'negative'], 'auto');
 
     resolved.useGrouping = useGrouping;
     resolved.notation = notation;
+    if (notation === 'compact') resolved.compactDisplay = compactDisplay;
     resolved.signDisplay = signDisplay;
     resolved.roundingIncrement = digits.roundingIncrement;
     resolved.roundingMode = digits.roundingMode;
@@ -659,11 +667,110 @@
     if (typeof BigInt === 'function') patch(BigInt.prototype, BigInt.prototype.valueOf);
   }
 
+  // --- Intl.PluralRules -----------------------------------------------------
+  //
+  // The digit options are NumberFormat's, and the number is rounded by them before its form is
+  // chosen (1.0004 is "one" in English, 1.5 is not); the rules themselves are in Rust, next to the
+  // number data (modules/intl/number.rs).
+
+  const pluralRulesSlots = new WeakMap();
+
+  function pluralRulesSlot(object, method) {
+    const slot = typeof object === 'object' && object !== null ? pluralRulesSlots.get(object) : undefined;
+    if (slot === undefined) {
+      throw typeError('Method Intl.PluralRules.prototype.' + method + ' called on incompatible receiver');
+    }
+    return slot;
+  }
+
+  // The plural rules are a language's, so the locale they resolve to is the language alone, as
+  // in V8 ("en-US" resolves to "en"); a language without rules here is the default locale.
+  const PLURAL_LANGUAGES = ['en', 'de', 'fr', 'es', 'sv', 'ja', 'zh'];
+
+  function pluralLocale(list) {
+    for (const tag of list) {
+      const language = tag.split('-')[0].toLowerCase();
+      if (PLURAL_LANGUAGES.includes(language)) return language;
+    }
+    return defaultLocale('LC_NUMERIC');
+  }
+
+  function PluralRules(locales, options) {
+    if (new.target === undefined) throw typeError("Constructor Intl.PluralRules requires 'new'");
+    const list = localeList(locales);
+    if (options === undefined) options = {};
+    else if (options === null) throw typeError('Cannot convert undefined or null to object');
+    else options = Object(options);
+    getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    const type = getOption(options, 'type', 'string', ['cardinal', 'ordinal'], 'cardinal');
+    const resolved = { locale: pluralLocale(list), type };
+    const digits = digitOptions(options, resolved, 0, 3, 'standard');
+    resolved.pluralCategories = JSON.parse(__intl_plural_categories(resolved.locale, type === 'ordinal'));
+    resolved.roundingIncrement = digits.roundingIncrement;
+    resolved.roundingMode = digits.roundingMode;
+    resolved.roundingPriority = digits.roundingPriority;
+    resolved.trailingZeroDisplay = digits.trailingZeroDisplay;
+    const render = JSON.stringify(Object.assign({}, resolved, { pluralCategories: undefined, roundingType: digits.roundingType }));
+    pluralRulesSlots.set(this, { resolved, render });
+  }
+  Object.defineProperty(PluralRules, 'length', { value: 0 });
+
+  function selectPlural(slot, n) {
+    return __intl_plural(n, slot.render);
+  }
+
+  Object.defineProperties(PluralRules.prototype, {
+    select: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function select(value) {
+        const slot = pluralRulesSlot(this, 'select');
+        return selectPlural(slot, +value);
+      },
+    },
+    selectRange: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function selectRange(start, end) {
+        const slot = pluralRulesSlot(this, 'selectRange');
+        if (start === undefined) throw typeError('Invalid startRange : undefined');
+        if (end === undefined) throw typeError('Invalid endRange : undefined');
+        const x = +start;
+        const y = +end;
+        if (Number.isNaN(x)) throw rangeError('Invalid startRange : NaN');
+        if (Number.isNaN(y)) throw rangeError('Invalid endRange : NaN');
+        return __intl_plural_range(slot.resolved.locale, selectPlural(slot, x), selectPlural(slot, y));
+      },
+    },
+    resolvedOptions: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function resolvedOptions() {
+        const resolved = Object.assign({}, pluralRulesSlot(this, 'resolvedOptions').resolved);
+        resolved.pluralCategories = resolved.pluralCategories.slice();
+        return resolved;
+      },
+    },
+    [Symbol.toStringTag]: { configurable: true, value: 'Intl.PluralRules' },
+  });
+  Object.defineProperty(PluralRules, 'supportedLocalesOf', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value: function supportedLocalesOf(locales) {
+      return localeList(locales).slice();
+    },
+  });
+
   // --- the namespace --------------------------------------------------------
 
   const Intl = {
     DateTimeFormat,
     NumberFormat,
+    PluralRules,
     supportedValuesOf(key) {
       const text = String(key);
       if (text === 'timeZone') return allZones.slice();
