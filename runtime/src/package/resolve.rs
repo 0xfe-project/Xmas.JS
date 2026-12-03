@@ -171,10 +171,10 @@ impl Graph {
         for dep in package.package.iter() {
             let package2 = self.resolve_req(&dep)?;
             stack.push(package.clone());
-            if !exclude.contains(&(package2.package.name.clone(), package2.version.clone())) {
-                if let Some(tree) = self.build_tree(&package2, stack, exclude, dep.optional)? {
-                    deps.push(tree);
-                }
+            if !exclude.contains(&(package2.package.name.clone(), package2.version.clone()))
+                && let Some(tree) = self.build_tree(&package2, stack, exclude, dep.optional)?
+            {
+                deps.push(tree);
             }
             stack.pop().unwrap();
         }

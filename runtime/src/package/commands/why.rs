@@ -28,7 +28,7 @@ pub fn cmd_why(name: &CompactString, version: Option<&Version>) -> Result<()> {
         queue.push_back((name.clone(), version.clone()));
     } else {
         for (req, resolved) in graph.relations.iter() {
-            if name == &req.name {
+            if name == req.name {
                 queue.push_back((name.clone(), resolved.version.clone()));
             }
         }

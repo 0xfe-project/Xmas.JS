@@ -397,5 +397,5 @@ fn fetch_is_a_module_and_a_global() {
         )
         .unwrap();
     let same = h.property(&namespace, "same").unwrap();
-    assert_eq!(format!("{same:?}").contains("true"), true);
+    assert!(format!("{same:?}").contains("true"));
 }

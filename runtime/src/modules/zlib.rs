@@ -232,9 +232,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     pending::start(scope, &pending, async move {
                         // The blocking pool, so a slow gzip does not hold the realm.
                         let outcome = smol::unblock(move || run(parsed, &source, level, max)).await;
-                        outcome
-                            .map(crate::host::Payload::Bytes)
-                            .map_err(|error| error)
+                        outcome.map(crate::host::Payload::Bytes)
                     })
                 },
             )

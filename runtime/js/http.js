@@ -654,7 +654,10 @@
       const body =
         this._chunks.length === 0 ? undefined : this._chunks.length === 1 ? this._chunks[0] : concat(this._chunks);
       try {
-        const answer = await globalThis.fetch(url, { method: this.method, headers, body });
+        const init = { method: this.method, headers, body };
+        const tls = tlsWire(this._options);
+        const answer =
+          tls === undefined ? await globalThis.fetch(url, init) : await globalThis.__fetch_tls(url, init, tls);
         if (this._aborted) return;
         const message = await incomingFrom(answer);
         this.emit('response', message);
@@ -663,6 +666,48 @@
         this.emit('error', error);
       }
     }
+  }
+
+  // ------------------------------------------------------------------ TLS options
+
+  // A PEM option as text: a string, a Buffer, or an array of either (a CA list, a chain). Node also
+  // takes { pem, passphrase } for a key; the passphrase is what this runtime cannot use.
+  function pemText(value, what) {
+    if (value === undefined || value === null) return undefined;
+    if (Array.isArray(value)) {
+      const parts = value.map((item) => pemText(item, what)).filter((item) => item !== undefined);
+      return parts.length === 0 ? undefined : parts.join('\n');
+    }
+    if (typeof value === 'string') return value;
+    if (value instanceof Uint8Array || value instanceof ArrayBuffer) return Buffer.from(value).toString('utf8');
+    if (typeof value === 'object' && value.pem !== undefined) {
+      if (value.passphrase !== undefined) throw unsupported(what + ' with a passphrase');
+      return pemText(value.pem, what);
+    }
+    throw new TypeError('node:https: ' + what + ' must be a string, a Buffer, or an array of them');
+  }
+
+  function unsupported(what) {
+    const error = new Error('node:https: ' + what + ' is not supported');
+    error.code = 'ENOTSUP';
+    return error;
+  }
+
+  // The TLS options of an https request, in the shape __fetch_tls takes: NUL-joined ca, insecure,
+  // cert, key. undefined when there are none, so the request uses the shared client and its pool.
+  // An agent's options count as well, the way Node reads them, under the request's own.
+  function tlsWire(options) {
+    if (options.protocol !== 'https:') return undefined;
+    const agent = options.agent !== null && typeof options.agent === 'object' ? options.agent.options || {} : {};
+    const pick = (name) => (options[name] !== undefined ? options[name] : agent[name]);
+    if (pick('pfx') !== undefined) throw unsupported('pfx');
+    if (pick('passphrase') !== undefined) throw unsupported('passphrase');
+    const ca = pemText(pick('ca'), 'ca');
+    const insecure = pick('rejectUnauthorized') === false;
+    const cert = pemText(pick('cert'), 'cert');
+    const key = pemText(pick('key'), 'key');
+    if (ca === undefined && !insecure && cert === undefined && key === undefined) return undefined;
+    return [ca ?? '', insecure ? '1' : '', cert ?? '', key ?? ''].join(SEP);
   }
 
   function concat(chunks) {
@@ -784,6 +829,8 @@
     const { headers, rawHeaders } = splitHeaders(headersText);
     const bytes = body === undefined || body === null ? EMPTY : new Uint8Array(body);
     const message = new IncomingMessage({ method, url, headers, rawHeaders, body: bytes, peer });
+    // An https server's connections are TLS ones; the socket says so the way Node's TLSSocket does.
+    if (server._secure === true) message.socket.encrypted = true;
     const response = new ServerResponse(requestId, message);
     try {
       server.emit('request', message, response);
@@ -881,5 +928,6 @@
   api.default = api;
   // For node:https, which takes the same arguments: not part of node:http's surface.
   Object.defineProperty(api, '__clientArgs', { value: clientArgs });
+  Object.defineProperty(api, '__pemText', { value: pemText });
   globalThis.__http_module = api;
 })(globalThis);

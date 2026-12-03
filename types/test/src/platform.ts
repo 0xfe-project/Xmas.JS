@@ -16,7 +16,7 @@ import { setTimeout as st, clearTimeout as ct } from "node:timers";
 import { setImmediate as si } from "timers";
 import { setTimeout as sleep, setInterval as every, scheduler } from "node:timers/promises";
 import { setImmediate as nextTick } from "timers/promises";
-import cryptoDefault, { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID, randomInt, timingSafeEqual, hash, getCiphers, webcrypto, getRandomValues, randomFillSync } from "node:crypto";
+import cryptoDefault, { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID, randomInt, timingSafeEqual, hash, getCiphers, webcrypto, getRandomValues, randomFillSync, subtle } from "node:crypto";
 import { createHash as createHash2 } from "crypto";
 
 // ---- globals: timers
@@ -83,14 +83,24 @@ cryptoDefault.createHash("sha512");
 createHash2("sha1");
 // @ts-expect-error: only aes-256-gcm is implemented
 createCipheriv("aes-128-cbc", key, iv);
-// @ts-expect-error: there is no subtle crypto
-webcrypto.subtle;
+const sha: Promise<ArrayBuffer> = webcrypto.subtle.digest("SHA-256", new Uint8Array(3));
+const sameSubtle: boolean = subtle === crypto.subtle;
 // globals
 crypto.getRandomValues(new Uint8Array(16));
 crypto.randomUUID();
 crypto.createHash("md5").update("x").digest("base64");
-// @ts-expect-error: globalThis.crypto has no subtle
-crypto.subtle;
+crypto.subtle.digest({ name: "sha-1" }, new DataView(new ArrayBuffer(4)));
+const isCrypto: boolean = crypto instanceof Object && webcrypto.subtle instanceof Object;
+async function hmac(): Promise<boolean> {
+    const k: CryptoKey = await crypto.subtle.importKey("raw", new Uint8Array(4), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    const sig: ArrayBuffer = await crypto.subtle.sign("HMAC", k, new Uint8Array(1));
+    const jwk: JsonWebKey = await crypto.subtle.exportKey("jwk", k);
+    return crypto.subtle.verify("HMAC", k, sig, new Uint8Array(1));
+}
+// @ts-expect-error: digest needs data
+crypto.subtle.digest("SHA-256");
+// @ts-expect-error: SubtleCrypto is not constructible
+new SubtleCrypto();
 // @ts-expect-error: Crypto is not constructible
 new Crypto();
 

@@ -85,11 +85,7 @@ impl Pending {
     /// Settle all results that have already come back, and return how many were settled.
     pub fn drain(&self, context: &mut Context) -> Result<usize, String> {
         let mut settled = 0;
-        loop {
-            let (id, reply) = match self.inner.receiver.try_recv() {
-                Ok(item) => item,
-                Err(_) => break,
-            };
+        while let Ok((id, reply)) = self.inner.receiver.try_recv() {
             let settle = self.inner.slots.borrow_mut().remove(&id);
             match settle {
                 Some(settle) => {
@@ -106,6 +102,11 @@ impl Pending {
     /// realm gets a slice to run the handler's microtasks even when no host job is in flight.
     pub fn notify(&self) {
         let _ = self.inner.wake.try_send(());
+    }
+
+    /// The wake end on its own, for a thread that is not the realm's: a signal arriving uses it.
+    pub fn waker(&self) -> smol::channel::Sender<()> {
+        self.inner.wake.clone()
     }
 
     /// Wait until any job finishes. Used by the event loop instead of polling on a timer.

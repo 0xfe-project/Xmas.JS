@@ -89,11 +89,14 @@ https.request({ protocol: "https:", hostname: "example.com", path: "/" }).end();
 const pool = new https.Agent({ keepAlive: true });
 const keep: number = pool.maxSockets + https.globalAgent.maxSockets;
 void keep;
-// @ts-expect-error certificate verification cannot be turned off
-https.request({ hostname: "example.com", rejectUnauthorized: false });
-// Would throw ENOTSUP at runtime: there is no TLS server.
-const never: never = https.createServer();
-void never;
+https.request({ hostname: "127.0.0.1", rejectUnauthorized: false }).end();
+https.request({ hostname: "127.0.0.1", ca: ["-----BEGIN CERTIFICATE-----"] }).end();
+const secure = https.createServer({ key: "pem", cert: new Uint8Array(0) }, (req, res) => {
+  res.end(req.url);
+});
+secure.listen(0, () => console.log(secure.address()?.port, secure instanceof https.Server));
+// @ts-expect-error key and cert are required
+https.createServer({});
 
 // ---- dns
 dns.lookup("example.com", (error, address) => {

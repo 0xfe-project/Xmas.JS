@@ -50,7 +50,7 @@ pub fn prepare_plan(args: &Options, package: &PackageMetadata) -> Result<Plan> {
         };
         all.extend(
             json.iter_all()
-                .filter(|specifier| !members.iter().any(|name| *name == specifier.name)),
+                .filter(|specifier| !members.contains(&specifier.name)),
         );
     }
 
@@ -263,7 +263,7 @@ pub fn install(args: &Options) -> Result<()> {
 
         if !config.disallow_install_scripts {
             for (name, tree) in plan.trees.iter() {
-                exec_install_scripts(tree, &mut vec![name.clone()])?;
+                exec_install_scripts(tree, std::slice::from_ref(name))?;
             }
         }
 

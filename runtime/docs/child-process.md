@@ -19,6 +19,27 @@ so `|`, `&&` and redirection work there and nowhere else.
 The options that are read: `cwd`, `env`, `shell`, `stdio`, `encoding`, `maxBuffer`, and
 `failOnError` (the last two on the `*Sync` calls).
 
+## `env` replaces the environment
+
+`env` is the child's **whole** environment, as in Node: nothing of this process's environment is
+put underneath it. Leave `env` out and the child gets the current `process.env`, including
+whatever the script has set or deleted on it since it started. To add a variable, spread
+`process.env` in yourself:
+
+    spawn('make', [], { env: { ...process.env, FOO: '1' } });   // everything, plus FOO
+    spawn('make', [], { env: { FOO: '1' } });                   // FOO and nothing else
+    execFileSync('/usr/bin/env', [], { env: {} });              // no variables at all
+
+As in Node, an `undefined` value is left out and any other value becomes a string. `env: {}`
+really is empty when the program is started directly; `exec`/`execSync` go through `/bin/sh`,
+which sets a few of its own (`PWD`, `SHLVL`, and on some systems `_`). Nothing is added on
+Windows either: Node does not slip `SystemRoot` and friends in, and neither does this runtime, so a
+program that needs them needs them in `env`.
+
+**Changed:** before this, `env` was added on top of this process's environment, so the parent's
+tokens and keys reached every child even when the caller passed a short `env`. Code that relied on
+that has to spread `process.env` as above.
+
 `stdio` is one answer for all three streams: `'inherit'` lets the child write to this process's
 own descriptors, `'ignore'` gives it nothing, and `'pipe'` (the default) is what makes
 `stdout` and `stderr` readable. An array is honoured when every entry agrees; a mix keeps the

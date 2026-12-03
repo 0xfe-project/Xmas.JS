@@ -8,6 +8,10 @@
 //! A request is a direct call into the realm: the connection future posts an event, the loop
 //! answers it with the engine in hand, and the handler's socket writes come back through the same
 //! slot the serve module uses. Nothing here is Send and nothing hops threads.
+//!
+//! node:https's server is this one with TLS in front: `__https_configure` gives a server id a
+//! rustls configuration (host/tls.rs), and every connection that server accepts is handshaken
+//! before trillium reads a byte of it. Everything after the handshake is the same code.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -17,17 +21,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_lite::future;
-use quickjs_oxide::engine::api::core::{
-    CallableRef, FromJs, IntoJs, RuntimeError, Scope, Value,
-};
-use trillium::Conn;
+use quickjs_oxide::engine::api::core::{CallableRef, FromJs, IntoJs, RuntimeError, Scope, Value};
+use trillium::{Conn, Transport};
 use trillium_http::{Body, HttpContext};
+use trillium_rustls::RustlsServerTransport;
+use trillium_rustls::futures_rustls::TlsAcceptor;
 use trillium_smol::SmolTransport;
 
 use crate::driver::Driver;
 use crate::host::bridge::{Bridge, Event, Request as Incoming};
-use crate::host::net::{Net, TcpListener, TcpStream};
+use crate::host::net::{Net, TcpListener};
 use crate::host::server::{self as slots, Answer, AnswerBody};
+use crate::host::tls::{self, ServerOptions};
 use crate::modules::bytes;
 
 const PRELUDE: &str = include_str!("../../js/http.js");
@@ -35,6 +40,10 @@ const PRELUDE: &str = include_str!("../../js/http.js");
 /// A request body larger than this is refused instead of read into memory. A handler sees the
 /// whole body at once, so the cap is what keeps that promise affordable.
 const MAX_BODY: usize = 32 * 1024 * 1024;
+
+/// How long a TLS client has to finish its handshake before the connection is dropped, so a peer
+/// that connects and says nothing does not hold a future open forever.
+const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long a handler may take before its connection is answered with 504. A streaming answer
 /// settles its head at once, so this only bounds handlers that never answer at all.
@@ -45,6 +54,8 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 struct State {
     /// The realm's next server id comes from JS, so nothing is allocated here twice.
     servers: RefCell<BTreeMap<u64, smol::channel::Sender<()>>>,
+    /// The TLS configuration of each https server, by the same id. A server with none is plain.
+    tls: RefCell<BTreeMap<u64, TlsAcceptor>>,
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
@@ -75,8 +86,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let address = format!("{hostname}:{}", port as u16);
                     // Binding here rather than in a task is what lets listen() report a port and
                     // report EADDRINUSE as an error, the way Node's callback does.
-                    let listener = Net.listen(&address)
-                        .map_err(|error| super::throw(scope, &format!("listen {address}: {error}")))?;
+                    let listener = Net.listen(&address).map_err(|error| {
+                        super::throw(scope, &format!("listen {address}: {error}"))
+                    })?;
                     let bound = listener
                         .local_addr()
                         .map(|address| address.port())
@@ -85,18 +97,58 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let (stop, stopped) = smol::channel::bounded(1);
                     state.servers.borrow_mut().insert(id, stop);
                     let context = Arc::new(HttpContext::new());
+                    let acceptor = state.tls.borrow().get(&id).cloned();
                     bridge.spawn(accept(
                         listener,
                         id,
+                        acceptor,
                         context,
                         bridge.clone(),
                         Rc::clone(&realm_slots),
                         stopped,
                     ));
-                    Ok((bound as f64).into_js(scope)?)
+                    (bound as f64).into_js(scope)
                 },
             )
             .map_err(|error| format!("__http_listen: {error}"))?;
+    }
+
+    // __https_configure(id, key, cert, ca, requestCert, rejectUnauthorized): make server `id` a TLS
+    // one. Called from the https.Server constructor, so a key or certificate that cannot be used is
+    // an exception there and not a handshake that fails later.
+    {
+        let state = Rc::clone(&state);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__https_configure",
+                6,
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      key: String,
+                      cert: String,
+                      ca: String,
+                      request_cert: bool,
+                      reject_unauthorized: bool|
+                      -> Result<Value, RuntimeError> {
+                    let options = ServerOptions {
+                        key,
+                        cert,
+                        ca: Some(ca).filter(|ca| !ca.is_empty()),
+                        request_cert,
+                        reject_unauthorized,
+                    };
+                    let config = tls::server_config(&options)
+                        .map_err(|error| super::throw(scope, &format!("node:https: {error}")))?;
+                    state
+                        .tls
+                        .borrow_mut()
+                        .insert(id as u64, TlsAcceptor::from(config));
+                    Ok(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__https_configure: {error}"))?;
     }
 
     // __http_close(id): stop taking new connections. Connections already open finish on their own.
@@ -188,7 +240,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__http_chunk",
                 2,
-                move |scope: &mut Scope<'_>, id: f64, chunk: Value| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      chunk: Value|
+                      -> Result<Value, RuntimeError> {
                     let id = id as u64;
                     let bytes = bytes::take(scope, &chunk)?;
                     match realm_slots.stream(id) {
@@ -277,19 +332,17 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 async fn accept(
     listener: TcpListener,
     server: u64,
+    acceptor: Option<TlsAcceptor>,
     context: Arc<HttpContext>,
     bridge: Bridge,
     realm_slots: Rc<slots::State>,
     stopped: smol::channel::Receiver<()>,
 ) {
     loop {
-        let accepted = future::or(
-            async { Some(listener.accept().await) },
-            async {
-                stopped.recv().await.ok();
-                None
-            },
-        )
+        let accepted = future::or(async { Some(listener.accept().await) }, async {
+            stopped.recv().await.ok();
+            None
+        })
         .await;
         let Some(accepted) = accepted else {
             return;
@@ -299,9 +352,42 @@ async fn accept(
                 let context = Arc::clone(&context);
                 let connection_bridge = bridge.clone();
                 let realm_slots = Rc::clone(&realm_slots);
+                let acceptor = acceptor.clone();
                 bridge.spawn(async move {
-                    connection(stream, peer.ip(), context, connection_bridge, realm_slots, server)
-                        .await
+                    let transport = SmolTransport::from(stream);
+                    let Some(acceptor) = acceptor else {
+                        connection(
+                            transport,
+                            peer.ip(),
+                            context,
+                            connection_bridge,
+                            realm_slots,
+                            server,
+                        )
+                        .await;
+                        return;
+                    };
+                    let handshake =
+                        future::or(async { Some(acceptor.accept(transport).await) }, async {
+                            smol::Timer::after(HANDSHAKE_WITHIN).await;
+                            None
+                        })
+                        .await;
+                    // A client that does not finish its handshake (a plain-http request, a
+                    // certificate it rejected, a port scanner) is that client's business: there is
+                    // no request to answer and no one to tell.
+                    if let Some(Ok(stream)) = handshake {
+                        let transport = RustlsServerTransport::from(stream);
+                        connection(
+                            transport,
+                            peer.ip(),
+                            context,
+                            connection_bridge,
+                            realm_slots,
+                            server,
+                        )
+                        .await;
+                    }
                 });
             }
             // A connection that dies during the handshake is the peer's business.
@@ -316,15 +402,14 @@ async fn accept(
 }
 
 /// Serve one connection: every request on it, until either side closes.
-async fn connection(
-    stream: TcpStream,
+async fn connection<T: Transport>(
+    transport: T,
     peer_ip: std::net::IpAddr,
     context: Arc<HttpContext>,
     bridge: Bridge,
     realm_slots: Rc<slots::State>,
     server: u64,
 ) {
-    let transport = SmolTransport::from(stream);
     let served = context
         .run(transport, move |http| {
             let mut conn = Conn::from(http);
@@ -373,7 +458,12 @@ async fn answer(
 
     // The body is read before the handler sees it: what the handler gets is a stream over bytes
     // already in memory, so nothing has to stay half-parsed while JS runs.
-    let body = match conn.request_body().with_max_len(MAX_BODY as u64).read_bytes().await {
+    let body = match conn
+        .request_body()
+        .with_max_len(MAX_BODY as u64)
+        .read_bytes()
+        .await
+    {
         Ok(body) => body,
         Err(error) => {
             return conn
@@ -425,10 +515,11 @@ async fn answer(
             drop(keeper);
             realm_slots.close(id);
             conn = conn.with_status(504);
-            conn.with_response_header("content-type", "text/plain").with_body(format!(
-                "the handler did not answer within {}s",
-                ANSWER_WITHIN.as_secs()
-            ))
+            conn.with_response_header("content-type", "text/plain")
+                .with_body(format!(
+                    "the handler did not answer within {}s",
+                    ANSWER_WITHIN.as_secs()
+                ))
         }
     }
 }
@@ -474,7 +565,7 @@ fn settle(conn: Conn, ready: Result<Answer, String>) -> Conn {
 fn request_headers(conn: &Conn) -> String {
     let mut out = String::new();
     for (name, value) in conn.request_headers().iter() {
-        out.push_str(&name.to_string());
+        out.push_str(name.as_ref());
         out.push('\0');
         // A header the client repeated arrives as several values; join them the way one line
         // would read, so the handler sees one string per name.

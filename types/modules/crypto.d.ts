@@ -1,8 +1,8 @@
 // node:crypto (runtime/js/crypto.js, runtime/src/modules/crypto.rs).
 //
 // A small, honest subset of Node's crypto: hashes and HMACs (md5, sha1, sha256, sha384, sha512),
-// AES-256-GCM only for ciphers, and random numbers. No KeyObject, sign/verify, pbkdf2, scrypt,
-// Diffie-Hellman, X509 or `webcrypto.subtle`.
+// AES-256-GCM only for ciphers, random numbers, and `webcrypto.subtle` with digest and HMAC (see
+// globals/crypto.d.ts). No KeyObject, sign/verify, pbkdf2, scrypt, Diffie-Hellman or X509.
 
 declare module "node:crypto" {
     /** The digest names `createHash`, `createHmac` and `hash` accept (case-insensitive). */
@@ -119,11 +119,8 @@ declare module "node:crypto" {
         setAutoPadding(autoPadding?: boolean): this;
     }
 
-    /** What `webcrypto` holds in Xmas.JS: only these two functions, no `subtle`. */
-    export interface Webcrypto {
-        getRandomValues: typeof getRandomValues;
-        randomUUID: typeof randomUUID;
-    }
+    /** The type of `webcrypto`: the global Web Crypto interface. */
+    export type Webcrypto = globalThis.Crypto;
 
     /**
      * Starts a hash. Supports md5, sha1, sha256, sha384, sha512 (also `sha-256` style names);
@@ -198,11 +195,14 @@ declare module "node:crypto" {
     /** Compares two equal-length byte sequences in constant time; throws a RangeError on different lengths. */
     export function timingSafeEqual(a: ArrayBuffer | ArrayBufferView, b: ArrayBuffer | ArrayBufferView): boolean;
 
-    /** `{ getRandomValues, randomUUID }`. There is no `subtle` (SubtleCrypto) in Xmas.JS. */
+    /** A Crypto instance: getRandomValues, randomUUID and `subtle` (the same object as `globalThis.crypto.subtle`). */
     export var webcrypto: Webcrypto;
 
+    /** The one SubtleCrypto object; `webcrypto.subtle` and `globalThis.crypto.subtle` are this object. */
+    export var subtle: SubtleCrypto;
+
     /** The module object; the same object as `globalThis.crypto`. */
-    const crypto: Crypto;
+    const crypto: XmasGlobalCrypto;
     export default crypto;
 }
 

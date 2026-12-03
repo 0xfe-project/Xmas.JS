@@ -1,8 +1,9 @@
 
-// Intl.DateTimeFormat, and the Date methods that delegate to it.
+// Intl.DateTimeFormat and Intl.NumberFormat, and the Date, Number and BigInt methods that
+// delegate to them.
 //
-// The heavy part -- the zone rules, the calendar and the CLDR patterns -- is in Rust behind
-// __intl_format. What is here is the part the specification puts in JS: reading the options,
+// The heavy part -- the zone rules, the calendar, the CLDR patterns and the decimal rounding -- is
+// in Rust behind __intl_format and __intl_number. What is here is the part the specification puts in JS: reading the options,
 // negotiating the locale list, resolving the defaults, and splitting the result into parts.
 
 (function () {
@@ -53,9 +54,9 @@
 
   // The default locale of this runtime: the process environment when it names one, en-US
   // otherwise. There is no per-host locale lookup without a system API.
-  function defaultLocale() {
+  function defaultLocale(category) {
     try {
-      const value = process.env.LC_ALL || process.env.LC_TIME || process.env.LANG;
+      const value = process.env.LC_ALL || process.env[category || 'LC_TIME'] || process.env.LANG;
       if (value) {
         const tag = value.split('.')[0].replace('_', '-');
         if (wellFormed(tag)) return canonicalTag(tag);
@@ -349,17 +350,327 @@
     }
   }
 
+  // --- Intl.NumberFormat ----------------------------------------------------
+  //
+  // The options are read here, in the order ECMA-402 reads them, and resolved into the shape
+  // __intl_number takes; the rounding and the rendering are in Rust (modules/intl/number.rs),
+  // on the number's decimal digits.
+
+  function rangeError(message) {
+    const error = new RangeError(message);
+    error.name = 'RangeError';
+    return error;
+  }
+
+  function typeError(message) {
+    const error = new TypeError(message);
+    error.name = 'TypeError';
+    return error;
+  }
+
+  // GetOption: undefined is the fallback, anything else is coerced and checked against the list.
+  function getOption(options, name, type, values, fallback) {
+    let value = options[name];
+    if (value === undefined) return fallback;
+    value = type === 'boolean' ? Boolean(value) : String(value);
+    if (values !== undefined && !values.includes(value)) {
+      throw rangeError(name + ' value ' + value + ' is out of range.');
+    }
+    return value;
+  }
+
+  function defaultNumberOption(value, minimum, maximum, fallback, name) {
+    if (value === undefined) return fallback;
+    const number = Number(value);
+    if (Number.isNaN(number) || number < minimum || number > maximum) {
+      throw rangeError(name + ' value is out of range.');
+    }
+    return Math.floor(number);
+  }
+
+  function getNumberOption(options, name, minimum, maximum, fallback) {
+    return defaultNumberOption(options[name], minimum, maximum, fallback, name);
+  }
+
+  const ROUNDING_INCREMENTS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
+  const ROUNDING_MODES = ['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', 'halfTrunc', 'halfEven'];
+
+  // SetNumberFormatDigitOptions.
+  function digitOptions(options, resolved, mnfdDefault, mxfdDefault) {
+    const mnid = getNumberOption(options, 'minimumIntegerDigits', 1, 21, 1);
+    let mnfd = options.minimumFractionDigits;
+    let mxfd = options.maximumFractionDigits;
+    let mnsd = options.minimumSignificantDigits;
+    let mxsd = options.maximumSignificantDigits;
+    resolved.minimumIntegerDigits = mnid;
+    const roundingIncrement = getNumberOption(options, 'roundingIncrement', 1, 5000, 1);
+    if (!ROUNDING_INCREMENTS.includes(roundingIncrement)) throw rangeError('roundingIncrement value is out of range.');
+    const roundingMode = getOption(options, 'roundingMode', 'string', ROUNDING_MODES, 'halfExpand');
+    const roundingPriority = getOption(options, 'roundingPriority', 'string', ['auto', 'morePrecision', 'lessPrecision'], 'auto');
+    const trailingZeroDisplay = getOption(options, 'trailingZeroDisplay', 'string', ['auto', 'stripIfInteger'], 'auto');
+    if (roundingIncrement !== 1) mxfdDefault = mnfdDefault;
+    const hasSd = mnsd !== undefined || mxsd !== undefined;
+    const hasFd = mnfd !== undefined || mxfd !== undefined;
+    let needSd = true;
+    let needFd = true;
+    if (roundingPriority === 'auto') {
+      needSd = hasSd;
+      if (needSd) needFd = false;
+    }
+    // Read in the specification's order; reported below with the fraction digits first.
+    let significant;
+    if (needSd) {
+      if (hasSd) {
+        mnsd = defaultNumberOption(mnsd, 1, 21, 1, 'minimumSignificantDigits');
+        mxsd = defaultNumberOption(mxsd, mnsd, 21, 21, 'maximumSignificantDigits');
+      } else {
+        mnsd = 1;
+        mxsd = 21;
+      }
+      significant = [mnsd, mxsd];
+    }
+    if (needFd) {
+      if (hasFd) {
+        mnfd = defaultNumberOption(mnfd, 0, 100, undefined, 'minimumFractionDigits');
+        mxfd = defaultNumberOption(mxfd, 0, 100, undefined, 'maximumFractionDigits');
+        if (mnfd === undefined) mnfd = Math.min(mnfdDefault, mxfd);
+        else if (mxfd === undefined) mxfd = Math.max(mxfdDefault, mnfd);
+        else if (mnfd > mxfd) throw rangeError('maximumFractionDigits value is out of range.');
+      } else {
+        mnfd = mnfdDefault;
+        mxfd = mxfdDefault;
+      }
+      resolved.minimumFractionDigits = mnfd;
+      resolved.maximumFractionDigits = mxfd;
+    }
+    if (significant !== undefined) {
+      resolved.minimumSignificantDigits = significant[0];
+      resolved.maximumSignificantDigits = significant[1];
+    }
+    let roundingType;
+    if (roundingPriority === 'auto') roundingType = needSd ? 'significantDigits' : 'fractionDigits';
+    else roundingType = roundingPriority;
+    if (roundingIncrement !== 1) {
+      if (roundingType !== 'fractionDigits') throw typeError('roundingIncrement can only be used with fraction digits');
+      if (mxfd !== mnfd) throw rangeError('maximumFractionDigits value is out of range.');
+    }
+    return { roundingType, roundingIncrement, roundingMode, roundingPriority, trailingZeroDisplay };
+  }
+
+  // The resolved options, in the order resolvedOptions() reports them, and the extra fields the
+  // renderer reads.
+  function initializeNumberFormat(locales, options) {
+    const list = localeList(locales);
+    if (options === undefined) options = {};
+    else if (options === null) throw typeError('Cannot convert undefined or null to object');
+    else options = Object(options);
+    getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    const numberingSystem = getOption(options, 'numberingSystem', 'string', undefined, undefined);
+    if (numberingSystem !== undefined && !/^[A-Za-z0-9]{3,8}(-[A-Za-z0-9]{3,8})*$/.test(numberingSystem)) {
+      throw rangeError('Invalid numberingSystem : ' + numberingSystem);
+    }
+    const locale = list.length ? list[0] : defaultLocale('LC_NUMERIC');
+
+    // SetNumberFormatUnitOptions.
+    const style = getOption(options, 'style', 'string', ['decimal', 'percent', 'currency', 'unit'], 'decimal');
+    let currency = getOption(options, 'currency', 'string', undefined, undefined);
+    if (currency !== undefined && !/^[A-Za-z]{3}$/.test(currency)) throw rangeError('Invalid currency code : ' + currency);
+    const currencyDisplay = getOption(options, 'currencyDisplay', 'string', ['code', 'symbol', 'narrowSymbol', 'name'], 'symbol');
+    const currencySign = getOption(options, 'currencySign', 'string', ['standard', 'accounting'], 'standard');
+    const unit = getOption(options, 'unit', 'string', undefined, undefined);
+    getOption(options, 'unitDisplay', 'string', ['short', 'narrow', 'long'], 'short');
+    if (style === 'currency' && currency === undefined) throw typeError('Currency code is required with currency style.');
+    if (style === 'unit') {
+      if (unit === undefined) throw typeError('Unit is required with unit style.');
+      throw rangeError('Intl.NumberFormat: style "unit" is not supported by this runtime');
+    }
+
+    const resolved = { locale, numberingSystem: 'latn', style };
+    let mnfdDefault = 0;
+    let mxfdDefault = style === 'percent' ? 0 : 3;
+    if (style === 'currency') {
+      currency = currency.toUpperCase();
+      resolved.currency = currency;
+      resolved.currencyDisplay = currencyDisplay;
+      resolved.currencySign = currencySign;
+      mnfdDefault = mxfdDefault = __intl_currency_digits(currency);
+    }
+
+    const notation = getOption(options, 'notation', 'string', ['standard', 'scientific', 'engineering', 'compact'], 'standard');
+    if (notation !== 'standard') {
+      throw rangeError('Intl.NumberFormat: notation "' + notation + '" is not supported by this runtime');
+    }
+    const digits = digitOptions(options, resolved, mnfdDefault, mxfdDefault);
+    getOption(options, 'compactDisplay', 'string', ['short', 'long'], 'short');
+
+    // GetBooleanOrStringNumberFormatOption for useGrouping.
+    let useGrouping = options.useGrouping;
+    if (useGrouping === undefined) useGrouping = 'auto';
+    else if (useGrouping === true) useGrouping = 'always';
+    else if (!useGrouping) useGrouping = false;
+    else {
+      useGrouping = String(useGrouping);
+      if (useGrouping === 'true' || useGrouping === 'false') useGrouping = 'auto';
+      else if (!['min2', 'auto', 'always'].includes(useGrouping)) throw rangeError('useGrouping value ' + useGrouping + ' is out of range.');
+    }
+    const signDisplay = getOption(options, 'signDisplay', 'string', ['auto', 'never', 'always', 'exceptZero', 'negative'], 'auto');
+
+    resolved.useGrouping = useGrouping;
+    resolved.notation = notation;
+    resolved.signDisplay = signDisplay;
+    resolved.roundingIncrement = digits.roundingIncrement;
+    resolved.roundingMode = digits.roundingMode;
+    resolved.roundingPriority = digits.roundingPriority;
+    resolved.trailingZeroDisplay = digits.trailingZeroDisplay;
+
+    const render = JSON.stringify(Object.assign({}, resolved, { roundingType: digits.roundingType }));
+    return { resolved, render };
+  }
+
+  // ToPrimitive with the number hint, which the language does not expose by itself.
+  function toPrimitiveNumber(value) {
+    const exotic = value[Symbol.toPrimitive];
+    if (exotic !== undefined && exotic !== null) {
+      const result = exotic.call(value, 'number');
+      if (result === null || (typeof result !== 'object' && typeof result !== 'function')) return result;
+      throw typeError('Cannot convert object to primitive value');
+    }
+    for (const name of ['valueOf', 'toString']) {
+      const method = value[name];
+      if (typeof method === 'function') {
+        const result = method.call(value);
+        if (result === null || (typeof result !== 'object' && typeof result !== 'function')) return result;
+      }
+    }
+    throw typeError('Cannot convert object to primitive value');
+  }
+
+  // ToIntlMathematicalValue: a Number as it is, a BigInt as its digits, a string as its numeric
+  // literal as written -- never through a float.
+  function mathematicalValue(value) {
+    if (value !== null && (typeof value === 'object' || typeof value === 'function')) value = toPrimitiveNumber(value);
+    if (typeof value === 'bigint') return String(value);
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (text === '') return '0';
+      if (/^[+-]?Infinity$/.test(text)) return text;
+      if (/^0[xX][0-9a-fA-F]+$|^0[oO][0-7]+$|^0[bB][01]+$/.test(text)) return String(BigInt(text));
+      if (/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) {
+        // Exact, as long as it is within the range of a double; past it V8 says infinity.
+        return Number.isFinite(Number(text)) ? text : Number(text);
+      }
+      return 'NaN';
+    }
+    // A Number goes over as it is: the Rust side writes its shortest round-trip digits.
+    return Number(value);
+  }
+
+  const numberFormatSlots = new WeakMap();
+
+  function numberFormatSlot(object, method) {
+    const slot = typeof object === 'object' && object !== null ? numberFormatSlots.get(object) : undefined;
+    if (slot === undefined) {
+      throw typeError('Method Intl.NumberFormat.prototype.' + method + ' called on incompatible receiver');
+    }
+    return slot;
+  }
+
+  function formatNumberToParts(slot, value) {
+    return JSON.parse(__intl_number(mathematicalValue(value), slot.render));
+  }
+
+  function formatNumber(slot, value) {
+    let text = '';
+    for (const part of formatNumberToParts(slot, value)) text += part.value;
+    return text;
+  }
+
+  // A function rather than a class: the specification lets NumberFormat be called without new.
+  function NumberFormat(locales, options) {
+    if (new.target === undefined) return new NumberFormat(locales, options);
+    numberFormatSlots.set(this, Object.assign(initializeNumberFormat(locales, options), { bound: undefined }));
+  }
+  Object.defineProperty(NumberFormat, 'length', { value: 0 });
+  Object.defineProperties(NumberFormat.prototype, {
+    format: {
+      configurable: true,
+      enumerable: false,
+      get() {
+        const slot = numberFormatSlot(this, 'format');
+        if (slot.bound === undefined) {
+          const bound = (value) => formatNumber(slot, value);
+          Object.defineProperty(bound, 'name', { value: '' });
+          slot.bound = bound;
+        }
+        return slot.bound;
+      },
+    },
+    formatToParts: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function formatToParts(value) {
+        return formatNumberToParts(numberFormatSlot(this, 'formatToParts'), value);
+      },
+    },
+    resolvedOptions: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function resolvedOptions() {
+        return Object.assign({}, numberFormatSlot(this, 'resolvedOptions').resolved);
+      },
+    },
+    [Symbol.toStringTag]: { configurable: true, value: 'Intl.NumberFormat' },
+  });
+  Object.defineProperty(NumberFormat, 'supportedLocalesOf', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value: function supportedLocalesOf(locales) {
+      return localeList(locales).slice();
+    },
+  });
+
+  // Number.prototype.toLocaleString and BigInt.prototype.toLocaleString delegate to it. The
+  // formatter for no locale and no options is the common case and is built once.
+  let defaultNumberFormat;
+
+  function formatWith(locales, options, value) {
+    if (locales === undefined && options === undefined) {
+      if (defaultNumberFormat === undefined) defaultNumberFormat = new NumberFormat();
+      return defaultNumberFormat.format(value);
+    }
+    return new NumberFormat(locales, options).format(value);
+  }
+
+  function patchNumbers() {
+    // valueOf is thisNumberValue / thisBigIntValue: a TypeError for anything else.
+    const patch = (proto, valueOf) => {
+      const toLocaleString = {
+        toLocaleString(locales, options) {
+          return formatWith(locales, options, valueOf.call(this));
+        },
+      }.toLocaleString;
+      Object.defineProperty(toLocaleString, 'length', { value: 0 });
+      Object.defineProperty(proto, 'toLocaleString', { configurable: true, writable: true, enumerable: false, value: toLocaleString });
+    };
+    patch(Number.prototype, Number.prototype.valueOf);
+    if (typeof BigInt === 'function') patch(BigInt.prototype, BigInt.prototype.valueOf);
+  }
+
   // --- the namespace --------------------------------------------------------
 
   const Intl = {
     DateTimeFormat,
+    NumberFormat,
     supportedValuesOf(key) {
       const text = String(key);
       if (text === 'timeZone') return allZones.slice();
       if (text === 'calendar') return ['gregory'];
       if (text === 'numberingSystem') return ['latn'];
       if (text === 'collation') return [];
-      if (text === 'currency') return [];
+      if (text === 'currency') return JSON.parse(__intl_currencies());
       if (text === 'unit') return [];
       const error = new RangeError('Invalid key: ' + text);
       error.name = 'RangeError';
@@ -377,4 +688,5 @@
 
   globalThis.Intl = Intl;
   patchDate();
+  patchNumbers();
 })();

@@ -274,7 +274,7 @@ pub fn wrap(
                 scoping
                     .root_unresolved_references()
                     .keys()
-                    .any(|key| key.to_string() == *name)
+                    .any(|key| **key == **name)
             })
             .collect()
     };
@@ -309,8 +309,10 @@ pub fn wrap(
             match crate::resolve::resolve_require(path, spec) {
                 Ok(target) => target,
                 // Declared optional by the package that wrote it: nothing is installed for it and
-                // nothing is linked, because the require is allowed to fail.
-                Err(reason) if optional(spec) => {
+                // nothing is linked, because the require is allowed to fail. A '#name' the package's
+                // imports do not define is the same: no install can supply it, so the require throws
+                // ERR_PACKAGE_IMPORT_NOT_DEFINED where it is written.
+                Err(reason) if optional(spec) || spec.starts_with('#') => {
                     if !absent.iter().any(|entry: &(String, String)| &entry.0 == spec) {
                         absent.push((spec.clone(), reason));
                     }

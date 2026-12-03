@@ -46,21 +46,21 @@ pub fn heap_from_env() -> usize {
             if let Some(bytes) = megabytes(value) {
                 return bytes;
             }
-        } else if arg == "--max-old-space-size" {
-            if let Some(bytes) = args.next().as_deref().and_then(megabytes) {
-                return bytes;
-            }
-        }
-    }
-    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_BYTES") {
-        if let Some(bytes) = text.trim().parse::<usize>().ok().filter(|bytes| *bytes > 0) {
+        } else if arg == "--max-old-space-size"
+            && let Some(bytes) = args.next().as_deref().and_then(megabytes)
+        {
             return bytes;
         }
     }
-    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_MB") {
-        if let Some(bytes) = megabytes(text.trim()) {
-            return bytes;
-        }
+    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_BYTES")
+        && let Some(bytes) = text.trim().parse::<usize>().ok().filter(|bytes| *bytes > 0)
+    {
+        return bytes;
+    }
+    if let Ok(text) = std::env::var("XMAS_MAX_HEAP_MB")
+        && let Some(bytes) = megabytes(text.trim())
+    {
+        return bytes;
     }
     DEFAULT_HEAP
 }
@@ -355,20 +355,22 @@ impl Driver {
                 break;
             }
             jobs += 1;
-            if jobs % CLOCK_EVERY == 0 && started.elapsed() >= SLICE {
+            if jobs.is_multiple_of(CLOCK_EVERY) && started.elapsed() >= SLICE {
                 break;
             }
         }
 
         let now = Instant::now();
-        if let Some(when) = self.host.timers.next_deadline() {
-            if when <= now {
-                let late = now.saturating_duration_since(when).as_micros() as f64;
-                self.notice_us = self.notice_us.max(late);
-            }
+        if let Some(when) = self.host.timers.next_deadline()
+            && when <= now
+        {
+            let late = now.saturating_duration_since(when).as_micros() as f64;
+            self.notice_us = self.notice_us.max(late);
         }
         // Results coming back from host async work must be settled on this thread (resolve needs &mut Js)
         let settled = self.host.pending.drain(&mut self.context)?;
+        // Signals that arrived are emitted on process here, on the thread that owns the realm.
+        let settled = settled + self.host.signals.deliver(&mut self.context)?;
         let timers = self.host.timers.fire_due(now, &mut self.context)?;
         // The realm's own sockets: run their futures, then let the realm answer what they posted.
         // Last, so a handler that answers immediately is already waiting when its connection next
@@ -397,7 +399,15 @@ impl Driver {
                 Some(when) => {
                     let wait = when.saturating_duration_since(Instant::now());
                     if wait > Duration::ZERO {
-                        smol::Timer::after(wait).await;
+                        // A signal or a finished host job is not kept waiting for the timer.
+                        let pending = self.host.pending.clone();
+                        future::or(
+                            async move {
+                                smol::Timer::after(wait).await;
+                            },
+                            async move { pending.wait().await },
+                        )
+                        .await;
                     }
                 }
                 // A listed socket is not idle: wait for its next byte, or for host work to land.
@@ -428,7 +438,14 @@ impl Driver {
                 Some(when) => {
                     let wait = when.saturating_duration_since(Instant::now());
                     if wait > Duration::ZERO {
-                        std::thread::sleep(wait);
+                        // A signal or a finished host job is not kept waiting for the timer.
+                        let pending = self.host.pending.clone();
+                        smol::block_on(future::or(
+                            async move {
+                                smol::Timer::after(wait).await;
+                            },
+                            async move { pending.wait().await },
+                        ));
                     }
                 }
                 None if self.host.bridge.has_work() => {

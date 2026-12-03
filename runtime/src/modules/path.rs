@@ -809,7 +809,7 @@ pub fn install(driver: &mut Driver) -> std::result::Result<(), String> {
         let context = driver.context();
         context
             .define_function(&global, "__path_sep", 0, |_: &mut Scope<'_>| {
-                text(&MAIN_SEPARATOR.to_string())
+                text(std::path::MAIN_SEPARATOR_STR)
             })
             .map_err(|error| format!("__path_sep: {error}"))?;
     }

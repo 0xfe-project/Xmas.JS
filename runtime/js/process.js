@@ -163,6 +163,58 @@
     __process_write('stderr', '(Warning) ' + text + '\n');
   };
 
+  // Signals. A signal with a listener is caught and emitted here as (name, number); the first
+  // listener for it installs the handler and the last one to go puts the default back, so SIGTERM
+  // with nobody listening still ends the process. Listening does not keep the loop alive.
+  const signals = JSON.parse(__process_signals());
+  const watching = new Set();
+  const base = EE.prototype;
+  const isSignal = (name) => typeof name === 'string' && Object.prototype.hasOwnProperty.call(signals, name);
+  const startWatching = (name) => {
+    if (!isSignal(name) || watching.has(name)) return;
+    const reason = __process_signal_watch(signals[name]);
+    if (reason) {
+      // What Node throws for SIGKILL and SIGSTOP, which no process can catch.
+      const error = new Error('uv_signal_start ' + reason);
+      if (reason === 'EINVAL') error.errno = -22;
+      error.code = reason;
+      error.syscall = 'uv_signal_start';
+      throw error;
+    }
+    watching.add(name);
+  };
+  const stopIfIdle = (name) => {
+    if (!watching.has(name) || base.listenerCount.call(process, name) > 0) return;
+    watching.delete(name);
+    __process_signal_unwatch(signals[name]);
+  };
+  // on and once both end up in addListener, and off in removeListener.
+  process.addListener = function (name, listener) {
+    startWatching(name);
+    return base.addListener.call(this, name, listener);
+  };
+  process.prependListener = function (name, listener) {
+    startWatching(name);
+    return base.prependListener.call(this, name, listener);
+  };
+  process.removeListener = function (name, listener) {
+    base.removeListener.call(this, name, listener);
+    stopIfIdle(name);
+    return this;
+  };
+  process.removeAllListeners = function (name) {
+    base.removeAllListeners.call(this, name);
+    for (const signal of [...watching]) stopIfIdle(signal);
+    return this;
+  };
+  globalThis.__process_signal_emit = (name, number) => {
+    try {
+      process.emit(name, name, number);
+    } catch (error) {
+      report(error);
+    }
+  };
+
   globalThis.process = process;
   // Node and Bun both put `global` on the global object, and packages from before `globalThis`
   // reach for it. It is the same object; a package that writes `global.x` means this.

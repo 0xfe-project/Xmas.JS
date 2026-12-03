@@ -9,6 +9,7 @@
 //! system certificate store is read and no C compiler is needed to build it.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +20,8 @@ use trillium_client::{Client, Method};
 use trillium_rustls::RustlsConfig;
 use trillium_smol::ClientConfig as TcpClient;
 
+use crate::host::tls::{self, ClientOptions};
+
 /// How many redirects fetch follows before giving up, the same limit the web platform sets.
 const MAX_REDIRECTS: usize = 20;
 
@@ -28,6 +31,10 @@ pub const ABORTED: &str = "The operation was aborted";
 thread_local! {
     /// Built on the first request of a thread. A thread that never fetches never builds it.
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+    /// Clients for requests that brought their own TLS options (a `ca`, a client certificate, or
+    /// `rejectUnauthorized: false`), one per distinct set, so each keeps a pool of its own and
+    /// never hands its connections to a request that asked for verification.
+    static CUSTOM: RefCell<HashMap<ClientOptions, Client>> = RefCell::new(HashMap::new());
 }
 
 /// What one request asks for.
@@ -36,6 +43,9 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
+    /// TLS options for this request. The default is the shared client: web roots, no client
+    /// certificate.
+    pub tls: ClientOptions,
 }
 
 /// What came back. The body is a stream: the caller reads it at its own speed.
@@ -55,12 +65,10 @@ pub struct Response {
 /// runtime opened, and a file `fetch` was asked for by `file:` URL. Both are read the same way,
 /// so nothing above this type has to know which one it got.
 pub enum Body {
-    Received(ResponseBody<'static>),
+    /// Boxed: a `ResponseBody` is some 550 bytes, and every `Body` would otherwise be that big.
+    Received(Box<ResponseBody<'static>>),
     /// Read whole when the response is made: a file has a length, and `fetch` answers with one.
-    Bytes {
-        bytes: Vec<u8>,
-        at: usize,
-    },
+    Bytes { bytes: Vec<u8>, at: usize },
 }
 
 impl Body {
@@ -129,12 +137,23 @@ fn tls() -> Arc<TlsClient> {
     )
 }
 
-fn client() -> Client {
-    CLIENT.with(|slot| {
-        slot.borrow_mut()
-            .get_or_insert_with(|| Client::new(RustlsConfig::new(tls(), TcpClient::default())))
-            .clone()
-    })
+fn client(options: &ClientOptions) -> Result<Client, String> {
+    if options.is_default() {
+        return Ok(CLIENT.with(|slot| {
+            slot.borrow_mut()
+                .get_or_insert_with(|| Client::new(RustlsConfig::new(tls(), TcpClient::default())))
+                .clone()
+        }));
+    }
+    if let Some(client) = CUSTOM.with(|clients| clients.borrow().get(options).cloned()) {
+        return Ok(client);
+    }
+    let client = Client::new(RustlsConfig::new(
+        tls::client_config(options)?,
+        TcpClient::default(),
+    ));
+    CUSTOM.with(|clients| clients.borrow_mut().insert(options.clone(), client.clone()));
+    Ok(client)
 }
 
 /// Send one request, following redirects when asked.
@@ -173,7 +192,7 @@ pub async fn send(
             url::Url::parse(&url).map_err(|error| format!("Failed to parse URL: {error}"))?;
         let method_value =
             Method::try_from(method.as_str()).map_err(|_| format!("Invalid method {method}"))?;
-        let mut conn = client().build_conn(method_value, parsed.clone());
+        let mut conn = client(&request.tls)?.build_conn(method_value, parsed.clone());
         for (name, value) in &headers {
             conn = conn.with_request_header(name.clone(), value.clone());
         }
@@ -189,36 +208,36 @@ pub async fn send(
         let status_text = status.canonical_reason().to_string();
         let response_headers = collect(conn.response_headers());
 
-        if follow && matches!(code, 301 | 302 | 303 | 307 | 308) {
-            if let Some(location) = header(&response_headers, "location") {
-                hops += 1;
-                if hops > MAX_REDIRECTS {
-                    return Err("redirect count exceeded".to_string());
-                }
-                let next = parsed
-                    .join(&location)
-                    .map_err(|error| format!("invalid redirect location: {error}"))?;
-                // 303 always turns into a GET; 301 and 302 do the same for a POST, which is
-                // what every browser does and what the fetch specification says.
-                if code == 303 || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post"))
-                {
-                    method = "GET".to_string();
-                    body = None;
-                    headers.retain(|(name, _)| {
-                        !name.eq_ignore_ascii_case("content-type")
-                            && !name.eq_ignore_ascii_case("content-length")
-                    });
-                }
-                if next.origin() != parsed.origin() {
-                    headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
-                }
-                if cancel.load(Ordering::Relaxed) {
-                    return Err(ABORTED.to_string());
-                }
-                redirected = true;
-                url = next.to_string();
-                continue;
+        if follow
+            && matches!(code, 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = header(&response_headers, "location")
+        {
+            hops += 1;
+            if hops > MAX_REDIRECTS {
+                return Err("redirect count exceeded".to_string());
             }
+            let next = parsed
+                .join(&location)
+                .map_err(|error| format!("invalid redirect location: {error}"))?;
+            // 303 always turns into a GET; 301 and 302 do the same for a POST, which is
+            // what every browser does and what the fetch specification says.
+            if code == 303 || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post")) {
+                method = "GET".to_string();
+                body = None;
+                headers.retain(|(name, _)| {
+                    !name.eq_ignore_ascii_case("content-type")
+                        && !name.eq_ignore_ascii_case("content-length")
+                });
+            }
+            if next.origin() != parsed.origin() {
+                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ABORTED.to_string());
+            }
+            redirected = true;
+            url = next.to_string();
+            continue;
         }
 
         let encoding = Encoding::of(&response_headers);
@@ -237,7 +256,7 @@ pub async fn send(
             url: if redirected { url } else { original },
             redirected,
             encoding,
-            body: Body::Received(body),
+            body: Body::Received(Box::new(body)),
         });
     }
 }
@@ -383,6 +402,7 @@ mod tests {
                 url: format!("http://127.0.0.1:{port}/"),
                 headers: Vec::new(),
                 body: None,
+                tls: Default::default(),
             };
             let cancel = Arc::new(AtomicBool::new(false));
             let response = send(request, true, cancel).await.expect("response");
@@ -440,6 +460,7 @@ mod tests {
                     url: format!("http://127.0.0.1:{port}/"),
                     headers: Vec::new(),
                     body: None,
+                    tls: Default::default(),
                 };
                 let cancel = Arc::new(AtomicBool::new(false));
                 let response = send(request, true, cancel).await.expect("response");
@@ -496,6 +517,7 @@ mod tests {
             url: format!("http://127.0.0.1:{port}/"),
             headers: Vec::new(),
             body: None,
+            tls: Default::default(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let response = smol::block_on(send(request, true, cancel)).expect("response");
