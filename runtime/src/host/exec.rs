@@ -13,6 +13,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::host::Env;
+
 /// How long the watcher sleeps between checks. `Child::wait` would hold the child for as long as
 /// it runs, and holding it is exactly what would keep `kill` from taking the lock; so it polls a
 /// child that is already running as fast as one process exits.
@@ -256,6 +258,33 @@ fn join(reader: std::thread::JoinHandle<Vec<u8>>) -> Vec<u8> {
     reader.join().unwrap_or_default()
 }
 
+/// The environment a child runs with, from the JSON JS sends.
+///
+/// `null` (or nothing) means the caller passed no `env`, so the child gets `current`: this
+/// runtime's `process.env` as JS sees it now, writes included. An object is the whole environment
+/// and replaces ours, which is Node's meaning; `{}` is an empty one. Values must be strings (JS
+/// turns them into strings first, as Node does).
+pub fn environment(json: &str, current: &Env) -> Result<Vec<(String, String)>, String> {
+    let value: serde_json::Value = if json.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(json).map_err(|error| format!("environment: {error}"))?
+    };
+    let object = match value {
+        serde_json::Value::Null => return Ok(current.all()),
+        serde_json::Value::Object(object) => object,
+        _ => return Err("environment: expected an object".to_string()),
+    };
+    let mut entries = Vec::with_capacity(object.len());
+    for (name, value) in object {
+        match value {
+            serde_json::Value::String(value) => entries.push((name, value)),
+            _ => return Err(format!("environment: {name} is not a string")),
+        }
+    }
+    Ok(entries)
+}
+
 /// Build the command and start it, with the three standard streams set up as asked.
 fn start(
     recipe: Recipe<'_>,
@@ -277,6 +306,11 @@ fn start(
     if let Some(dir) = cwd {
         builder.current_dir(dir);
     }
+    // `env` is the child's whole environment, never an addition to ours: without the clear,
+    // `Command` would hand the child everything this process holds (tokens, keys) underneath what
+    // the caller asked for. "Inherit" is resolved by the caller into the full list, see
+    // [`environment`].
+    builder.env_clear();
     for (name, value) in env {
         builder.env(name, value);
     }
