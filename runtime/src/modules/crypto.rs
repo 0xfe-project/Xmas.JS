@@ -1,7 +1,7 @@
-//! crypto: the non-subtle half so far (hash, hmac, random numbers, uuid).
+//! crypto: hash, hmac, random numbers, uuid, AES-256-GCM, and the Web Crypto layer on top
+//! (`crypto.subtle`: digest and HMAC, in runtime/js/crypto.js; see runtime/docs/webcrypto.md).
 //!
-//! WebCrypto's subtle is another big chunk (the old 3412 lines); it waits until this layer
-//! is stable and then migrates separately. Digest state stays in Rust's table and JS only
+//! Digest state stays in Rust's table and JS only
 //! holds an id, so each update crosses the bridge with just its own bytes, the way Node's
 //! streaming semantics want, and no chunk is accumulated in JS.
 
@@ -483,6 +483,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "getRandomValues",
         "timingSafeEqual",
         "webcrypto",
+        "subtle",
         "createCipheriv",
         "createDecipheriv",
         "getCiphers",

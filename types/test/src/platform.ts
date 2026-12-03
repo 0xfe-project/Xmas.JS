@@ -16,28 +16,29 @@ import { setTimeout as st, clearTimeout as ct } from "node:timers";
 import { setImmediate as si } from "timers";
 import { setTimeout as sleep, setInterval as every, scheduler } from "node:timers/promises";
 import { setImmediate as nextTick } from "timers/promises";
-import cryptoDefault, { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID, randomInt, timingSafeEqual, hash, getCiphers, webcrypto, getRandomValues, randomFillSync } from "node:crypto";
+import cryptoDefault, { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID, randomInt, timingSafeEqual, hash, getCiphers, webcrypto, getRandomValues, randomFillSync, subtle } from "node:crypto";
 import { createHash as createHash2 } from "crypto";
 
 // ---- globals: timers
-const handle: number = setTimeout((a: number, b: string) => void [a, b], 10, 1, "x");
+const handle: XmasTimeout = setTimeout((a: number, b: string) => void [a, b], 10, 1, "x");
 clearTimeout(handle);
+clearTimeout(+handle);
 clearTimeout(null);
 clearInterval(setInterval(() => {}, 5));
-const imm: number = setImmediate(() => {});
-clearTimeout(imm);
-queueMicrotask(() => {});
-// @ts-expect-error: there is no clearImmediate in Xmas.JS
+const imm: XmasImmediate = setImmediate(() => {});
 clearImmediate(imm);
-// @ts-expect-error: handles are numbers, not Timeout objects
-setTimeout(() => {}, 1).unref();
-const h2: number = st(() => {}, 1);
+queueMicrotask(() => {});
+const refd: boolean = setTimeout(() => {}, 1).unref().ref().refresh().hasRef();
+handle.close();
+// @ts-expect-error: an Immediate has no refresh()
+imm.refresh();
+const h2: XmasTimeout = st(() => {}, 1);
 ct(h2);
 si(() => {});
 
 // ---- timers/promises
 async function timersPromises(signal: AbortSignal) {
-    const v: string = await sleep(10, "done", { signal });
+    const v: string = await sleep(10, "done", { signal, ref: false });
     await nextTick();
     await scheduler.wait(5);
     await scheduler.yield();
@@ -83,14 +84,24 @@ cryptoDefault.createHash("sha512");
 createHash2("sha1");
 // @ts-expect-error: only aes-256-gcm is implemented
 createCipheriv("aes-128-cbc", key, iv);
-// @ts-expect-error: there is no subtle crypto
-webcrypto.subtle;
+const sha: Promise<ArrayBuffer> = webcrypto.subtle.digest("SHA-256", new Uint8Array(3));
+const sameSubtle: boolean = subtle === crypto.subtle;
 // globals
 crypto.getRandomValues(new Uint8Array(16));
 crypto.randomUUID();
 crypto.createHash("md5").update("x").digest("base64");
-// @ts-expect-error: globalThis.crypto has no subtle
-crypto.subtle;
+crypto.subtle.digest({ name: "sha-1" }, new DataView(new ArrayBuffer(4)));
+const isCrypto: boolean = crypto instanceof Object && webcrypto.subtle instanceof Object;
+async function hmac(): Promise<boolean> {
+    const k: CryptoKey = await crypto.subtle.importKey("raw", new Uint8Array(4), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    const sig: ArrayBuffer = await crypto.subtle.sign("HMAC", k, new Uint8Array(1));
+    const jwk: JsonWebKey = await crypto.subtle.exportKey("jwk", k);
+    return crypto.subtle.verify("HMAC", k, sig, new Uint8Array(1));
+}
+// @ts-expect-error: digest needs data
+crypto.subtle.digest("SHA-256");
+// @ts-expect-error: SubtleCrypto is not constructible
+new SubtleCrypto();
 // @ts-expect-error: Crypto is not constructible
 new Crypto();
 

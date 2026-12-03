@@ -20,6 +20,20 @@
   const bytesOf = (base64) => new Uint8Array(__text_to_bytes(base64, 'base64'));
   const textOf = (bytes) => new TextDecoder().decode(bytes);
 
+  // The `env` option as the host takes it. No `env` sends null, which the host reads as "the
+  // current process.env" (JS writes included), Node's default. An object is the child's whole
+  // environment: nothing of this process's is added underneath, so `{}` is an empty one. As in
+  // Node, undefined values are left out and every other value becomes a string.
+  function encodeEnv(env) {
+    if (env === undefined || env === null) return 'null';
+    const entries = {};
+    for (const name in env) {
+      const value = env[name];
+      if (value !== undefined) entries[name] = String(value);
+    }
+    return JSON.stringify(entries);
+  }
+
   function typeError(message) {
     return new TypeError(message);
   }
@@ -126,7 +140,7 @@
       ? [String(command)].concat(arguments_.map(String)).join(' ')
       : String(command);
     const cwd = settings.cwd === undefined ? '' : String(settings.cwd);
-    const env = JSON.stringify(settings.env || {});
+    const env = encodeEnv(settings.env);
     child._id = id;
     child.spawnfile = String(command);
     child.spawnargs = throughShell ? [line] : [String(command)].concat(arguments_.map(String));
@@ -295,7 +309,7 @@
   function capture(command, args, options, throughShell) {
     const settings = options || {};
     const cwd = settings.cwd === undefined ? '' : String(settings.cwd);
-    const env = JSON.stringify(settings.env || {});
+    const env = encodeEnv(settings.env);
     const maxBuffer = settings.maxBuffer === undefined ? 1024 * 1024 : Number(settings.maxBuffer);
     const line = throughShell
       ? [String(command)].concat((args || []).map(String)).join(' ')

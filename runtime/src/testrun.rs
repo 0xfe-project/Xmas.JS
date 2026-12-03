@@ -99,6 +99,34 @@ fn try_run(path: &Path, options: &Options, host: Host) -> Result<FileResult, Str
     crate::modules::testing::install(&mut driver)?;
     driver.eval("__xmas_test_globals()")?;
     crate::entry::evaluate_file(&mut driver, &absolute)?;
+    // evaluate_file turns the loop once. A file with a top-level await -- a realm evaluated at the
+    // top, a fixture read from disk -- is still part-way through its body then, and the tests it
+    // declares after the await do not exist yet: starting the run here would run none of them, and
+    // leave the rest of the body running under a run that has already reported.
+    //
+    // Bounded by the per-test timeout: no test is running yet to carry one, and a top-level await on
+    // something that never comes while an interval keeps the loop busy would otherwise hold the run
+    // for good.
+    let loading = std::time::Instant::now() + std::time::Duration::from_millis(options.timeout_ms);
+    let loaded = turn_until(&mut driver, |driver| {
+        if entry_loaded(driver)? {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= loading {
+            return Err(format!(
+                "{}: the file did not finish loading within {}ms: its top-level await is still waiting",
+                path.display(),
+                options.timeout_ms
+            ));
+        }
+        Ok(false)
+    })?;
+    if !loaded {
+        return Err(format!(
+            "{}: the file never finished loading: its top-level await never settled",
+            path.display()
+        ));
+    }
     let settings = serde_json::json!({
         "timeout": options.timeout_ms,
         "bail": options.bail,
@@ -106,7 +134,10 @@ fn try_run(path: &Path, options: &Options, host: Host) -> Result<FileResult, Str
     });
     let quoted = serde_json::to_string(&settings.to_string()).map_err(|error| error.to_string())?;
     driver.eval(&format!("__xmas_test_start({quoted})"))?;
-    wait_for_result(&mut driver)?;
+    turn_until(&mut driver, |driver| {
+        let value = driver.eval("globalThis.__xmas_test_result")?;
+        Ok(crate::testkit::text_of(&value).is_some())
+    })?;
     let value = driver.eval("globalThis.__xmas_test_result")?;
     let Some(text) = crate::testkit::text_of(&value) else {
         return Err("the tests did not finish: something never settled".into());
@@ -167,30 +198,78 @@ pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
     total.fail == 0 && broken == 0
 }
 
-/// Turn the realm until the framework has left its summary. Not until the realm is idle: a timer
-/// the test file left running (an interval nobody cleared, a long timeout) would hold every file
-/// for as long as it is pending.
-fn wait_for_result(driver: &mut crate::driver::Driver) -> Result<(), String> {
+/// Whether the test file's own evaluation has finished. The entry's bootstrap sets
+/// `__xmas_entry` once the import of the file has settled, top-level await included; a body that
+/// threw arrives as a rejection nothing handles, and is the file's error.
+fn entry_loaded(driver: &mut crate::driver::Driver) -> Result<bool, String> {
+    let mut rejections = driver.take_rejections();
+    if !rejections.is_empty() {
+        return Err(format!("the file threw while it was evaluated: {}", rejections.remove(0)));
+    }
+    let value = driver.eval("globalThis.__xmas_entry !== undefined")?;
+    Ok(matches!(value, quickjs_oxide::engine::api::core::Value::Bool(true)))
+}
+
+/// Turn the realm until `done` says so, answering true; false once there is nothing left that
+/// could make it true.
+///
+/// Not until the realm is idle: a timer the test file left running (an interval nobody cleared, a
+/// long timeout) would hold every file for as long as it is pending.
+///
+/// "Nothing left" counts every source of progress the driver has: jobs, timers, host work in
+/// flight, and the realm's own sockets. The last one is what an in-process server (and a fetch of
+/// it) lives on; leaving it out reads a realm that is still answering a request as one that has
+/// stopped.
+fn turn_until(
+    driver: &mut crate::driver::Driver,
+    mut done: impl FnMut(&mut crate::driver::Driver) -> Result<bool, String>,
+) -> Result<bool, String> {
     use std::time::{Duration, Instant};
     loop {
         let slice = driver.slice()?;
-        let value = driver.eval("globalThis.__xmas_test_result")?;
-        if crate::testkit::text_of(&value).is_some() {
-            return Ok(());
+        if done(driver)? {
+            return Ok(true);
         }
         let pending = driver.runtime().is_job_pending().map_err(|error| format!("{error}"))?;
-        if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 {
+        if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
             continue;
+        }
+        let sockets = driver.host.bridge.has_work();
+        let outstanding = driver.host.pending.outstanding() > 0;
+        // An unref'd timer alone does not keep the realm going, as in the main loop.
+        if !driver.host.timers.has_ref() && !sockets && !outstanding {
+            return Ok(false);
         }
         match driver.host.timers.next_deadline() {
             Some(when) => {
-                let wait = when.saturating_duration_since(Instant::now());
-                if wait > Duration::ZERO {
-                    std::thread::sleep(wait.min(Duration::from_millis(5)));
+                // Capped, so `done` is asked again often; woken early by host work landing or a
+                // socket becoming ready, so neither waits on the cap.
+                let wait = when.saturating_duration_since(Instant::now()).min(Duration::from_millis(5));
+                if wait.is_zero() {
+                    continue;
+                }
+                if sockets || outstanding {
+                    let bridge = driver.host.bridge.clone();
+                    let host_work = driver.host.pending.clone();
+                    smol::block_on(smol::future::or(
+                        async move {
+                            smol::Timer::after(wait).await;
+                        },
+                        async move {
+                            if sockets {
+                                bridge.wait(&host_work).await;
+                            } else {
+                                host_work.wait().await;
+                            }
+                        },
+                    ));
+                } else {
+                    std::thread::sleep(wait);
                 }
             }
-            None if driver.host.pending.outstanding() > 0 => driver.host.pending.wait_blocking(),
-            None => return Ok(()),
+            None if sockets => smol::block_on(driver.host.bridge.wait(&driver.host.pending)),
+            None if outstanding => driver.host.pending.wait_blocking(),
+            None => return Ok(false),
         }
     }
 }

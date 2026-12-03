@@ -15,7 +15,9 @@ pub mod modules;
 pub mod net;
 pub mod pending;
 pub mod server;
+pub mod signal;
 pub mod timer;
+pub mod tls;
 pub mod websocket;
 
 pub use bridge::Bridge;
@@ -27,6 +29,7 @@ pub use modules::{Loader, Module, Modules};
 pub use net::Net;
 pub use pending::{Job, Payload, Pending, Reply, Settle};
 pub use server::Server;
+pub use signal::Signals;
 pub use timer::{PromiseSlot, TimerCallback, TimerId, Timers, sleep};
 
 use quickjs_oxide::engine::api::core::{Host as EngineHostTrait, Stream};
@@ -47,6 +50,8 @@ pub struct Host {
     /// The realm's own async work (connections, accept loops) and the events it posts for the
     /// loop to answer. Realm-thread-local, like everything else here.
     pub bridge: Bridge,
+    /// The process signals this realm listens to, and the ones that arrived for it.
+    pub signals: Signals,
 }
 
 impl Default for Host {
@@ -66,6 +71,7 @@ impl Host {
     }
 
     pub fn with_console(console: Console) -> Self {
+        let pending = Pending::new();
         Host {
             clock: Clock::new(),
             console,
@@ -74,7 +80,8 @@ impl Host {
             net: Net,
             timers: Timers::new(),
             modules: Modules::new(),
-            pending: Pending::new(),
+            signals: Signals::new(pending.waker()),
+            pending,
             realms: crate::modules::realm::Realms::default(),
             bridge: Bridge::new(),
         }
