@@ -210,7 +210,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
-                        let real = smol::fs::canonicalize(path)
+                        let real = crate::paths::canonicalize_async(path)
                             .await
                             .map_err(|error| describe(&error))?;
                         Ok(Payload::Text(real.to_string_lossy().into_owned()))
@@ -543,7 +543,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__fs_realpath_sync",
                 1,
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
-                    match std::fs::canonicalize(&path) {
+                    match crate::paths::canonicalize(&path) {
                         Ok(real) => Ok(text_value(&real.to_string_lossy())),
                         Err(error) => Err(throw(scope, &describe(&error))),
                     }

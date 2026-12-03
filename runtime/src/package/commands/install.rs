@@ -389,10 +389,10 @@ pub fn link_workspaces() -> Result<Vec<CompactString>> {
             ),
             None => Path::new("node_modules").join(package.name.as_str()),
         };
-        let target = std::fs::canonicalize(&package.dir)?;
+        let target = crate::paths::canonicalize(&package.dir)?;
 
         if let Ok(existing) = std::fs::read_link(&link) {
-            if std::fs::canonicalize(&link).ok().as_ref() == Some(&target) {
+            if crate::paths::canonicalize(&link).ok().as_ref() == Some(&target) {
                 linked.push(package.name);
                 continue;
             }

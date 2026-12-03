@@ -38,7 +38,7 @@ pub fn serve_app(addr: &str, workers: usize, entry: &Path) -> Result<Server, Str
 /// sees [xmas, main.ts, --port, 1].
 pub fn run_file(path: &Path) -> Result<(), String> {
     let mut driver = build("")?;
-    let path = std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let path = crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     evaluate_file(&mut driver, &path)?;
     driver.run_until_idle_blocking()?;
     let rejected = driver.take_rejections();
@@ -212,9 +212,9 @@ pub fn resolve_handler(driver: &mut Driver, namespace: Value) -> Result<(), Stri
 /// The entry's own path, as the module specifier it is registered under. Forward slashes only: a
 /// specifier is a string in JS, and a backslash there is an escape.
 fn specifier(path: &Path) -> Result<String, String> {
-    let absolute = std::fs::canonicalize(path)
+    let absolute = crate::paths::canonicalize(path)
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    let text = absolute.to_string_lossy().replace('\\', "/");
+    let text = crate::paths::specifier(&absolute);
     if text.contains('\'') {
         return Err(format!("the entry path must not contain a quote: {text}"));
     }
