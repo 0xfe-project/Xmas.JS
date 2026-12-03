@@ -111,8 +111,10 @@
       return this;
     }
 
+    // The command's whole environment, as `$({env})` sets it: not added to `$.env` or to this
+    // process's. Spread `process.env` in to keep it: `.env({ ...process.env, FOO: '1' })`.
     env(environment) {
-      this._options.env = Object.assign({}, this._options.env, environment);
+      this._options.env = environment;
       return this;
     }
 
@@ -207,20 +209,52 @@
 
   // ---------- running one line ----------
 
+  // What `$.env` is until a script sets it: process.env itself, live, as in zx.
+  function processEnv() {
+    return typeof process === 'object' && process !== null && process.env !== undefined
+      ? process.env
+      : undefined;
+  }
+
+  // The child's whole environment, as the JSON the host takes. zx's meaning: `$.env`,
+  // `$({env})` and `.env()` each replace the environment rather than add to it, and the default is
+  // process.env (JS writes included). Nothing of this process's environment is put underneath an
+  // `env` that leaves it out. Undefined values are dropped and the rest become strings, as in Node.
   function environment(preset, options) {
-    const merged = Object.assign({}, preset.env, options.env);
-    if (options.preferLocal === false || preset.preferLocal === false) return merged;
+    let chosen = options.env !== undefined ? options.env : preset.env;
+    if (chosen === undefined || chosen === null) chosen = processEnv();
+    // No process object at all: the host's null is the current environment.
+    if (chosen === undefined || chosen === null) return 'null';
+    const merged = {};
+    for (const name in chosen) {
+      const value = chosen[name];
+      if (value !== undefined) merged[name] = String(value);
+    }
+    if (options.preferLocal === false || preset.preferLocal === false) return JSON.stringify(merged);
     // zx's preferLocal: node_modules/.bin of the working directory first on PATH.
     const directory = options.cwd !== undefined ? String(options.cwd) : preset.cwd;
-    if (!directory) return merged;
+    if (!directory) return JSON.stringify(merged);
     const local = directory.replace(/\/+$/, '') + '/node_modules/.bin';
-    const existing = merged.PATH !== undefined ? merged.PATH : merged.Path;
-    if (existing !== undefined && String(existing).split(WINDOWS ? ';' : ':')[0] === local) return merged;
     const separator = WINDOWS ? ';' : ':';
-    const current = existing !== undefined ? separator + String(existing) : '';
-    const key = merged.PATH !== undefined || WINDOWS || merged.Path === undefined ? 'PATH' : 'Path';
-    merged[key] = local + current;
-    return merged;
+    // Windows names are case-blind, and its environment usually spells it Path: every spelling is
+    // folded into one PATH so the child does not get two that disagree.
+    let key = merged.PATH !== undefined || merged.Path === undefined ? 'PATH' : 'Path';
+    let existing = merged[key];
+    if (WINDOWS) {
+      for (const name of Object.keys(merged)) {
+        if (name.toUpperCase() === 'PATH') {
+          if (existing === undefined) existing = merged[name];
+          delete merged[name];
+        }
+      }
+      key = 'PATH';
+    }
+    if (existing !== undefined && String(existing).split(separator)[0] === local) {
+      merged[key] = existing;
+      return JSON.stringify(merged);
+    }
+    merged[key] = existing !== undefined ? local + separator + String(existing) : local;
+    return JSON.stringify(merged);
   }
 
   async function run(job) {
@@ -235,7 +269,7 @@
     const env = environment(preset, options);
     const input = inputOf(options.input !== undefined ? options.input : preset.input);
 
-    __exec_spawn(id, command, cwd, JSON.stringify(env), input !== undefined);
+    __exec_spawn(id, command, cwd, env, input !== undefined);
 
     let timedOut = false;
     let timer = 0;
@@ -306,7 +340,7 @@
     const cwd = options.cwd === undefined ? (preset.cwd === null ? '' : String(preset.cwd)) : String(options.cwd);
     const env = environment(preset, options);
     const input = inputOf(options.input !== undefined ? options.input : preset.input);
-    const report = JSON.parse(__exec_capture(command, cwd, JSON.stringify(env), input));
+    const report = JSON.parse(__exec_capture(command, cwd, env, input));
     const output = new ProcessOutput(
       new TextDecoder().decode(bytesOf(report.stdout)),
       new TextDecoder().decode(bytesOf(report.stderr)),
@@ -327,7 +361,8 @@
 
   const DEFAULTS = {
     cwd: null,
-    env: {},
+    // undefined is "process.env, live": see processEnv.
+    env: undefined,
     verbose: true,
     quiet: false,
     nothrow: false,
@@ -374,7 +409,10 @@
     const writable = ['cwd', 'env', 'verbose', 'quiet', 'nothrow', 'timeout', 'prefix', 'postfix', 'preferLocal', 'halt', 'input'];
     for (const name of writable) {
       Object.defineProperty(tag, name, {
-        get() { return preset[name]; },
+        get() {
+          if (name === 'env' && (preset.env === undefined || preset.env === null)) return processEnv();
+          return preset[name];
+        },
         set(value) { preset[name] = name === 'timeout' ? presetTimeout(value) : value; },
         enumerable: true,
       });
@@ -434,7 +472,7 @@
   // running while that promise is pending sees these settings too, which is the one difference from
   // zx's within (it has AsyncLocalStorage, this runtime does not).
   function within(callback) {
-    const saved = { cwd: $.cwd, env: Object.assign({}, $.env), verbose: $.verbose, quiet: $.quiet };
+    const saved = { cwd: $.cwd, env: $.env, verbose: $.verbose, quiet: $.quiet };
     const restore = () => {
       $.cwd = saved.cwd;
       $.env = saved.env;

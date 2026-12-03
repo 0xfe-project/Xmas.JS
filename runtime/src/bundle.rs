@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rolldown::{Bundler, BundlerOptions, InputItem, OutputFormat};
+use rolldown::{Bundler, BundlerOptions, InputItem, OutputFormat, Platform};
 
 /// Bundle the entry module at `entry` and write `main.js` to `out_dir`.
 /// Returns the path to the written file and its content as bytes.
@@ -45,6 +45,9 @@ async fn async_bundle(entry: &Path, out_dir: &Path) -> Result<(PathBuf, Vec<u8>)
         external: Some(external_patterns.into()),
         dir: Some(out_dir.to_string_lossy().into_owned()),
         format: Some(OutputFormat::Esm),
+        // The runtime resolves with node's conditions; the bundle has to pick the same branch of an
+        // `exports` or `imports` map (chalk's '#supports-color' has a node and a browser one).
+        platform: Some(Platform::Node),
         entry_filenames: Some("[name].js".to_string().into()),
         ..Default::default()
     };

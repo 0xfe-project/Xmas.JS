@@ -163,6 +163,8 @@ There is no REPL and no `xmas file.ts` shortcut at the moment. Use `serve`, or `
 
 Pre-1.0. The WASM engine, the HTTP server and the package manager are young. Pin your versions.
 
+Console output matches Node: `console.log('x')` writes exactly `x\n` to stdout, with no `[log]` prefix (earlier versions printed `[log] x`, `[warn] x` and so on, all on stdout). `log`, `info`, `debug` and `dir` go to stdout; `warn`, `error`, `trace` and failed `assert`s go to stderr. So stdout can carry JSON lines, an LSP/MCP stdio protocol, or a pipe like `xmas x.js | jq .`.
+
 Not done yet: `import.meta.resolve`, `new WebAssembly.Table()`/`Global()` constructors from JS, streaming zlib classes (`createGzip` and friends), and the benchmark comparison against other runtimes.
 
 ---

@@ -67,7 +67,7 @@ the app declared an `env`:
   with anything; the server object is still what `serve()` returns.
 - no `env` (`serve(handler)`, `serve({ fetch })`, `export function fetch`, `export default { fetch }`):
   Bun style, `fetch(request, server, ctx)`, where `server` has `upgrade()`, `requestIP()`, `stop()`
-  and `port`.
+  and `port` (plus `hostname` and `url` when `serve()` bound the listener itself, see below).
 
 Bun's `serve` options have no `env`, so an app that gives one is asking for the Workers shape.
 
@@ -94,6 +94,41 @@ The address belongs to the listener, not to the entry: it is bound before any re
 that asks for a different port (`serve({ port: 3000 })`) is refused at startup with both numbers
 in the message, because the alternative is an app that answers on the wrong port and looks broken.
 When the listener is on port 0 there is nothing to compare against and the check is skipped.
+
+These checks only apply under `xmas serve`, where the CLI owns the address. Everywhere else
+`serve()` binds its own listener; see the next section.
+
+## serve() outside `xmas serve`
+
+In `xmas test`, in a script run with `xmas app.ts`, or in any realm that is not a `xmas serve`
+worker, there is no listener waiting for the entry, so `serve()` binds one itself, on the realm's own
+thread (the same way `node:http`'s `listen()` does):
+
+```ts
+import { serve } from 'xmas:server';
+
+const server = serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('hi') });
+server.port;     // the port the system picked, e.g. 41273
+server.hostname; // '127.0.0.1'
+server.url;      // URL { href: 'http://127.0.0.1:41273/' }
+await fetch(server.url);
+await server.stop(); // resolves once the listener is closed and the port can be bound again
+```
+
+- `hostname` defaults to `0.0.0.0`, the same as `xmas serve --host`. An IPv6 address works too
+  (`'::1'`); `server.url` brackets it.
+- `port` defaults to `0`: the system picks a free port and `server.port` is the one it picked. A
+  port that is taken throws from `serve()` (the bind happens in the call, not later).
+- Every call is its own server with its own handler, `env` and `websocket` handlers, so several can
+  listen at once; each request reaches the handler of the server it arrived on.
+- `server.stop()` returns a promise that resolves once the listener is closed. Connections that are
+  already open finish on their own; `closeActiveConnections` is not honoured yet.
+- A realm with a listening server is not idle, so a script that calls `serve()` keeps running until
+  it calls `stop()`. `xmas test` does not wait for it: a file is done when its tests are. A server a
+  test forgot to stop keeps its port until the process exits, so stop what you start.
+
+Which mode applies is decided by where the realm runs, not by what the entry passes: a realm built on
+a `xmas serve` worker thread is hosted, any other realm binds.
 
 ## The loader
 
@@ -243,7 +278,8 @@ there, but the kernel does not distribute connections the way Linux does.
   but a certificate story is not.
 - No HTTP/2: trillium-http has it, the accept loop speaks h1 only.
 - No graceful drain. Stopping the server drops the connections in flight instead of finishing them.
-- One address per server, no unix sockets, no sniffing of the listener's own address into
+- One address per hosted server (a `xmas serve` entry cannot open a second listener with
+  `serve()`), no unix sockets, no sniffing of the listener's own address into
   `request.url` (the host header is used).
 - No watch mode: the module graph is read once per realm (see docs/modules.md), the realm is built
   once per worker, and the entry is never re-evaluated.

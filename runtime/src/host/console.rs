@@ -1,6 +1,11 @@
-//! console: normally goes to stdout; in tests it is captured in memory.
+//! console: normally goes to the process's stdout/stderr; in tests it is captured in memory.
 //!
 //! The engine's own output also goes through here (Engine::write), so it can all be intercepted in one place.
+//!
+//! Like Node, a console line is written exactly as formatted, with no prefix: `console.log('x')`
+//! writes `x\n`. log/info/debug go to stdout, warn/error go to stderr, so a program can speak a
+//! line protocol on stdout (JSON lines, LSP/MCP stdio, a pipe into another tool) while still
+//! reporting problems.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -16,20 +21,26 @@ pub enum Level {
 }
 
 impl Level {
-    fn tag(self) -> &'static str {
+    /// The stream Node writes this level to.
+    pub fn stream(self) -> Stream {
         match self {
-            Level::Log => "log",
-            Level::Info => "info",
-            Level::Warn => "warn",
-            Level::Error => "error",
+            Level::Log | Level::Info => Stream::Stdout,
+            Level::Warn | Level::Error => Stream::Stderr,
         }
     }
 }
 
+/// What a capturing console has collected: every write in order, tagged with its stream, so the
+/// combined text reads like a terminal and each stream can still be checked on its own.
+#[derive(Default)]
+struct Captured {
+    chunks: Vec<(Stream, Vec<u8>)>,
+}
+
 #[derive(Clone)]
 enum Sink {
-    Stdout,
-    Capture(Rc<RefCell<Vec<u8>>>),
+    Stdio,
+    Capture(Rc<RefCell<Captured>>),
 }
 
 #[derive(Clone)]
@@ -39,29 +50,39 @@ pub struct Console {
 
 impl Console {
     pub fn stdout() -> Self {
-        Console { sink: Sink::Stdout }
+        Console { sink: Sink::Stdio }
     }
 
     pub fn capture() -> Self {
         Console {
-            sink: Sink::Capture(Rc::new(RefCell::new(Vec::new()))),
+            sink: Sink::Capture(Rc::new(RefCell::new(Captured::default()))),
         }
     }
 
+    /// One console line: the text as is plus a newline, on the stream Node uses for `level`.
     pub fn line(&self, level: Level, text: &str) {
-        self.push(format!("[{}] {}\n", level.tag(), text).as_bytes());
+        let mut bytes = Vec::with_capacity(text.len() + 1);
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.push(b'\n');
+        self.raw(level.stream(), &bytes);
     }
 
-    /// Raw output sent by the engine; no prefix is added.
+    /// Raw output (process.stdout.write, the engine's own print); written unchanged.
     pub fn raw(&self, stream: Stream, bytes: &[u8]) {
-        match (&self.sink, stream) {
-            (Sink::Stdout, Stream::Stderr) => {
+        match &self.sink {
+            Sink::Stdio => {
                 use std::io::Write;
-                let mut out = std::io::stderr().lock();
-                let _ = out.write_all(bytes);
-                let _ = out.flush();
+                if matches!(stream, Stream::Stderr) {
+                    let mut out = std::io::stderr().lock();
+                    let _ = out.write_all(bytes);
+                    let _ = out.flush();
+                } else {
+                    let mut out = std::io::stdout().lock();
+                    let _ = out.write_all(bytes);
+                    let _ = out.flush();
+                }
             }
-            _ => self.push(bytes),
+            Sink::Capture(captured) => captured.borrow_mut().chunks.push((stream, bytes.to_vec())),
         }
     }
 
@@ -70,35 +91,41 @@ impl Console {
         matches!(self.sink, Sink::Capture(_))
     }
 
-    /// Retrieve the captured content (an empty string in stdout mode).
+    /// Retrieve everything captured on both streams, interleaved in the order it was written, as
+    /// a terminal showing both would (an empty string in stdio mode).
     pub fn take(&self) -> String {
-        match &self.sink {
-            Sink::Stdout => String::new(),
-            Sink::Capture(buffer) => {
-                let mut buffer = buffer.borrow_mut();
-                let text = String::from_utf8_lossy(&buffer).into_owned();
-                buffer.clear();
-                text
-            }
-        }
+        let (all, _, _) = self.drain();
+        all
+    }
+
+    /// Retrieve the captured output split by stream: `(stdout, stderr)`.
+    pub fn take_streams(&self) -> (String, String) {
+        let (_, stdout, stderr) = self.drain();
+        (stdout, stderr)
     }
 
     pub fn captured_bytes(&self) -> usize {
         match &self.sink {
-            Sink::Stdout => 0,
-            Sink::Capture(buffer) => buffer.borrow().len(),
+            Sink::Stdio => 0,
+            Sink::Capture(captured) => captured.borrow().chunks.iter().map(|(_, b)| b.len()).sum(),
         }
     }
 
-    fn push(&self, bytes: &[u8]) {
-        match &self.sink {
-            Sink::Stdout => {
-                use std::io::Write;
-                let mut out = std::io::stdout().lock();
-                let _ = out.write_all(bytes);
-                let _ = out.flush();
+    fn drain(&self) -> (String, String, String) {
+        let Sink::Capture(captured) = &self.sink else {
+            return (String::new(), String::new(), String::new());
+        };
+        let chunks = std::mem::take(&mut captured.borrow_mut().chunks);
+        let (mut all, mut stdout, mut stderr) = (Vec::new(), Vec::new(), Vec::new());
+        for (stream, bytes) in chunks {
+            all.extend_from_slice(&bytes);
+            if matches!(stream, Stream::Stderr) {
+                stderr.extend_from_slice(&bytes);
+            } else {
+                stdout.extend_from_slice(&bytes);
             }
-            Sink::Capture(buffer) => buffer.borrow_mut().extend_from_slice(bytes),
         }
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        (text(all), text(stdout), text(stderr))
     }
 }

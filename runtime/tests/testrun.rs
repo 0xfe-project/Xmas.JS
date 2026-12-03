@@ -194,4 +194,172 @@ fn realms_of_concurrent_cases_keep_their_own_callbacks() {
     );
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!((r.pass, r.fail), (24 + 1 + 8, 0));
+
+#[test]
+fn serve_binds_its_own_port_outside_xmas_serve() {
+    let r = result(
+        "import { test, expect } from 'xmas:test';
+         import { serve } from 'xmas:server';
+         test('one server on a port the system picks', async () => {
+           const server = serve({ hostname: '127.0.0.1', port: 0, fetch: (req) => new Response('hi ' + new URL(req.url).pathname) });
+           expect(server.port > 0).toBe(true);
+           expect(server.hostname).toBe('127.0.0.1');
+           expect(String(server.url)).toBe('http://127.0.0.1:' + server.port + '/');
+           const res = await fetch('http://127.0.0.1:' + server.port + '/x');
+           expect(res.status).toBe(200);
+           expect(await res.text()).toBe('hi /x');
+           await server.stop();
+         });
+         test('two servers at once, each on its own port and handler', async () => {
+           const a = serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('a') });
+           const b = serve({ hostname: '127.0.0.1', fetch: () => new Response('b') });
+           expect(a.port > 0 && b.port > 0).toBe(true);
+           expect(a.port === b.port).toBe(false);
+           expect(await (await fetch('http://127.0.0.1:' + a.port + '/')).text()).toBe('a');
+           expect(await (await fetch('http://127.0.0.1:' + b.port + '/')).text()).toBe('b');
+           await a.stop();
+           await b.stop();
+         });
+         test('stop frees the port', async () => {
+           const first = serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('first') });
+           const port = first.port;
+           await first.stop();
+           let refused = false;
+           try { await fetch('http://127.0.0.1:' + port + '/'); } catch (e) { refused = true; }
+           expect(refused).toBe(true);
+           const again = serve({ hostname: '127.0.0.1', port, fetch: () => new Response('again') });
+           expect(again.port).toBe(port);
+           expect(await (await fetch('http://127.0.0.1:' + port + '/')).text()).toBe('again');
+           await again.stop();
+         });
+         test('a port that is taken is an error, not a silent second server', async () => {
+           const taken = serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response('x') });
+           expect(() => serve({ hostname: '127.0.0.1', port: taken.port, fetch: () => new Response('y') })).toThrow();
+           await taken.stop();
+         });",
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!((r.pass, r.fail), (4, 0));
+}
+
+// ---- xmas:realm under the runner ----------------------------------------------------------------
+//
+// An evaluation is promise-driven over several turns, and an async linker or host binding adds
+// timers and host work to those turns. Every one of these runs with a one-second test timeout, so a
+// case that does not settle within it fails rather than passing late.
+
+/// Run `body` as a test file with a one-second timeout, and say how long the whole file took.
+fn within_a_second(body: &str) -> (xmas_runtime::testrun::FileResult, std::time::Duration) {
+    let dir = tree(&[("a.test.ts", body)]);
+    let options = Options { timeout_ms: 1000, ..Options::default() };
+    let started = std::time::Instant::now();
+    let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
+    (r, started.elapsed())
+}
+
+/// One test that evaluates a module with an import through an async linker, and awaits an async
+/// host binding inside the realm. `{n}` keeps each copy's names its own.
+fn realm_case(n: usize) -> String {
+    format!(
+        "test('realm {n}', async () => {{
+           const r = createRealm();
+           const get = async () => {{ await new Promise((ok) => setTimeout(ok, 1)); return {n}; }};
+           const e = await r.evaluate(
+             'import {{ x }} from \"dep\"; import {{ get }} from \"host\"; export default x + await get();',
+             {{
+               identifier: 'main.js',
+               linker: async (specifier) => {{
+                 await new Promise((ok) => setTimeout(ok, 1));
+                 return specifier === 'dep'
+                   ? r.source('export const x = 1;', 'dep.js')
+                   : r.values({{ get }});
+               }},
+             }},
+           );
+           expect(e.value).toBe({n} + 1);
+         }});\n"
+    )
+}
+
+const REALM_HEAD: &str =
+    "import { test, expect } from 'xmas:test';\nimport { createRealm } from 'xmas:realm';\n";
+
+#[test]
+fn a_realm_with_an_async_linker_and_an_async_host_binding_finishes() {
+    let (r, _) = within_a_second(&format!("{REALM_HEAD}{}", realm_case(0)));
+    assert_eq!((r.pass, r.fail, r.error), (1, 0, None));
+}
+
+#[test]
+fn fifty_realm_evaluations_in_a_row_finish() {
+    let body: String = (0..50).map(realm_case).collect();
+    let (r, took) = within_a_second(&format!("{REALM_HEAD}{body}"));
+    assert_eq!((r.pass, r.fail, r.error), (50, 0, None));
+    // Each case is held to a second by its timeout; this only catches a run that crawls between
+    // them, which no single test's timer would see.
+    assert!(took < std::time::Duration::from_secs(30), "took {took:?}");
+}
+
+/// A realm evaluated at the top of the file, with an async linker: the tests declared after the
+/// await are only there once the file has finished loading, so the run has to wait for that.
+#[test]
+fn a_top_level_await_on_a_realm_is_waited_for_before_the_run() {
+    let (r, _) = within_a_second(&format!(
+        "{REALM_HEAD}
+         const r = createRealm();
+         const top = await r.evaluate('import {{ x }} from \"dep\"; export default x;', {{
+           identifier: 'main.js',
+           linker: async () => {{
+             await new Promise((ok) => setTimeout(ok, 5));
+             return r.values({{ x: 41 }});
+           }},
+         }});
+         test('after the await', () => {{ expect(top.value + 1).toBe(42); }});
+         {}",
+        realm_case(1)
+    ));
+    assert_eq!((r.pass, r.fail, r.error), (2, 0, None));
+}
+
+#[test]
+fn a_top_level_await_that_throws_or_never_settles_is_the_files_error() {
+    let (r, _) = within_a_second(
+        "import { test } from 'xmas:test';
+         await new Promise((ok) => setTimeout(ok, 5));
+         throw new Error('late boom');
+         test('never declared', () => {});",
+    );
+    let error = r.error.expect("a file that threw is an error");
+    assert!(error.contains("late boom"), "{error}");
+
+    let (r, _) = within_a_second("await new Promise(() => {});");
+    let error = r.error.expect("a file that never loads is an error");
+    assert!(error.contains("never finished loading"), "{error}");
+
+    // Something keeps the loop busy, so only the deadline can say the load is stuck.
+    let (r, took) = within_a_second("setInterval(() => {}, 10); await new Promise(() => {});");
+    let error = r.error.expect("a file that never loads is an error");
+    assert!(error.contains("did not finish loading"), "{error}");
+    assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
+}
+
+/// A host binding that is a request to a server in the same file: the server's side runs on the
+/// realm's own sockets, which the runner has to count as work in flight.
+#[test]
+fn a_realm_awaiting_a_request_to_an_in_process_server_finishes() {
+    let (r, _) = within_a_second(&format!(
+        "{REALM_HEAD}
+         import http from 'node:http';
+         test('fetch', async () => {{
+           const server = http.createServer((q, s) => s.end('hi'));
+           await new Promise((ok) => server.listen(0, ok));
+           const url = 'http://127.0.0.1:' + server.address().port;
+           const r = createRealm();
+           r.provide('host', {{ get: async () => (await fetch(url)).text() }});
+           const e = await r.evaluate('import {{ get }} from \"host\"; export default await get();', {{ identifier: 'm.js' }});
+           server.close();
+           expect(e.value).toBe('hi');
+         }});"
+    ));
+    assert_eq!((r.pass, r.fail, r.error), (1, 0, None));
 }

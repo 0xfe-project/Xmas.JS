@@ -1,6 +1,7 @@
 // node:tls: present so that imports resolve; every socket, server and context it would hand out
 // is refused where it is asked for. TLS in Xmas.JS runs inside fetch (trillium-client does the
-// handshake, pooling and verification), so outgoing TLS is `https.request` / `fetch`.
+// handshake, pooling and verification), so outgoing TLS is `https.request` / `fetch`, and a TLS
+// server is `https.createServer`.
 // Implementation: runtime/js/tls.js.
 
 declare module "node:tls" {
@@ -15,7 +16,7 @@ declare module "node:tls" {
 
   /**
    * Not supported: always throws an `Error` with code `ENOTSUP` and the message
-   * `"node:tls: a TLS server is not available: terminate TLS in front of a node:http server"`.
+   * `"node:tls: a TLS server is not available: use https.createServer, which serves HTTP over TLS"`.
    */
   function createServer(...args: unknown[]): never;
 
