@@ -1,596 +1,399 @@
 //! The CLDR facts a date format needs, for a handful of locales.
 //!
-//! This is not ICU: it is the small part of the CLDR date data a DateTimeFormat uses -- the four
-//! style patterns, the month and weekday names, the day-period markers, and whether the locale
-//! counts in 12 or 24 hours by default. A locale that is not in the table falls back to the one
-//! whose language matches, then to en-US.
+//! This is not ICU. The data is ICU's answer to every question a DateTimeFormat can ask, read out
+//! of Node by scripts/gen-intl-dates.mjs into date_data.rs: the month and weekday names, the day
+//! periods, the hour cycles, the style patterns, and the pattern ICU's skeleton matching picks for
+//! every combination of fields an options bag can name. Nothing here assembles a pattern out of
+//! pieces; a bag of fields becomes a skeleton key and the key is looked up. A locale that is not in
+//! the table falls back to the one whose language matches, then to en-US.
 //!
-//! The patterns are CLDR patterns (UTS #35): y year, M/L month, d day, E/e/c weekday, H hour
-//! 0-23, h hour 1-12, m minute, s second, a day period, z time zone, and 'quoted literal text'.
+//! The patterns are CLDR patterns (UTS #35): y year, M/L month, d day, E/c weekday, H hour 0-23,
+//! h hour 1-12, K hour 0-11, k hour 1-24, m minute, s second, a day period, z/O/v time zone, and
+//! 'quoted literal text'.
 
 use temporal_rs::ZonedDateTime;
 
 use super::Fields;
+use super::date_data;
 
-pub(super) struct Locale {
-    pub date: [&'static str; 4],
-    pub time: [&'static str; 4],
-    /// How the date and the time are joined: {1} is the date, {0} the time.
-    pub join: &'static str,
-    pub months_wide: [&'static str; 12],
-    pub months_abbr: [&'static str; 12],
-    pub days_wide: [&'static str; 7],
-    pub days_abbr: [&'static str; 7],
+/// One locale's date data, as scripts/gen-intl-dates.mjs writes it.
+pub(super) struct DateLocale {
+    /// Wide, abbreviated and narrow, as a date writes them (M); then the same standing alone (L).
+    pub months: [[&'static str; 12]; 6],
+    /// Wide, abbreviated and narrow, Sunday first, in a date (E); then standing alone (c).
+    pub days: [[&'static str; 7]; 6],
+    /// The GMT offset format: "GMT" (or fr's "UTC") and the minus sign after it.
+    pub gmt: &'static str,
+    pub minus: &'static str,
     pub am: &'static str,
     pub pm: &'static str,
-    pub hour12: bool,
+    /// The cycle with no option, with hour12: true, and with hour12: false.
+    pub hour_cycle: &'static str,
+    pub hour_cycle_12: &'static str,
+    pub hour_cycle_24: &'static str,
+    /// full, long, medium, short.
+    pub date_styles: [&'static str; 4],
+    /// Per hour cycle (h23, h12, h11, h24), per style.
+    pub time_styles: [[&'static str; 4]; 4],
+    /// Per hour cycle, per date style, per time style.
+    pub style_pairs: [[[&'static str; 4]; 4]; 4],
+    /// How a date and a time are joined, by how wordy the date is: a long month and a long weekday,
+    /// a long month, a short month, anything else. {1} is the date, {0} the time.
+    pub joins: [&'static str; 4],
+    /// Skeleton key to pattern, sorted by key.
+    pub dates: &'static [(&'static str, &'static str)],
+    pub times: &'static [(&'static str, &'static str)],
+    pub mixed: &'static [(&'static str, &'static str)],
 }
 
-/// The index of a style name in `Locale::date` and `Locale::time`. "medium" is the style a
-/// missing date field resolves to.
-pub(super) fn style_index(style: Option<&str>) -> usize {
+/// The order the style tables keep the hour cycles in.
+const CYCLES: [&str; 4] = ["h23", "h12", "h11", "h24"];
+
+fn style_index(style: &str) -> usize {
     match style {
-        Some("full") => 0,
-        Some("long") => 1,
-        Some("short") => 3,
-        _ => 2,
+        "full" => 0,
+        "long" => 1,
+        "medium" => 2,
+        _ => 3,
     }
 }
 
 /// The locale a tag resolves to: the language and region when the table has them, the language
 /// alone when it only has that, en-US otherwise.
-pub(super) fn lookup(tag: &str) -> &'static Locale {
+pub(super) fn lookup(tag: &str) -> &'static DateLocale {
     let lower = tag.to_ascii_lowercase();
     let parts: Vec<&str> = lower.split(['-', '_']).collect();
     let language = parts.first().copied().unwrap_or("en");
     let region = parts.get(1).copied().unwrap_or("");
     match language {
         "en" => match region {
-            "gb" | "au" | "nz" | "ie" | "za" | "in" => &EN_GB,
-            _ => &EN_US,
+            "gb" | "au" | "nz" | "ie" | "za" | "in" => &date_data::EN_GB,
+            _ => &date_data::EN_US,
         },
-        "sv" => &SV,
-        "de" => &DE,
-        "fr" => &FR,
-        "es" => &ES,
-        "ja" => &JA,
-        "zh" => &ZH,
-        _ => &EN_US,
+        "sv" => &date_data::SV,
+        "de" => &date_data::DE,
+        "fr" => &date_data::FR,
+        "es" => &date_data::ES,
+        "ja" => &date_data::JA,
+        "zh" => &date_data::ZH,
+        _ => &date_data::EN_US,
     }
 }
 
-static EN_US: Locale = Locale {
-    date: ["EEEE, MMMM d, y", "MMMM d, y", "MMM d, y", "M/d/yy"],
-    time: ["h:mm:ss a zzzz", "h:mm:ss a z", "h:mm:ss a", "h:mm a"],
-    join: "{1}, {0}",
-    months_wide: [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ],
-    months_abbr: [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ],
-    days_wide: [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ],
-    days_abbr: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-    am: "AM",
-    pm: "PM",
-    hour12: true,
-};
+fn find(table: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {
+    table
+        .binary_search_by(|(entry, _)| (*entry).cmp(key))
+        .ok()
+        .map(|at| table[at].1)
+}
 
-static EN_GB: Locale = Locale {
-    date: ["EEEE, d MMMM y", "d MMMM y", "d MMM y", "dd/MM/y"],
-    time: ["HH:mm:ss zzzz", "HH:mm:ss z", "HH:mm:ss", "HH:mm"],
-    join: "{1}, {0}",
-    months_wide: [
-        "January",
-        "February",
-        "March",
-        "April",
-        "May",
-        "June",
-        "July",
-        "August",
-        "September",
-        "October",
-        "November",
-        "December",
-    ],
-    months_abbr: [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ],
-    days_wide: [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ],
-    days_abbr: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
-    am: "am",
-    pm: "pm",
-    hour12: false,
-};
+/// The hour cycle the options resolve to: hour12 wins over hourCycle, and either over the
+/// locale's own.
+fn hour_cycle(locale: &'static DateLocale, fields: &Fields) -> &'static str {
+    match fields.hour12 {
+        Some(true) => locale.hour_cycle_12,
+        Some(false) => locale.hour_cycle_24,
+        None => match fields.hour_cycle.as_deref() {
+            Some(cycle) => CYCLES
+                .iter()
+                .copied()
+                .find(|known| *known == cycle)
+                .unwrap_or(locale.hour_cycle),
+            None => locale.hour_cycle,
+        },
+    }
+}
 
-static SV: Locale = Locale {
-    date: ["EEEE d MMMM y", "d MMMM y", "d MMM y", "y-MM-dd"],
-    time: ["HH:mm:ss zzzz", "HH:mm:ss z", "HH:mm:ss", "HH:mm"],
-    join: "{1} {0}",
-    months_wide: [
-        "januari",
-        "februari",
-        "mars",
-        "april",
-        "maj",
-        "juni",
-        "juli",
-        "augusti",
-        "september",
-        "oktober",
-        "november",
-        "december",
-    ],
-    months_abbr: [
-        "jan.", "feb.", "mars", "apr.", "maj", "juni", "juli", "aug.", "sep.", "okt.", "nov.",
-        "dec.",
-    ],
-    days_wide: [
-        "söndag", "måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag",
-    ],
-    days_abbr: ["sön", "mån", "tis", "ons", "tors", "fre", "lör"],
-    am: "fm",
-    pm: "em",
-    hour12: false,
-};
+fn hour_letter(cycle: &str) -> char {
+    match cycle {
+        "h11" => 'K',
+        "h12" => 'h',
+        "h24" => 'k',
+        _ => 'H',
+    }
+}
 
-static DE: Locale = Locale {
-    date: ["EEEE, d. MMMM y", "d. MMMM y", "dd.MM.y", "dd.MM.yy"],
-    time: ["HH:mm:ss zzzz", "HH:mm:ss z", "HH:mm:ss", "HH:mm"],
-    join: "{1}, {0}",
-    months_wide: [
-        "Januar",
-        "Februar",
-        "März",
-        "April",
-        "Mai",
-        "Juni",
-        "Juli",
-        "August",
-        "September",
-        "Oktober",
-        "November",
-        "Dezember",
-    ],
-    months_abbr: [
-        "Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sep.", "Okt.", "Nov.",
-        "Dez.",
-    ],
-    days_wide: [
-        "Sonntag",
-        "Montag",
-        "Dienstag",
-        "Mittwoch",
-        "Donnerstag",
-        "Freitag",
-        "Samstag",
-    ],
-    days_abbr: ["So.", "Mo.", "Di.", "Mi.", "Do.", "Fr.", "Sa."],
-    am: "AM",
-    pm: "PM",
-    hour12: false,
-};
+/// h11 and h24 are kept as the h12 and h23 patterns, unless they differ.
+fn base_letter(letter: char) -> char {
+    match letter {
+        'K' => 'h',
+        'k' => 'H',
+        other => other,
+    }
+}
 
-static FR: Locale = Locale {
-    date: ["EEEE d MMMM y", "d MMMM y", "d MMM y", "dd/MM/y"],
-    time: ["HH:mm:ss zzzz", "HH:mm:ss z", "HH:mm:ss", "HH:mm"],
-    join: "{1} {0}",
-    months_wide: [
-        "janvier",
-        "février",
-        "mars",
-        "avril",
-        "mai",
-        "juin",
-        "juillet",
-        "août",
-        "septembre",
-        "octobre",
-        "novembre",
-        "décembre",
-    ],
-    months_abbr: [
-        "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.",
-        "déc.",
-    ],
-    days_wide: [
-        "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
-    ],
-    days_abbr: ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."],
-    am: "AM",
-    pm: "PM",
-    hour12: false,
-};
+/// The hour letters of a pattern, outside its quoted text, made `letter`.
+fn swap_hour(pattern: &str, letter: char) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut quoted = false;
+    for character in pattern.chars() {
+        if character == '\'' {
+            quoted = !quoted;
+        }
+        if !quoted && matches!(character, 'h' | 'H' | 'k' | 'K') {
+            out.push(letter);
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
 
-static ES: Locale = Locale {
-    date: [
-        "EEEE, d 'de' MMMM 'de' y",
-        "d 'de' MMMM 'de' y",
-        "d MMM y",
-        "d/M/yy",
-    ],
-    time: ["H:mm:ss zzzz", "H:mm:ss z", "H:mm:ss", "H:mm"],
-    join: "{1}, {0}",
-    months_wide: [
-        "enero",
-        "febrero",
-        "marzo",
-        "abril",
-        "mayo",
-        "junio",
-        "julio",
-        "agosto",
-        "septiembre",
-        "octubre",
-        "noviembre",
-        "diciembre",
-    ],
-    months_abbr: [
-        "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
-    ],
-    days_wide: [
-        "domingo",
-        "lunes",
-        "martes",
-        "miércoles",
-        "jueves",
-        "viernes",
-        "sábado",
-    ],
-    days_abbr: ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"],
-    am: "a. m.",
-    pm: "p. m.",
-    hour12: false,
-};
+fn two(value: Option<&str>, letter: char, out: &mut String) {
+    match value {
+        Some("2-digit") => {
+            out.push(letter);
+            out.push(letter);
+        }
+        Some(_) => out.push(letter),
+        None => {}
+    }
+}
 
-static JA: Locale = Locale {
-    date: ["y年M月d日EEEE", "y年M月d日", "y/MM/dd", "y/MM/dd"],
-    time: ["H時mm分ss秒 zzzz", "H:mm:ss z", "H:mm:ss", "H:mm"],
-    join: "{1} {0}",
-    months_wide: [
-        "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
-    ],
-    months_abbr: [
-        "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
-    ],
-    days_wide: [
-        "日曜日",
-        "月曜日",
-        "火曜日",
-        "水曜日",
-        "木曜日",
-        "金曜日",
-        "土曜日",
-    ],
-    days_abbr: ["日", "月", "火", "水", "木", "金", "土"],
-    am: "午前",
-    pm: "午後",
-    hour12: false,
-};
-
-static ZH: Locale = Locale {
-    date: ["y年M月d日EEEE", "y年M月d日", "y年M月d日", "y/M/d"],
-    time: ["zzzz HH:mm:ss", "z HH:mm:ss", "HH:mm:ss", "HH:mm"],
-    join: "{1} {0}",
-    months_wide: [
-        "一月",
-        "二月",
-        "三月",
-        "四月",
-        "五月",
-        "六月",
-        "七月",
-        "八月",
-        "九月",
-        "十月",
-        "十一月",
-        "十二月",
-    ],
-    months_abbr: [
-        "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
-    ],
-    days_wide: [
-        "星期日",
-        "星期一",
-        "星期二",
-        "星期三",
-        "星期四",
-        "星期五",
-        "星期六",
-    ],
-    days_abbr: ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
-    am: "上午",
-    pm: "下午",
-    hour12: false,
-};
-
-/// The pattern a set of options asks for.
-///
-/// A field nobody named is absent from the pattern, which is what makes `{ weekday: "long" }`
-/// alone render "Sunday" and nothing else. A named style (dateStyle/timeStyle) supplies the whole
-/// date or the whole time, and the two are joined with the locale's own join pattern.
-fn pattern_for(locale: &'static Locale, fields: &Fields) -> String {
+/// The skeleton keys a bag of fields asks for, the way date_data.rs spells them.
+fn keys(fields: &Fields, letter: char) -> (String, String) {
     let mut date = String::new();
-    let day = fields.day.is_some();
-    let year = fields.year.is_some();
-    let wordy = fields
-        .month
-        .as_deref()
-        .map(|month| month.len() > 1)
-        .unwrap_or(false);
-    let word_order = locale.date[3].starts_with('d');
-    if let Some(weekday) = fields.weekday.as_deref() {
-        date.push_str(match weekday {
-            "long" => "EEEE",
-            "narrow" => "EEEEE",
-            _ => "E",
-        });
-    }
-    if let Some(style) = fields.date_style.as_deref() {
-        if !date.is_empty() {
-            date.push_str(", ");
-        }
-        date.push_str(locale.date[style_index(Some(style))]);
-    } else if fields.month.is_some() || day || year {
-        let skeleton = date_pattern(
-            fields.month.as_deref(),
-            fields.day.as_deref(),
-            fields.year.as_deref(),
-            locale,
-        );
-        if !skeleton.is_empty() {
-            if !date.is_empty() {
-                date.push_str(if wordy && word_order { " " } else { ", " });
-            }
-            date.push_str(&skeleton);
-        }
-    }
-
-    let mut time = String::new();
-    if let Some(style) = fields.time_style.as_deref() {
-        time.push_str(locale.time[style_index(Some(style))]);
-    } else if fields.hour.is_some() || fields.minute.is_some() || fields.second.is_some() {
-        let hour12 = fields.hour12.unwrap_or(locale.hour12);
-        time.push_str(&time_pattern(
-            fields.hour.as_deref(),
-            fields.minute.as_deref(),
-            fields.second.as_deref(),
-            hour12,
-        ));
-    }
-    if let Some(zone) = fields
-        .time_zone_name
-        .as_deref()
-        .or(fields.second_zone.as_deref())
-    {
-        if !time.is_empty() {
-            time.push(' ');
-        }
-        time.push_str(zone_pattern(zone));
-    }
-
-    // {1} is the date and {0} the time in a CLDR join pattern. A bare specifier with neither
-    // field is the date and the time in the locale's own default style: that is what a
-    // DateTimeFormat with no options renders.
-    match (date.is_empty(), time.is_empty()) {
-        (false, false) => locale.join.replace("{1}", &date).replace("{0}", &time),
-        (false, true) => date,
-        (true, false) => time,
-        (true, true) => locale
-            .join
-            .replace("{1}", locale.date[2])
-            .replace("{0}", locale.time[2]),
-    }
-}
-
-/// The pattern for month, day and year alone.
-///
-/// CLDR gives one skeleton per length of the month rather than one for "some of the three", and the
-/// order and the separators travel with it. A named month is a word, so it takes the locale's word
-/// order; a numeric month keeps its skeleton's punctuation. The year goes where the skeleton's
-/// year is: en-US writes "M/d/y", en-GB "dd/MM/y", sv-SE "y-MM-dd".
-///
-/// When the caller named no month there is no skeleton to follow, and the pattern is built from
-/// the fields named in the locale's own order.
-fn date_pattern(
-    month: Option<&str>,
-    day: Option<&str>,
-    year: Option<&str>,
-    locale: &'static Locale,
-) -> String {
-    let day_field = match day {
-        Some("2-digit") => "dd",
-        Some(_) => "d",
+    date.push_str(match fields.weekday.as_deref() {
+        Some("long") => "EEEE",
+        Some("narrow") => "EEEEE",
+        Some(_) => "E",
         None => "",
-    };
-    let year_field = match year {
-        Some("2-digit") => "yy",
-        Some(_) => "y",
-        None => "",
-    };
-    let month = match month {
-        Some("2-digit") => "MM",
+    });
+    two(fields.year.as_deref(), 'y', &mut date);
+    date.push_str(match fields.month.as_deref() {
         Some("numeric") => "M",
+        Some("2-digit") => "MM",
         Some("short") => "MMM",
         Some("long") => "MMMM",
         Some("narrow") => "MMMMM",
-        Some(_) | None => "",
-    };
-    if month.is_empty() {
-        return match (day_field.is_empty(), year_field.is_empty()) {
-            (false, false) => format!("{day_field} {year_field}"),
-            (false, true) => day_field.to_string(),
-            (true, false) => year_field.to_string(),
-            (true, true) => String::new(),
-        };
+        _ => "",
+    });
+    two(fields.day.as_deref(), 'd', &mut date);
+    let mut time = String::new();
+    two(fields.hour.as_deref(), letter, &mut time);
+    two(fields.minute.as_deref(), 'm', &mut time);
+    two(fields.second.as_deref(), 's', &mut time);
+    let zone = fields.time_zone_name.as_deref().map(zone_letters);
+    // A bag with no field at all is the default date: year, month and day, numeric.
+    if date.is_empty() && time.is_empty() {
+        date.push_str("yMd");
     }
-    // Only the three numeric-day skeletons are spelled out here; a named month is a word and is
-    // written in the word order the style patterns already show.
-    let skeleton = if month.len() > 1 {
-        if locale.date[3].starts_with('d') {
-            "d MMM y"
-        } else {
-            "MMM d, y"
-        }
-    } else {
-        match locale.date[3] {
-            "dd/MM/y" => "dd/MM/y",
-            "dd.MM.yy" => "dd.MM.yy",
-            "d/M/yy" => "d/M/yy",
-            "y/MM/dd" => "y/MM/dd",
-            "y/M/d" => "y/M/d",
-            _ => "M/d/y",
-        }
-    };
-    // A field the caller did not name leaves a hole where its letters were, and a hole swallows
-    // the punctuation next to it: the skeleton "dd/MM/y" asked for only a day renders "18", not
-    // "18/".
-    let mut out = String::with_capacity(skeleton.len() + 4);
-    let mut run = String::new();
-    let mut pending = String::new();
-    let mut emitted = false;
-    fn flush(
-        out: &mut String,
-        run: &mut String,
-        pending: &mut String,
-        emitted: &mut bool,
-        month: &str,
-        day_field: &str,
-        year_field: &str,
-    ) {
-        let rendered = if run.contains('M') {
-            month
-        } else if run.contains('d') {
-            day_field
-        } else if run.contains('y') {
-            year_field
-        } else {
-            ""
-        };
-        run.clear();
-        if rendered.is_empty() {
-            return;
-        }
-        out.push_str(pending);
-        pending.clear();
-        out.push_str(rendered);
-        *emitted = true;
+    if let Some(zone) = zone {
+        time.push_str(zone);
     }
-    for character in skeleton.chars() {
-        if matches!(character, 'M' | 'd' | 'y') {
-            if !run.is_empty() {
-                flush(
-                    &mut out,
-                    &mut run,
-                    &mut pending,
-                    &mut emitted,
-                    month,
-                    day_field,
-                    year_field,
-                );
-                if emitted {
-                    out.push_str(&pending);
-                    pending.clear();
-                }
-            }
-            run.push(character);
-        } else if !run.is_empty() {
-            flush(
-                &mut out,
-                &mut run,
-                &mut pending,
-                &mut emitted,
-                month,
-                day_field,
-                year_field,
-            );
-            pending.push(character);
-        } else if !emitted {
-            continue;
-        } else {
-            pending.push(character);
-        }
-    }
-    flush(
-        &mut out,
-        &mut run,
-        &mut pending,
-        &mut emitted,
-        month,
-        day_field,
-        year_field,
-    );
-    out
+    (date, time)
 }
 
-/// A field asked for as "numeric" is still zero padded: that is what Intl.DateTimeFormat
-/// renders for every hour, minute and second, and what a caller assembling an ISO-like time from
-/// the parts expects. Only a year drops its padding.
-fn time_pattern(
-    hour: Option<&str>,
-    minute: Option<&str>,
-    second: Option<&str>,
-    hour12: bool,
-) -> String {
-    let mut out = String::new();
-    if hour.is_some() {
-        out.push_str(if hour12 { "hh" } else { "HH" });
-    }
-    if minute.is_some() {
-        if !out.is_empty() {
-            out.push(':');
-        }
-        out.push_str("mm");
-    }
-    if second.is_some() {
-        if !out.is_empty() {
-            out.push(':');
-        }
-        out.push_str("ss");
-    }
-    if hour12 && hour.is_some() {
-        out.push_str(" a");
-    }
-    out
-}
-
-fn zone_pattern(style: &str) -> &'static str {
+fn zone_letters(style: &str) -> &'static str {
     match style {
         "long" => "zzzz",
+        "shortOffset" => "O",
         "longOffset" => "OOOO",
-        "short" => "z",
         "shortGeneric" => "v",
         "longGeneric" => "vvvv",
-        _ => "O",
+        _ => "z",
     }
+}
+
+fn level(date: &str) -> usize {
+    let width = |letter: char| date.chars().filter(|c| *c == letter).count();
+    match (width('M'), width('E')) {
+        (4, 4) => 0,
+        (4, _) => 1,
+        (3, _) => 2,
+        _ => 3,
+    }
+}
+
+fn time_pattern(locale: &'static DateLocale, key: &str, letter: char) -> String {
+    if let Some(pattern) = find(locale.times, key) {
+        return pattern.to_string();
+    }
+    let base: String = key.chars().map(base_letter).collect();
+    swap_hour(find(locale.times, &base).unwrap_or(""), letter)
+}
+
+/// What a resolved formatter knows before it formats anything: its pattern and its hour cycle
+/// (None when the pattern has no hour).
+pub(super) struct Resolved {
+    pub pattern: String,
+    pub hour_cycle: Option<&'static str>,
+}
+
+/// The pattern a set of options asks for.
+pub(super) fn resolve(fields: &Fields) -> Resolved {
+    let locale = lookup(&fields.locale);
+    let cycle = hour_cycle(locale, fields);
+    let letter = hour_letter(cycle);
+    let at = CYCLES.iter().position(|known| *known == cycle).unwrap_or(0);
+    let date_style = fields.date_style.as_deref().map(style_index);
+    let time_style = fields.time_style.as_deref().map(style_index);
+    let pattern = match (date_style, time_style) {
+        (Some(date), None) => locale.date_styles[date].to_string(),
+        (None, Some(time)) => locale.time_styles[at][time].to_string(),
+        (Some(date), Some(time)) => locale.style_pairs[at][date][time].to_string(),
+        (None, None) => {
+            let (date, time) = keys(fields, letter);
+            if time.is_empty() {
+                find(locale.dates, &date).unwrap_or("").to_string()
+            } else if date.is_empty() {
+                time_pattern(locale, &time, letter)
+            } else {
+                let base: String = time.chars().map(base_letter).collect();
+                let whole = date.clone() + &time;
+                if let Some(pattern) = find(locale.mixed, &whole) {
+                    pattern.to_string()
+                } else if let Some(pattern) = find(locale.mixed, &(date.clone() + &base)) {
+                    swap_hour(pattern, letter)
+                } else {
+                    locale.joins[level(&date)]
+                        .replace("{1}", find(locale.dates, &date).unwrap_or(""))
+                        .replace("{0}", &time_pattern(locale, &time, letter))
+                }
+            }
+        }
+    };
+    let has_hour = pattern_letters(&pattern).any(|(c, _)| matches!(c, 'h' | 'H' | 'k' | 'K'));
+    Resolved {
+        pattern,
+        hour_cycle: has_hour.then_some(cycle),
+    }
+}
+
+/// The letter groups of a pattern, outside its quoted text: the letter and how many times it
+/// repeats.
+fn pattern_letters(pattern: &str) -> impl Iterator<Item = (char, usize)> + '_ {
+    let mut chars = pattern.chars().peekable();
+    let mut quoted = false;
+    std::iter::from_fn(move || {
+        while let Some(character) = chars.next() {
+            if character == '\'' {
+                quoted = !quoted;
+                continue;
+            }
+            if quoted || !character.is_ascii_alphabetic() {
+                continue;
+            }
+            return Some((character, 1 + consume(&mut chars, character)));
+        }
+        None
+    })
+}
+
+/// The options V8 reports for a pattern, in the order it reports them, each with the letters it
+/// looks for, longest first.
+const REPORTED: &[(&str, &[(&str, &str)])] = &[
+    (
+        "weekday",
+        &[
+            ("EEEEE", "narrow"),
+            ("EEEE", "long"),
+            ("EEE", "short"),
+            ("ccccc", "narrow"),
+            ("cccc", "long"),
+            ("ccc", "short"),
+        ],
+    ),
+    (
+        "era",
+        &[("GGGGG", "narrow"), ("GGGG", "long"), ("GGG", "short")],
+    ),
+    ("year", &[("yy", "2-digit"), ("y", "numeric")]),
+    (
+        "month",
+        &[
+            ("MMMMM", "narrow"),
+            ("MMMM", "long"),
+            ("MMM", "short"),
+            ("MM", "2-digit"),
+            ("M", "numeric"),
+            ("LLLLL", "narrow"),
+            ("LLLL", "long"),
+            ("LLL", "short"),
+            ("LL", "2-digit"),
+            ("L", "numeric"),
+        ],
+    ),
+    ("day", &[("dd", "2-digit"), ("d", "numeric")]),
+    (
+        "dayPeriod",
+        &[
+            ("BBBBB", "narrow"),
+            ("bbbbb", "narrow"),
+            ("BBBB", "long"),
+            ("bbbb", "long"),
+            ("B", "short"),
+            ("b", "short"),
+        ],
+    ),
+    (
+        "hour",
+        &[
+            ("HH", "2-digit"),
+            ("H", "numeric"),
+            ("hh", "2-digit"),
+            ("h", "numeric"),
+            ("kk", "2-digit"),
+            ("k", "numeric"),
+            ("KK", "2-digit"),
+            ("K", "numeric"),
+        ],
+    ),
+    ("minute", &[("mm", "2-digit"), ("m", "numeric")]),
+    ("second", &[("ss", "2-digit"), ("s", "numeric")]),
+    (
+        "fractionalSecondDigits",
+        &[("SSS", "3"), ("SS", "2"), ("S", "1")],
+    ),
+    (
+        "timeZoneName",
+        &[
+            ("zzzz", "long"),
+            ("z", "short"),
+            ("OOOO", "longOffset"),
+            ("O", "shortOffset"),
+            ("vvvv", "longGeneric"),
+            ("v", "shortGeneric"),
+        ],
+    ),
+];
+
+/// The options resolvedOptions reports for a pattern, and their widths.
+///
+/// This is what V8 does, quirks and all: it looks for each option's letter groups, longest first,
+/// anywhere in the pattern, quoted text included. So es-ES "MMMM 'de' y" reports a day, en-US
+/// "E' (month: 'LL')'" an hour and a minute, and de-DE "E' (Monat: 'LLLL')'" a numeric month
+/// (the "M" of "Monat").
+/// A fractionalSecondDigits value is a number; every other value is a string. The table spells a short weekday "E"; ICU's
+/// pattern, which V8 reads, has "EEE", so the search runs over the pattern with that put back.
+pub(super) fn resolved_fields(pattern: &str) -> Vec<(&'static str, &'static str)> {
+    let mut view = String::with_capacity(pattern.len() + 4);
+    let mut chars = pattern.chars().peekable();
+    let mut quoted = false;
+    while let Some(character) = chars.next() {
+        if character == '\'' {
+            quoted = !quoted;
+            continue;
+        }
+        let width = 1 + consume(&mut chars, character);
+        let width = if !quoted && matches!(character, 'E' | 'c') {
+            width.max(3)
+        } else {
+            width
+        };
+        for _ in 0..width {
+            view.push(character);
+        }
+    }
+    REPORTED
+        .iter()
+        .filter_map(|(name, pairs)| {
+            pairs
+                .iter()
+                .find(|(letters, _)| view.contains(letters))
+                .map(|(_, value)| (*name, *value))
+        })
+        .collect()
 }
 
 /// One piece of a formatted value: a field and what it rendered as, or literal text between.
@@ -600,16 +403,15 @@ pub(super) struct Part {
 }
 
 /// Format an instant in a zone, as the whole text and as the parts it is made of.
-pub(super) fn render_parts(
-    zoned: &ZonedDateTime,
-    fields: &Fields,
-    locale_tag: &str,
-) -> (String, Vec<Part>) {
-    let table = lookup(locale_tag);
-    let pattern = pattern_for(table, fields);
+///
+/// The text is the parts joined, with every U+202F (the narrow no-break space CLDR puts before
+/// "AM" and "PM") made a plain space: V8 does that in format() and not in formatToParts().
+pub(super) fn render_parts(zoned: &ZonedDateTime, fields: &Fields) -> (String, Vec<Part>) {
+    let table = lookup(&fields.locale);
+    let resolved = resolve(fields);
     let mut parts = Vec::with_capacity(16);
-    let text = format_pattern(zoned, &pattern, table, &mut parts);
-    (text, parts)
+    let text = format_pattern(zoned, &resolved.pattern, table, &mut parts);
+    (text.replace('\u{202f}', " "), parts)
 }
 
 /// A literal is merged with the literal before it: a caller reading parts wants the punctuation
@@ -630,14 +432,10 @@ fn push_literal(parts: &mut Vec<Part>, text: &str) {
     });
 }
 
-fn push_field(parts: &mut Vec<Part>, kind: &'static str, value: String) {
-    parts.push(Part { kind, value });
-}
-
 fn format_pattern(
     zoned: &ZonedDateTime,
     pattern: &str,
-    locale: &'static Locale,
+    locale: &'static DateLocale,
     parts: &mut Vec<Part>,
 ) -> String {
     let mut out = String::with_capacity(pattern.len() * 2);
@@ -665,7 +463,8 @@ fn format_pattern(
             }
             'M' | 'L' => {
                 let width = 1 + consume(&mut chars, character);
-                let rendered = month(zoned.month() as i64, width, locale);
+                let standalone = if character == 'L' { 3 } else { 0 };
+                let rendered = month(zoned.month() as i64, width, standalone, locale);
                 field(&mut out, parts, &mut literal, "month", rendered);
             }
             'd' => {
@@ -677,13 +476,13 @@ fn format_pattern(
                 let width = 1 + consume(&mut chars, character);
                 // day_of_week counts Monday as 1; the tables are Sunday-first.
                 let index = (zoned.day_of_week() % 7) as usize;
-                let rendered = if width >= 4 {
-                    locale.days_wide[index].to_string()
-                } else if width == 5 {
-                    first_grapheme(locale.days_wide[index]).to_string()
-                } else {
-                    locale.days_abbr[index].to_string()
+                let standalone = if character == 'c' { 3 } else { 0 };
+                let length = match width {
+                    4 => 0,
+                    5 => 2,
+                    _ => 1,
                 };
+                let rendered = locale.days[standalone + length][index].to_string();
                 field(&mut out, parts, &mut literal, "weekday", rendered);
             }
             'a' | 'b' | 'B' => {
@@ -741,13 +540,16 @@ fn format_pattern(
             }
             'z' | 'v' | 'V' | 'O' | 'Z' | 'X' | 'x' => {
                 let width = 1 + consume(&mut chars, character);
-                let rendered = zone(zoned, width, character);
+                let rendered = zone(zoned, width, character, locale);
                 field(&mut out, parts, &mut literal, "timeZoneName", rendered);
             }
             other => literal.push(other),
         }
     }
-    push_literal(parts, &literal);
+    if !literal.is_empty() {
+        out.push_str(&literal);
+        push_literal(parts, &literal);
+    }
     out
 }
 
@@ -765,16 +567,7 @@ fn field(
         literal.clear();
     }
     out.push_str(&value);
-    push_field(parts, kind, value);
-}
-
-fn first_grapheme(text: &str) -> &str {
-    let end = text
-        .char_indices()
-        .nth(1)
-        .map(|(at, _)| at)
-        .unwrap_or(text.len());
-    &text[..end]
+    parts.push(Part { kind, value });
 }
 
 fn consume(chars: &mut std::iter::Peekable<std::str::Chars>, character: char) -> usize {
@@ -794,14 +587,14 @@ fn year(year: i64, width: usize) -> String {
     }
 }
 
-fn month(month: i64, width: usize, locale: &'static Locale) -> String {
+fn month(month: i64, width: usize, standalone: usize, locale: &'static DateLocale) -> String {
     let index = (month - 1).clamp(0, 11) as usize;
     match width {
         1 => format!("{month}"),
         2 => format!("{month:02}"),
-        3 => locale.months_abbr[index].to_string(),
-        5 => first_grapheme(locale.months_wide[index]).to_string(),
-        _ => locale.months_wide[index].to_string(),
+        3 => locale.months[standalone + 1][index].to_string(),
+        5 => locale.months[standalone + 2][index].to_string(),
+        _ => locale.months[standalone][index].to_string(),
     }
 }
 
@@ -816,7 +609,7 @@ fn pad(value: i64, width: usize) -> String {
 /// A zone as the pattern letter renders it: a name for 'z', a GMT offset for 'O', an ISO offset
 /// for 'X'. The CLDR long zone names need a locale's zone display names, which this table does
 /// not carry, so those fall back to the identifier.
-fn zone(zoned: &ZonedDateTime, width: usize, letter: char) -> String {
+fn zone(zoned: &ZonedDateTime, width: usize, letter: char, locale: &'static DateLocale) -> String {
     let name = zoned
         .time_zone()
         .identifier()
@@ -832,15 +625,24 @@ fn zone(zoned: &ZonedDateTime, width: usize, letter: char) -> String {
         return text;
     }
     if letter == 'O' {
+        // "GMT+8" and "GMT+5:30" short, "GMT+08:00" long, in the locale's GMT format.
         let text = zoned.offset().to_string();
-        let sign = &text[..1];
+        let sign = if text.starts_with('-') {
+            locale.minus
+        } else {
+            "+"
+        };
+        let gmt = locale.gmt;
+        let minutes = &text[4..6];
+        if width >= 4 {
+            return format!("{gmt}{sign}{}:{minutes}", &text[1..3]);
+        }
         let hours = text[1..3].trim_start_matches('0');
         let hours = if hours.is_empty() { "0" } else { hours };
-        let minutes = &text[4..];
         if minutes == "00" {
-            return format!("GMT{sign}{hours}");
+            return format!("{gmt}{sign}{hours}");
         }
-        return format!("GMT{sign}{hours}:{minutes}");
+        return format!("{gmt}{sign}{hours}:{minutes}");
     }
     let name = name.as_str();
     if width >= 4 {

@@ -67,7 +67,7 @@ fn format_to_parts_gives_the_fields_back() {
     );
     assert_eq!(
         answer,
-        r#"[{"type":"month","value":"10"},{"type":"literal","value":"/"},{"type":"day","value":"18"},{"type":"literal","value":"/"},{"type":"year","value":"2026"},{"type":"literal","value":" "},{"type":"hour","value":"09"},{"type":"literal","value":":"},{"type":"minute","value":"30"}]"#
+        r#"[{"type":"year","value":"2026"},{"type":"literal","value":"-"},{"type":"month","value":"10"},{"type":"literal","value":"-"},{"type":"day","value":"18"},{"type":"literal","value":" "},{"type":"hour","value":"09"},{"type":"literal","value":":"},{"type":"minute","value":"30"}]"#
     );
 }
 
@@ -102,7 +102,7 @@ fn a_locale_names_its_own_months_and_days() {
     assert_eq!(answer, r#"["vendredi 15 mars","2024年3月15日金曜日"]"#);
 }
 
-/// No option at all is the locale's own short date and short time.
+/// No option at all is year, month and day, numeric (ECMA-402 ToDateTimeOptions): no time.
 #[test]
 fn no_options_render_the_locale_default() {
     let answer = eval(
@@ -111,10 +111,7 @@ fn no_options_render_the_locale_default() {
             new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC' }).format(Date.UTC(2024, 2, 15, 14, 30, 45)),
         ])"#,
     );
-    assert_eq!(
-        answer,
-        r#"["Mar 15, 2024, 2:30:45 PM","15 Mar 2024, 14:30:45"]"#
-    );
+    assert_eq!(answer, r#"["3/15/2024","15/03/2024"]"#);
 }
 
 #[test]
@@ -125,7 +122,7 @@ fn resolved_options_report_what_was_asked_for() {
     );
     assert_eq!(
         answer,
-        r#"{"locale":"sv-SE","calendar":"gregory","numberingSystem":"latn","timeZone":"Asia/Shanghai","year":"numeric","month":"numeric","day":"numeric","hour":"numeric","minute":"numeric","second":"numeric","hour12":false,"hourCycle":"h23"}"#
+        r#"{"locale":"sv-SE","calendar":"gregory","numberingSystem":"latn","timeZone":"Asia/Shanghai","year":"numeric","month":"2-digit","day":"2-digit"}"#
     );
 }
 
@@ -180,7 +177,7 @@ fn the_date_methods_use_the_same_formatter() {
     );
     assert_eq!(
         answer,
-        r#"["Mar 15, 2024, 2:30:45 PM","15/03/2024","02:30:45 PM"]"#
+        r#"["3/15/2024, 2:30:45 PM","15/03/2024","2:30:45 PM"]"#
     );
 }
 
