@@ -548,3 +548,30 @@ fn the_kill_switch_alone_stops_a_running_loop() {
     );
     assert_eq!(run(&mut h, "return String(globalThis.__r.killed);"), "true");
 }
+
+// The v128 regression modules: V128_EDGE, V128_CYCLE, V128_STALE_SLOT.
+include!("v128/modules.rs");
+
+#[test]
+fn wasm_with_vector_locals_runs_inside_a_realm() {
+    // ripgrep's wasm32-wasip1 +simd128 build failed in a realm with "missing float-width tracking
+    // for machine reg"; these are the engine bugs behind it, reduced, run through the realm's own
+    // WebAssembly.
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    let source = format!(
+        "function run(bytes, ...args) {{
+           return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes))).exports.f(...args);
+         }}
+         export default [
+           run({V128_EDGE}, 0), run({V128_EDGE}, 1),
+           run({V128_CYCLE}, 0, 0),
+           run({V128_STALE_SLOT}, 256, 4096, 20, 90),
+         ];"
+    )
+    .replace('\n', " ");
+    assert_eq!(
+        settled(&mut h, &format!("globalThis.__r.evaluate('{source}')")),
+        "value:[7,0,0,0]"
+    );
+}
