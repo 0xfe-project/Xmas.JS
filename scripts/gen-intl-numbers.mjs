@@ -60,7 +60,7 @@ function part(locale, options, value, type) {
 }
 
 // A formatted value as a template: {n} for the number, {-} and {+} for the signs, {%} for the
-// percent sign, {c} for the currency, and the literal text between them as it is.
+// percent sign ({u} where it is a unit, in compact notation), {c} for the currency, and the literal text between them as it is.
 function template(locale, options, value) {
   let out = '';
   let inNumber = false;
@@ -74,6 +74,7 @@ function template(locale, options, value) {
     if (p.type === 'minusSign') out += '{-}';
     else if (p.type === 'plusSign') out += '{+}';
     else if (p.type === 'percentSign') out += '{%}';
+    else if (p.type === 'unit') out += '{u}';
     else if (p.type === 'currency') out += '{c}';
     else if (p.type === 'literal') out += p.value;
     else throw new Error(`unexpected part ${p.type} in ${locale}`);
@@ -131,6 +132,88 @@ function pluralNames(locale, code) {
   return [names.one ?? other, names.many ?? other, other];
 }
 
+// The compact patterns of one display width, by the magnitude of the value: how many zeros the
+// value is divided by, and a template for each plural form -- one, many, other, and CLDR's
+// explicit "1" (fr "mille" for exactly a thousand) -- in which {n} is the scaled number and the
+// compact text is in brackets. An empty form falls back to other. Past the last row, the last row
+// applies, as it does in ICU.
+const MAX_MAGNITUDE = 24;
+
+function displayed(parts) {
+  let text = '';
+  for (const p of parts) {
+    if (p.type === 'integer') text += p.value;
+    else if (p.type === 'fraction') text += '.' + p.value;
+  }
+  return text;
+}
+
+function compactTemplate(tag, parts) {
+  let out = '';
+  let inNumber = false;
+  for (const p of parts) {
+    if (['integer', 'group', 'decimal', 'fraction'].includes(p.type)) {
+      if (!inNumber) out += '{n}';
+      inNumber = true;
+      continue;
+    }
+    inNumber = false;
+    if (p.type === 'compact') {
+      if (/[\[\]{}]/.test(p.value)) throw new Error(`bracket in compact text of ${tag}`);
+      out += '[' + p.value + ']';
+    } else if (p.type === 'literal') out += p.value;
+    else throw new Error(`unexpected part ${p.type} in compact ${tag}`);
+  }
+  return out;
+}
+
+function compactTable(tag, compactDisplay) {
+  const nf = new Intl.NumberFormat(tag, { notation: 'compact', compactDisplay });
+  const plural = new Intl.PluralRules(tag);
+  const rows = [];
+  for (let m = 0; m <= MAX_MAGNITUDE; m++) {
+    // Two at the magnitude shows how many digits stay in front of the point.
+    const parts = nf.formatToParts(BigInt(2) * BigInt(10) ** BigInt(m));
+    const integer = displayed(parts);
+    const zeros = m - (integer.length - 1);
+    const forms = { one: '', many: '', other: '', exact: '' };
+    const scaledMagnitude = m - zeros;
+    // Enough leads that every plural form a scaled number can take turns up: past a million
+    // units of the last row, a short lead is a whole million (fr "many"), a long one is not.
+    for (const lead of ['1', '1.5', '2', '1.1', '2.1', '3', '1.234567', '1.23456789012345']) {
+      const [whole, fraction = ''] = lead.split('.');
+      // The scaled value lead × 10^scaledMagnitude, then the zeros back on, as an exact BigInt-free string.
+      const digits = whole + fraction;
+      const exponent = scaledMagnitude + zeros - fraction.length;
+      if (exponent < 0) continue;
+      const value = digits + '0'.repeat(exponent);
+      const shown = nf.formatToParts(value);
+      const text = displayed(shown);
+      const template = compactTemplate(tag, shown);
+      // A pattern of its own for exactly one (fr "mille") has no digits in it at all.
+      const scaled = text === '' ? 1 : Number(text);
+      if (scaled === 1 && !forms.exact) forms.exact = template;
+      const category = plural.select(scaled);
+      if (text !== '' && category in forms && !forms[category]) forms[category] = template;
+    }
+    // A form no lead reached at this magnitude is the previous row's, when the divisor is the
+    // same: fr "billion" for one past 10^18 billions, where the leads only reach "billions".
+    const previous = rows[rows.length - 1];
+    if (previous && previous[0] === zeros) {
+      if (!forms.one) forms.one = previous[1];
+      if (!forms.many) forms.many = previous[2];
+    }
+    if (!forms.other) throw new Error(`no other form for ${tag} ${compactDisplay} at ${m}`);
+    for (const key of ['one', 'many', 'exact']) if (forms[key] === forms.other) forms[key] = '';
+    if (forms.exact === forms.one) forms.exact = '';
+    rows.push([zeros, forms.one, forms.many, forms.other, forms.exact]);
+  }
+  // The rows past the last change are the same as it.
+  const same = (a, b) => a.every((x, i) => x === b[i]);
+  while (rows.length > 1 && same(rows[rows.length - 1], rows[rows.length - 2])) rows.pop();
+  return '&[' + rows.map(([zeros, ...forms]) => `(${zeros}, [${forms.map(rust).join(', ')}])`).join(', ') + ']';
+}
+
 function localeData(tag, name) {
   const sym = symbolCurrency(tag);
   const currencyOptions = { style: 'currency', currency: sym };
@@ -166,8 +249,16 @@ pub(super) static ${name}: NumberLocale = NumberLocale {
     groups: [${groups.join(', ')}],
     min_grouping: ${minGrouping(tag)},
     plural: Plural::${pluralKind(tag)},
+    ordinal: Ordinal::${ordinalKind(tag)},
+    cardinal_categories: &${t(categories(tag, 'cardinal'))},
+    ordinal_categories: &${t(categories(tag, 'ordinal'))},
+    plural_ranges: ${pluralRanges(tag)},
+    exponent: ${rust(part(tag, { notation: 'scientific' }, 12345, 'exponentSeparator'))},
+    compact_short: ${compactTable(tag, 'short')},
+    compact_long: ${compactTable(tag, 'long')},
     decimal_pattern: ${t(triple(tag, {}))},
     percent_pattern: ${t(triple(tag, { style: 'percent' }))},
+    compact_percent_pattern: ${t(triple(tag, { style: 'percent', notation: 'compact' }))},
     currency_pattern: ${t(triple(tag, { style: 'currency', currency: sym }))},
     accounting_pattern: ${t(triple(tag, { style: 'currency', currency: sym, currencySign: 'accounting' }))},
     name_pattern: ${t(triple(tag, { style: 'currency', currency: 'USD', currencyDisplay: 'name' }))},
@@ -194,6 +285,47 @@ function pluralKind(tag) {
     default:
       throw new Error(`no plural rule for ${tag}`);
   }
+}
+
+function ordinalKind(tag) {
+  const categories = new Intl.PluralRules(tag, { type: 'ordinal' }).resolvedOptions().pluralCategories.join(',');
+  const language = tag.split('-')[0];
+  if (language === 'en' && categories === 'one,two,few,other') return 'English';
+  if (language === 'sv' && categories === 'one,other') return 'Swedish';
+  if (language === 'fr' && categories === 'one,other') return 'French';
+  if (categories === 'other') return 'Other';
+  throw new Error(`no ordinal rule for ${tag}: ${categories}`);
+}
+
+function categories(tag, type) {
+  return new Intl.PluralRules(tag, { type }).resolvedOptions().pluralCategories;
+}
+
+// What selectRange answers for a start and an end of each cardinal and ordinal form: CLDR's
+// plural ranges, which ICU looks up by the two forms alone. Only the pairs whose answer is not
+// "other" are kept; the renderer falls back to "other".
+const SAMPLES = [0, 1, 2, 3, 4, 5, 11, 21, 22, 23, 1.5, 1000000];
+
+function pluralRanges(tag) {
+  const found = new Map();
+  for (const type of ['cardinal', 'ordinal']) {
+    const rules = new Intl.PluralRules(tag, { type });
+    const sample = {};
+    for (const value of SAMPLES) sample[rules.select(value)] ??= value;
+    for (const category of categories(tag, type)) {
+      if (sample[category] === undefined) throw new Error(`no sample for ${tag} ${type} ${category}`);
+    }
+    for (const [start, a] of Object.entries(sample)) {
+      for (const [end, b] of Object.entries(sample)) {
+        const result = rules.selectRange(a, b);
+        const key = start + ' ' + end;
+        if (found.has(key) && found.get(key) !== result) throw new Error(`range ${key} differs by type in ${tag}`);
+        found.set(key, result);
+      }
+    }
+  }
+  const rows = [...found].filter(([, result]) => result !== 'other');
+  return '&[' + rows.map(([key, result]) => `(${key.split(' ').map(rust).join(', ')}, ${rust(result)})`).join(', ') + ']';
 }
 
 function currencyDigits() {

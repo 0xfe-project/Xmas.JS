@@ -33,6 +33,9 @@ const IMPORTED: &str = "[0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,0x01,0x06,0x01,
 
 const ADD: &str = "[0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,0x01,0x07,0x01,0x60,0x02,0x7f,0x7f,0x01,0x7f,0x03,0x02,0x01,0x00,0x07,0x07,0x01,0x03,0x61,0x64,0x64,0x00,0x00,0x0a,0x09,0x01,0x07,0x00,0x20,0x00,0x20,0x01,0x6a,0x0b]";
 
+// The v128 regression modules: V128_EDGE, V128_CYCLE, V128_STALE_SLOT.
+include!("v128/modules.rs");
+
 #[test]
 fn webassembly_is_a_global_with_the_standard_shape() {
     let answer = eval(
@@ -517,4 +520,37 @@ fn each_class_names_itself_and_only_itself() {
         MEMORY,
     );
     assert_eq!(eval(&source), "true,true,true,false");
+}
+
+#[test]
+fn a_vector_local_riding_an_edge_beside_a_moved_scalar_compiles() {
+    let answer = eval(&format!(
+        "(function () {{
+            var f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array({V128_EDGE}))).exports.f;
+            return [f(0), f(1)].join();
+        }})()"
+    ));
+    assert_eq!(answer, "7,0");
+}
+
+#[test]
+fn a_cycle_of_vector_params_on_an_edge_compiles() {
+    let answer = eval(&format!(
+        "(function () {{
+            var f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array({V128_CYCLE}))).exports.f;
+            return String(f(0, 0));
+        }})()"
+    ));
+    assert_eq!(answer, "0");
+}
+
+#[test]
+fn a_vector_local_reads_as_zero_over_a_stale_frame_slot() {
+    let answer = eval(&format!(
+        "(function () {{
+            var f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array({V128_STALE_SLOT}))).exports.f;
+            return [f(256, 4096, 20, 90), f(256, 0, 5, 0)].join();
+        }})()"
+    ));
+    assert_eq!(answer, "0,0");
 }

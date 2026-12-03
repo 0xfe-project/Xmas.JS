@@ -11,7 +11,7 @@
 
 use serde_json::Value as Json;
 
-use super::cldr_data::{self, NumberLocale, Plural};
+use super::cldr_data::{self, CompactTable, NumberLocale, Ordinal, Plural};
 
 /// A non-negative decimal: `digits × 10^scale`, with no leading or trailing zeros in `digits`.
 /// Zero is the empty digit list.
@@ -407,6 +407,8 @@ struct Options<'a> {
     trailing_zero: &'a str,
     use_grouping: &'a str,
     sign_display: &'a str,
+    notation: &'a str,
+    compact_display: &'a str,
 }
 
 fn read_options(json: &Json) -> Options<'_> {
@@ -438,6 +440,8 @@ fn read_options(json: &Json) -> Options<'_> {
             _ => "auto",
         },
         sign_display: text("signDisplay", "auto"),
+        notation: text("notation", "standard"),
+        compact_display: text("compactDisplay", "short"),
     }
 }
 
@@ -517,27 +521,80 @@ fn group(integer: &str, options: &Options, sizes: [u8; 2]) -> Vec<String> {
     groups
 }
 
-/// The plural form a currency name takes after this number: 0 one, 1 many, 2 other.
-fn plural_index(plural: Plural, raw: Option<&Raw>) -> usize {
-    let Some(raw) = raw else { return 2 };
-    // ICU reads the integer operand as a 64-bit value from the last 18 digits, so 10^21 counts as
-    // 0 there -- and is "un dollar" in French. Matching that matches Node.
-    let integer = &raw.integer[raw.integer.len().saturating_sub(18)..];
-    let integer = integer.trim_start_matches('0');
-    let visible = raw.fraction.len();
-    let fraction_zero = raw.fraction.bytes().all(|b| b == b'0');
-    let millions = integer.len() > 6 && integer.ends_with("000000");
+/// The operands CLDR's plural rules read, from the digits as they were rendered.
+struct Operands<'a> {
+    /// The integer digits, without leading zeros: empty for zero.
+    integer: &'a str,
+    /// How many fraction digits are visible, and whether they are all zero.
+    visible: usize,
+    fraction_zero: bool,
+}
+
+impl<'a> Operands<'a> {
+    fn of(raw: &'a Raw) -> Self {
+        // ICU reads the integer operand as a 64-bit value from the last 18 digits, so 10^21
+        // counts as 0 there -- and is "un dollar" in French. Matching that matches Node.
+        let integer = &raw.integer[raw.integer.len().saturating_sub(18)..];
+        Operands {
+            integer: integer.trim_start_matches('0'),
+            visible: raw.fraction.len(),
+            fraction_zero: raw.fraction.bytes().all(|b| b == b'0'),
+        }
+    }
+
+    /// The integer part modulo 10^width: n % 10 and n % 100 when the value is whole.
+    fn last(&self, width: usize) -> u32 {
+        let digits = &self.integer[self.integer.len().saturating_sub(width)..];
+        digits.parse().unwrap_or(0)
+    }
+}
+
+/// The cardinal form of a rendered number: "one", "many" or "other". `exponent` is CLDR's
+/// compact exponent operand (e): how many zeros a compact pattern took out of the value, which
+/// `raw` already has back. es and fr read it: a value written with more than five of them is
+/// "many" ("1,2 M euros" picks the name of 1 200 000, with e = 6).
+fn cardinal(plural: Plural, raw: &Raw, exponent: i64) -> &'static str {
+    let n = Operands::of(raw);
+    let millions = n.integer.len() > 6 && n.integer.ends_with("000000");
+    let many = (exponent == 0 && millions && n.visible == 0) || exponent > 5;
     match plural {
-        Plural::OneIntegerOne if integer == "1" && visible == 0 => 0,
-        Plural::OneSpanish if integer == "1" && fraction_zero => 0,
-        Plural::OneSpanish if millions && visible == 0 => 1,
-        Plural::OneFrench if integer.is_empty() || integer == "1" => 0,
-        Plural::OneFrench if millions && visible == 0 => 1,
+        Plural::OneIntegerOne if n.integer == "1" && n.visible == 0 => "one",
+        Plural::OneSpanish if n.integer == "1" && n.fraction_zero => "one",
+        Plural::OneSpanish if many => "many",
+        Plural::OneFrench if n.integer.is_empty() || n.integer == "1" => "one",
+        Plural::OneFrench if many => "many",
+        _ => "other",
+    }
+}
+
+/// The ordinal form of a rendered number: "one", "two", "few" or "other".
+fn ordinal(rule: Ordinal, raw: &Raw) -> &'static str {
+    let n = Operands::of(raw);
+    // n % 10 is a whole digit only when the value is whole.
+    if !n.fraction_zero {
+        return "other";
+    }
+    let (ten, hundred) = (n.last(1), n.last(2));
+    match rule {
+        Ordinal::English if ten == 1 && hundred != 11 => "one",
+        Ordinal::English if ten == 2 && hundred != 12 => "two",
+        Ordinal::English if ten == 3 && hundred != 13 => "few",
+        Ordinal::Swedish if (ten == 1 || ten == 2) && hundred != 11 && hundred != 12 => "one",
+        Ordinal::French if n.integer == "1" => "one",
+        _ => "other",
+    }
+}
+
+/// The plural form a currency name takes after this number: 0 one, 1 many, 2 other.
+fn plural_index(plural: Plural, raw: Option<&Raw>, exponent: i64) -> usize {
+    match raw.map(|raw| cardinal(plural, raw, exponent)) {
+        Some("one") => 0,
+        Some("many") => 1,
         _ => 2,
     }
 }
 
-fn currency_text(options: &Options, raw: Option<&Raw>) -> String {
+fn currency_text(options: &Options, raw: Option<&Raw>, exponent: i64) -> String {
     let code = options.currency;
     let locale = options.locale;
     match options.currency_display {
@@ -546,7 +603,7 @@ fn currency_text(options: &Options, raw: Option<&Raw>) -> String {
             .names
             .iter()
             .find(|(name, _)| *name == code)
-            .map(|(_, forms)| forms[plural_index(locale.plural, raw)].to_string())
+            .map(|(_, forms)| forms[plural_index(locale.plural, raw, exponent)].to_string())
             .unwrap_or_else(|| code.to_string()),
         display => locale
             .symbols
@@ -582,20 +639,34 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
     let locale = options.locale;
     let number = parse(text);
 
-    // The rounded digits and the sign the pattern is chosen by.
-    let (raw, negative, zero, nan) = match &number {
-        Number::NaN => (None, false, false, true),
-        Number::Infinity { negative } => (None, *negative, false, false),
+    // The rounded digits, the power of ten the notation took out of them, and the sign the
+    // pattern is chosen by.
+    let (raw, shift, negative, zero, nan) = match &number {
+        Number::NaN => (None, 0, false, false, true),
+        Number::Infinity { negative } => (None, 0, *negative, false, false),
         Number::Finite { negative, value } => {
             let mut value = value.clone();
             if options.style == "percent" && !value.is_zero() {
                 value.scale += 2;
             }
-            let raw = round(&value, *negative, &options);
+            let (raw, shift) = match options.notation {
+                "compact" => {
+                    let table = compact_table(&options);
+                    scale_and_round(&value, *negative, &options, |magnitude| {
+                        i64::from(compact_row(table, magnitude).0)
+                    })
+                }
+                "scientific" => scale_and_round(&value, *negative, &options, |magnitude| magnitude),
+                "engineering" => scale_and_round(&value, *negative, &options, |magnitude| {
+                    magnitude.div_euclid(3) * 3
+                }),
+                _ => (round(&value, *negative, &options), 0),
+            };
             let zero = raw.zero;
-            (Some(raw), *negative, zero, false)
+            (Some(raw), shift, *negative, zero, false)
         }
     };
+    let exponential = matches!(options.notation, "scientific" | "engineering");
 
     // 0 positive, 1 negative, 2 positive with an explicit plus sign.
     let pattern_index = match options.sign_display {
@@ -633,6 +704,11 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
     };
 
     let (patterns, sizes) = match options.style {
+        // Compact percent is ICU's unit pattern for percent, not the percent style's: de
+        // "12 %" with a plain space, de-CH and es-MX "12 %" where the style has "12%".
+        "percent" if options.notation == "compact" => {
+            (&locale.compact_percent_pattern, locale.groups[1])
+        }
         "percent" => (&locale.percent_pattern, locale.groups[1]),
         "currency" if options.currency_display == "name" => {
             (&locale.name_pattern, locale.groups[4])
@@ -651,7 +727,14 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
     let pattern = patterns[pattern_index];
 
     let currency = if options.style == "currency" {
-        currency_text(&options, raw.as_ref())
+        // A compact name is chosen by the whole value, with the zeros the pattern took out
+        // as the e operand: "1,2 k euros", not "1,2 k euro".
+        match (&raw, options.notation) {
+            (Some(raw), "compact") if shift > 0 => {
+                currency_text(&options, Some(&unscaled(raw, shift)), shift)
+            }
+            _ => currency_text(&options, raw.as_ref(), 0),
+        }
     } else {
         String::new()
     };
@@ -665,7 +748,12 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
             value: locale.nan.to_string(),
         });
     } else if let Some(raw) = &raw {
-        for (index, group) in group(&raw.integer, &options, sizes).into_iter().enumerate() {
+        let groups = if exponential {
+            vec![raw.integer.clone()]
+        } else {
+            group(&raw.integer, &options, sizes)
+        };
+        for (index, group) in groups.into_iter().enumerate() {
             if index > 0 {
                 body.push(Part {
                     kind: "group",
@@ -687,13 +775,36 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
                 value: raw.fraction.clone(),
             });
         }
+        if exponential {
+            body.push(Part {
+                kind: "exponentSeparator",
+                value: locale.exponent.to_string(),
+            });
+            if shift < 0 {
+                body.push(Part {
+                    kind: "exponentMinusSign",
+                    value: locale.minus.to_string(),
+                });
+            }
+            body.push(Part {
+                kind: "exponentInteger",
+                value: shift.unsigned_abs().to_string(),
+            });
+        }
     } else {
         body.push(Part {
             kind: "infinity",
             value: locale.infinity.to_string(),
         });
     }
-    let digit_edge = raw.is_some();
+    // Which ends of the number are digits, for the currency spacing: a compact suffix is not.
+    let (mut left_digit, mut right_digit) = (raw.is_some(), raw.is_some());
+    if let (Some(raw), "compact") = (&raw, options.notation) {
+        let template = compact_template(compact_table(&options), locale, raw, shift);
+        left_digit = template.starts_with("{n}");
+        right_digit = template.ends_with("{n}");
+        body = compact_parts(template, body);
+    }
 
     // The template, token by token.
     let mut parts: Vec<Part> = Vec::new();
@@ -715,7 +826,7 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
                 // Currency spacing: a currency written in letters gets a no-break space against
                 // the digits, so "USD 1.00" and "1.00 USD" rather than "USD1.00".
                 if spaced
-                    && digit_edge
+                    && left_digit
                     && previous == Some("{c}")
                     && spaces(currency.chars().last())
                 {
@@ -725,7 +836,7 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
             }
             "{c}" => {
                 if spaced
-                    && digit_edge
+                    && right_digit
                     && previous == Some("{n}")
                     && spaces(currency.chars().next())
                 {
@@ -748,10 +859,148 @@ pub(super) fn format(text: &str, options: &Json) -> Vec<Part> {
                 kind: "percentSign",
                 value: locale.percent.to_string(),
             }),
+            // Compact percent: the sign comes from the unit pattern, and is a unit part.
+            "{u}" => parts.push(Part {
+                kind: "unit",
+                value: locale.percent.to_string(),
+            }),
             literal => push_literal(&mut parts, literal),
         }
         previous = Some(token);
         rest = after;
+    }
+    parts
+}
+
+/// A rounded value with `shift` zeros put back on: what a compact pattern divided out.
+fn unscaled(raw: &Raw, shift: i64) -> Raw {
+    let digits = format!("{}{}", raw.integer, raw.fraction);
+    let point = raw.integer.len() + shift.max(0) as usize;
+    let digits = format!("{digits:0<point$}");
+    Raw {
+        integer: digits[..point].to_string(),
+        fraction: digits[point..].to_string(),
+        rounding_magnitude: raw.rounding_magnitude + shift,
+        zero: raw.zero,
+    }
+}
+
+/// The digits of a rounded value, as a decimal again.
+fn decimal_of(raw: &Raw) -> Decimal {
+    let digits = raw
+        .integer
+        .bytes()
+        .chain(raw.fraction.bytes())
+        .map(|byte| byte - b'0')
+        .collect();
+    Decimal::new(digits, -(raw.fraction.len() as i64))
+}
+
+/// Round a value with a power of ten taken out of it first, the way ICU's
+/// chooseMultiplierAndApply does for compact and scientific notation: `power` says how many zeros
+/// a value of a magnitude loses. When rounding carries the value into the next magnitude (999.95
+/// to 1000) and that magnitude takes out a different power, the rounded value is scaled again
+/// and rounded once more, so 999950 is 1M and not 1000K. Returns the rounded digits and the power.
+fn scale_and_round(
+    value: &Decimal,
+    negative: bool,
+    options: &Options,
+    power: impl Fn(i64) -> i64,
+) -> (Raw, i64) {
+    if value.is_zero() {
+        return (round(value, negative, options), 0);
+    }
+    let magnitude = value.magnitude();
+    let shift = power(magnitude);
+    let scaled = Decimal {
+        digits: value.digits.clone(),
+        scale: value.scale - shift,
+    };
+    let raw = round(&scaled, negative, options);
+    if raw.zero {
+        return (raw, shift);
+    }
+    let rounded = decimal_of(&raw);
+    if rounded.magnitude() == magnitude - shift {
+        return (raw, shift);
+    }
+    let next = power(magnitude + 1);
+    if next == shift {
+        return (raw, shift);
+    }
+    let rescaled = Decimal {
+        scale: rounded.scale - (next - shift),
+        ..rounded
+    };
+    (round(&rescaled, negative, options), next)
+}
+
+fn compact_table(options: &Options) -> CompactTable {
+    if options.compact_display == "long" && options.style != "currency" {
+        options.locale.compact_long
+    } else {
+        // A currency is always short, as in ICU: there is no long compact currency pattern.
+        options.locale.compact_short
+    }
+}
+
+/// The row of a compact table for a magnitude: a value below one is never compacted, and a
+/// value past the last row uses the last row.
+fn compact_row(table: CompactTable, magnitude: i64) -> &'static (u8, [&'static str; 4]) {
+    let index = magnitude.clamp(0, table.len() as i64 - 1) as usize;
+    &table[index]
+}
+
+/// The template for a rounded, scaled value: the row by the magnitude the value has after
+/// rounding, the form by the plural of the scaled digits (and CLDR's explicit "1" first).
+fn compact_template(
+    table: CompactTable,
+    locale: &NumberLocale,
+    raw: &Raw,
+    shift: i64,
+) -> &'static str {
+    let magnitude = if raw.zero {
+        0
+    } else {
+        decimal_of(raw).magnitude() + shift
+    };
+    let forms = &compact_row(table, magnitude).1;
+    let whole = raw.fraction.bytes().all(|b| b == b'0');
+    if whole && raw.integer.trim_start_matches('0') == "1" && !forms[3].is_empty() {
+        return forms[3];
+    }
+    let form = match cardinal(locale.plural, raw, 0) {
+        "one" => forms[0],
+        "many" => forms[1],
+        _ => "",
+    };
+    if form.is_empty() { forms[2] } else { form }
+}
+
+/// The parts of a compact template, with the number's own parts in place of {n}.
+fn compact_parts(template: &str, mut number: Vec<Part>) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut rest = template;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("{n}") {
+            parts.append(&mut number);
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('[') {
+            let end = after.find(']').unwrap_or(after.len());
+            parts.push(Part {
+                kind: "compact",
+                value: after[..end].to_string(),
+            });
+            rest = after.get(end + 1..).unwrap_or("");
+        } else {
+            let end = rest.find(['{', '[']).unwrap_or(rest.len()).max(1);
+            let end = (1..=end)
+                .rev()
+                .find(|at| rest.is_char_boundary(*at))
+                .unwrap_or(end);
+            push_literal(&mut parts, &rest[..end]);
+            rest = &rest[end..];
+        }
     }
     parts
 }
@@ -770,6 +1019,43 @@ fn push_literal(parts: &mut Vec<Part>, text: &str) {
             value: text.to_string(),
         }),
     }
+}
+
+/// What Intl.PluralRules.prototype.select answers: the form of a number rounded by the digit
+/// options, cardinal or ordinal by the "type" option. NaN and the infinities are "other".
+pub(super) fn plural(text: &str, options: &Json) -> &'static str {
+    let ordinal_type = options.get("type").and_then(Json::as_str) == Some("ordinal");
+    let options = read_options(options);
+    match parse(text) {
+        Number::Finite { negative, value } => {
+            let raw = round(&value, negative, &options);
+            if ordinal_type {
+                ordinal(options.locale.ordinal, &raw)
+            } else {
+                cardinal(options.locale.plural, &raw, 0)
+            }
+        }
+        _ => "other",
+    }
+}
+
+/// The forms a locale's rule can answer, in the order resolvedOptions() lists them.
+pub(super) fn plural_categories(locale: &str, ordinal_type: bool) -> &'static [&'static str] {
+    let locale = cldr_data::lookup_number(locale);
+    if ordinal_type {
+        locale.ordinal_categories
+    } else {
+        locale.cardinal_categories
+    }
+}
+
+/// The form of a range by the forms of its two ends: CLDR's plural ranges.
+pub(super) fn plural_range(locale: &str, start: &str, end: &str) -> &'static str {
+    cldr_data::lookup_number(locale)
+        .plural_ranges
+        .iter()
+        .find(|(from, to, _)| *from == start && *to == end)
+        .map_or("other", |(_, _, form)| *form)
 }
 
 /// The number of fraction digits a currency code is written with.

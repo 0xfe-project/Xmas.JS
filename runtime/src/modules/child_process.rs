@@ -83,6 +83,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
     {
         let state = Rc::clone(&state);
+        let current = driver.host.env.clone();
         driver
             .context()
             .define_function(
@@ -102,7 +103,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Ok(arguments) => arguments,
                         Err(message) => return Err(throw(scope, &message)),
                     };
-                    let env = match parse_env(&env) {
+                    let env = match exec::environment(&env, &current) {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
@@ -291,6 +292,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     }
 
     {
+        let current = driver.host.env.clone();
         driver
             .context()
             .define_function(
@@ -309,7 +311,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Ok(arguments) => arguments,
                         Err(message) => return Err(throw(scope, &message)),
                     };
-                    let env = match parse_env(&env) {
+                    let env = match exec::environment(&env, &current) {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
@@ -402,23 +404,3 @@ fn parse_arguments(json: &str) -> Result<Vec<String>, String> {
     Ok(arguments)
 }
 
-/// The environment additions, string values only.
-fn parse_env(json: &str) -> Result<Vec<(String, String)>, String> {
-    if json.is_empty() {
-        return Ok(Vec::new());
-    }
-    let value: serde_json::Value =
-        serde_json::from_str(json).map_err(|error| format!("environment: {error}"))?;
-    let object = match value.as_object() {
-        Some(object) => object,
-        None => return Err("environment: expected an object".to_string()),
-    };
-    let mut entries = Vec::with_capacity(object.len());
-    for (name, value) in object {
-        match value.as_str() {
-            Some(value) => entries.push((name.clone(), value.to_string())),
-            None => return Err(format!("environment: {name} is not a string")),
-        }
-    }
-    Ok(entries)
-}

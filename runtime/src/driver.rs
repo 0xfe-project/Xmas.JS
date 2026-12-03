@@ -319,9 +319,6 @@ impl Driver {
 
     pub fn slice(&mut self) -> Result<Slice, String> {
         self.refresh_heap();
-        // A module `provide` was given is defined here: it needs the engine free, and a host
-        // function runs inside it. Before any job, so an `evaluate` in this turn imports it.
-        crate::modules::realm::apply_staged(self)?;
         let started = Instant::now();
         let mut jobs = 0u64;
         while started.elapsed() < SLICE {
@@ -369,6 +366,8 @@ impl Driver {
         }
         // Results coming back from host async work must be settled on this thread (resolve needs &mut Js)
         let settled = self.host.pending.drain(&mut self.context)?;
+        // Signals that arrived are emitted on process here, on the thread that owns the realm.
+        let settled = settled + self.host.signals.deliver(&mut self.context)?;
         let timers = self.host.timers.fire_due(now, &mut self.context)?;
         // The realm's own sockets: run their futures, then let the realm answer what they posted.
         // Last, so a handler that answers immediately is already waiting when its connection next
@@ -397,7 +396,15 @@ impl Driver {
                 Some(when) => {
                     let wait = when.saturating_duration_since(Instant::now());
                     if wait > Duration::ZERO {
-                        smol::Timer::after(wait).await;
+                        // A signal or a finished host job is not kept waiting for the timer.
+                        let pending = self.host.pending.clone();
+                        future::or(
+                            async move {
+                                smol::Timer::after(wait).await;
+                            },
+                            async move { pending.wait().await },
+                        )
+                        .await;
                     }
                 }
                 // A listed socket is not idle: wait for its next byte, or for host work to land.
@@ -428,7 +435,14 @@ impl Driver {
                 Some(when) => {
                     let wait = when.saturating_duration_since(Instant::now());
                     if wait > Duration::ZERO {
-                        std::thread::sleep(wait);
+                        // A signal or a finished host job is not kept waiting for the timer.
+                        let pending = self.host.pending.clone();
+                        smol::block_on(future::or(
+                            async move {
+                                smol::Timer::after(wait).await;
+                            },
+                            async move { pending.wait().await },
+                        ));
                     }
                 }
                 None if self.host.bridge.has_work() => {

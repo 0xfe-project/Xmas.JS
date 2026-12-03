@@ -446,3 +446,254 @@ fn parses_registers_nothing() {
     run(&mut h, "globalThis.__r.parses('export default 1;'); return 'ok';");
     assert_eq!(h.driver().host.modules.len(), before);
 }
+
+// ---- isolation --------------------------------------------------------------------------------
+//
+// Every realm of a driver shares the driver's module table, so what one realm provides or compiles
+// has to be filed where no other realm can reach it.
+
+#[test]
+fn two_realms_providing_one_name_each_import_their_own() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:who', { default: 'A' });
+         globalThis.__b.provide('host:who', { default: 'B' });
+         return 'ok';",
+    );
+    // Both in flight at once, the first one awaiting so the second finishes inside it.
+    let body = "Promise.all([
+         globalThis.__a.evaluate(\"import who from 'host:who'; await null; export default who;\"),
+         globalThis.__b.evaluate(\"import who from 'host:who'; export default who;\"),
+       ]).then(function (both) { return { value: both.map(function (r) { return r.value; }) }; })";
+    assert_eq!(settled(&mut h, body), r#"value:["A","B"]"#);
+    // And one after the other, the first realm again after the second provided.
+    assert_eq!(
+        settled(&mut h, "globalThis.__a.evaluate(\"import who from 'host:who'; export default who;\")"),
+        r#"value:"A""#
+    );
+}
+
+#[test]
+fn a_linker_naming_a_provided_module_gets_its_own_realms() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:who', { default: 'A' });
+         globalThis.__b.provide('host:who', { default: 'B' });
+         return 'ok';",
+    );
+    let body = r#"globalThis.__a.evaluate(
+        'import who from "x"; export default who;',
+        { identifier: "main.js", linker: function () { return globalThis.__a.named("host:who"); } },
+      )"#;
+    assert_eq!(settled(&mut h, body), r#"value:"A""#);
+}
+
+#[test]
+fn a_realm_does_not_see_a_name_only_another_realm_provided() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:only-a', { default: 1 });
+         return 'ok';",
+    );
+    let out = settled(
+        &mut h,
+        "globalThis.__b.evaluate(\"import v from 'host:only-a'; export default v;\")",
+    );
+    assert!(out.starts_with("error:"), "{out}");
+}
+
+#[test]
+fn one_identifier_in_two_realms_is_two_modules() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         return 'ok';",
+    );
+    let body = "Promise.all([
+         globalThis.__a.evaluate(\"await null; export default 'a';\", { identifier: 'same.js' }),
+         globalThis.__b.evaluate(\"export default 'b';\", { identifier: 'same.js' }),
+         globalThis.__a.evaluate(\"export default 'a2';\", { identifier: 'same.js' }),
+       ]).then(function (all) { return { value: all.map(function (r) { return r.value; }) }; })";
+    assert_eq!(settled(&mut h, body), r#"value:["a","b","a2"]"#);
+}
+
+#[test]
+fn kill_releases_what_the_table_held_for_the_realm() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__a.provide('host:x', { default: 1 });
+         globalThis.__b.provide('host:x', { default: 2 });
+         return 'ok';",
+    );
+    assert_eq!(
+        settled(&mut h, "globalThis.__a.evaluate(\"import x from 'host:x'; export default x;\")"),
+        "value:1"
+    );
+    let modules = h.driver().host.modules.clone();
+    assert!(modules.owned_by(0) > 0);
+    run(&mut h, "globalThis.__a.kill(); return 'ok';");
+    assert_eq!(modules.owned_by(0), 0, "realm a's modules were kept after kill");
+    // The other realm keeps its own.
+    assert_eq!(
+        settled(&mut h, "globalThis.__b.evaluate(\"import x from 'host:x'; export default x;\")"),
+        "value:2"
+    );
+}
+
+#[test]
+fn one_evaluation_settling_leaves_the_other_realms_watched() {
+    let mut h = Harness::with_modules();
+    run(
+        &mut h,
+        "globalThis.__a = createRealm({ name: 'a' });
+         globalThis.__b = createRealm({ name: 'b' });
+         globalThis.__slow = globalThis.__b.evaluate('await new Promise(function () {});');
+         return 'ok';",
+    );
+    assert_eq!(settled(&mut h, "globalThis.__a.evaluate('export default 1;')"), "value:1");
+    // b is still in flight: a's evaluation finishing must not have stopped watching it.
+    assert_eq!(h.driver().host.realms.watching(), vec![1]);
+}
+
+// ---- async linkers and host bindings, through the loop ------------------------------------------
+//
+// `settle` above turns the queue a bounded number of times and does not wait for a timer. An async
+// linker or host binding that sleeps needs the whole loop: timers, then the jobs they release.
+
+/// Start `promise`, run the driver until nothing is left, and render what it answered -- with how
+/// long that took, so a test can say it finished promptly rather than eventually.
+fn settled_through_the_loop(h: &mut Harness, promise: &str) -> (String, Duration) {
+    h.eval("globalThis.__settled = undefined;").unwrap();
+    h.eval(&format!(
+        "{promise}.then(
+           function (r) {{ globalThis.__settled = 'value:' + JSON.stringify(r); }},
+           function (e) {{ globalThis.__settled = 'error:' + e.message; }});
+         undefined"
+    ))
+    .unwrap_or_else(|error| panic!("{promise}: {error}"));
+    let started = std::time::Instant::now();
+    h.driver()
+        .run_until_idle_blocking()
+        .unwrap_or_else(|error| panic!("loop: {error}"));
+    (run(h, "return String(globalThis.__settled);"), started.elapsed())
+}
+
+const ASYNC_CASE: &str = r#"
+  globalThis.__case = async function (n) {
+    const r = globalThis.__r;
+    const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+    const get = async () => { await sleep(1); return n; };
+    const e = await r.evaluate(
+      'import { x } from "dep"; import { get } from "host"; export default x + await get();',
+      {
+        identifier: "main.js",
+        linker: async (specifier) => {
+          await sleep(1);
+          return specifier === "dep" ? r.source("export const x = 1;", "dep.js") : r.values({ get });
+        },
+      },
+    );
+    return e.value;
+  };
+  return "ok";
+"#;
+
+#[test]
+fn an_async_linker_and_an_async_host_binding_settle_through_the_loop() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    run(&mut h, ASYNC_CASE);
+    let (answer, took) = settled_through_the_loop(&mut h, "globalThis.__case(41)");
+    assert_eq!(answer, "value:42");
+    assert!(took < Duration::from_secs(1), "took {took:?}");
+}
+
+#[test]
+fn fifty_async_evaluations_in_a_row_settle() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    run(&mut h, ASYNC_CASE);
+    let (answer, took) = settled_through_the_loop(
+        &mut h,
+        "(async () => { let sum = 0; for (let n = 0; n < 50; n++) sum += await globalThis.__case(n); return sum; })()",
+    );
+    // 50 * 1 + (0 + 1 + ... + 49)
+    assert_eq!(answer, "value:1275");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+/// The kill switch has to stop the loop by itself.
+///
+/// `kill_stops_a_running_loop` turns the driver under a 400ms deadline, which interrupts on its own
+/// and so passes whether or not the switch works. Here the switch fires well before the deadline,
+/// and the test fails if the switch is not the one the engine's interrupt reads.
+#[test]
+fn the_kill_switch_alone_stops_a_running_loop() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    h.eval("globalThis.__r.evaluate('while (true) {}').catch(function () {}); undefined")
+        .unwrap();
+    let switch = h.driver().host.realms.switch(0).expect("realm 0");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        switch.kill();
+    });
+    // A deadline only as a backstop, so a broken switch fails the test instead of hanging it: the
+    // switch fires at 100ms, the deadline at 3s, and the time taken says which one stopped it.
+    let started = std::time::Instant::now();
+    let mut stopped = false;
+    for _ in 0..50 {
+        if h.driver().timed(Duration::from_secs(3), |d| d.slice()).is_err() {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped, "the loop was never interrupted");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the deadline stopped it, not the switch: took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(run(&mut h, "return String(globalThis.__r.killed);"), "true");
+}
+
+// The v128 regression modules: V128_EDGE, V128_CYCLE, V128_STALE_SLOT.
+include!("v128/modules.rs");
+
+#[test]
+fn wasm_with_vector_locals_runs_inside_a_realm() {
+    // ripgrep's wasm32-wasip1 +simd128 build failed in a realm with "missing float-width tracking
+    // for machine reg"; these are the engine bugs behind it, reduced, run through the realm's own
+    // WebAssembly.
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    let source = format!(
+        "function run(bytes, ...args) {{
+           return new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes))).exports.f(...args);
+         }}
+         export default [
+           run({V128_EDGE}, 0), run({V128_EDGE}, 1),
+           run({V128_CYCLE}, 0, 0),
+           run({V128_STALE_SLOT}, 256, 4096, 20, 90),
+         ];"
+    )
+    .replace('\n', " ");
+    assert_eq!(
+        settled(&mut h, &format!("globalThis.__r.evaluate('{source}')")),
+        "value:[7,0,0,0]"
+    );
+}

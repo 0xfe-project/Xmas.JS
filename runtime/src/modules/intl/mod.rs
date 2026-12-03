@@ -1,4 +1,4 @@
-//! Intl: DateTimeFormat and NumberFormat over CLDR data, and nothing else yet.
+//! Intl: DateTimeFormat, NumberFormat and PluralRules over CLDR data, and nothing else yet.
 //!
 //! There is no ICU here and no C. The zone rules and the calendar come from temporal_rs, which
 //! this runtime already carries for Temporal; the rendering is the CLDR table in cldr_data.rs, and
@@ -6,9 +6,9 @@
 //! whole boundary; the classes, the option reading, the locale negotiation and the Date, Number
 //! and BigInt patches are in js/intl.js.
 //!
-//! What is missing is listed in docs/intl.md: no PluralRules, Collator, ListFormat,
-//! RelativeTimeFormat or DisplayNames, no compact, scientific or unit numbers, and a locale
-//! outside the table falls back to the language it shares, then to en-US.
+//! What is missing is listed in docs/intl.md: no Collator, ListFormat, RelativeTimeFormat or
+//! DisplayNames, no unit numbers, and a locale outside the table falls back to the language it
+//! shares, then to en-US.
 
 mod cldr_data;
 mod date_data;
@@ -361,6 +361,54 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .context()
             .define_function(&global, "__intl_number", 2, closure)
             .map_err(|error| format!("__intl_number: {error}"))?;
+    }
+
+    // __intl_plural(value, optionsJson): the plural form PluralRules.prototype.select answers.
+    {
+        let closure =
+            |scope: &mut Scope<'_>, value: f64, options: String| -> Result<Value, RuntimeError> {
+                let options: serde_json::Value = serde_json::from_str(&options)
+                    .map_err(|error| range_error(scope, &format!("plural options: {error}")))?;
+                Ok(text_value(number::plural(
+                    &number::shortest(value),
+                    &options,
+                )))
+            };
+        driver
+            .context()
+            .define_function(&global, "__intl_plural", 2, closure)
+            .map_err(|error| format!("__intl_plural: {error}"))?;
+    }
+
+    // __intl_plural_categories(locale, ordinal): the forms a rule answers, as one JSON array.
+    {
+        let closure =
+            |_: &mut Scope<'_>, locale: String, ordinal: bool| -> Result<Value, RuntimeError> {
+                let names: Vec<String> = number::plural_categories(&locale, ordinal)
+                    .iter()
+                    .map(|name| quote(name))
+                    .collect();
+                Ok(text_value(&format!("[{}]", names.join(","))))
+            };
+        driver
+            .context()
+            .define_function(&global, "__intl_plural_categories", 2, closure)
+            .map_err(|error| format!("__intl_plural_categories: {error}"))?;
+    }
+
+    // __intl_plural_range(locale, start, end): the form of a range by the forms of its ends.
+    {
+        let closure = |_: &mut Scope<'_>,
+                       locale: String,
+                       start: String,
+                       end: String|
+         -> Result<Value, RuntimeError> {
+            Ok(text_value(number::plural_range(&locale, &start, &end)))
+        };
+        driver
+            .context()
+            .define_function(&global, "__intl_plural_range", 3, closure)
+            .map_err(|error| format!("__intl_plural_range: {error}"))?;
     }
 
     // __intl_currency_digits(code): the fraction digits a currency is written with.
