@@ -406,13 +406,18 @@ pub fn link_workspaces() -> Result<Vec<CompactString>> {
             continue;
         }
 
-        #[cfg(not(unix))]
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, &link)?;
+        // A directory symlink needs a privilege on windows; a junction does not, and is what npm
+        // links a workspace package with there.
+        #[cfg(windows)]
+        junction::create(&target, &link)?;
+        #[cfg(not(any(unix, windows)))]
         return Err(eyre!(
             "workspace packages are linked with a symlink, which this platform does not have"
         ));
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
-            std::os::unix::fs::symlink(&target, &link)?;
             log_verbose(&format!("Linked workspace package {}", package.name));
             linked.push(package.name);
         }

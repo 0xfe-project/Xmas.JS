@@ -15,6 +15,23 @@ fn run(h: &mut Harness, flag: &str) {
     panic!("timed out waiting for {flag}");
 }
 
+/// The command that prints where it runs: `pwd` in sh, a bare `cd` in cmd.exe.
+const PWD: &str = if cfg!(windows) { "cd" } else { "pwd" };
+
+/// Two commands as one line of the platform's shell: `;` separates them in sh, `&` in cmd.exe.
+fn then(first: &str, second: &str) -> String {
+    if cfg!(windows) {
+        format!("{first}& {second}")
+    } else {
+        format!("{first}; {second}")
+    }
+}
+
+/// `text` as a JS string literal.
+fn js(text: &str) -> String {
+    format!("{text:?}")
+}
+
 fn harness() -> Harness {
     let mut h = Harness::with_modules();
     // Quiet, so the captured console holds only what a test prints itself.
@@ -27,7 +44,7 @@ fn a_command_answers_with_its_output() {
     let mut h = harness();
     h.eval(
         r#"(async () => {
-            const out = await $`printf 'hi\nthere'`;
+            const out = await $`printf "hi\nthere"`;
             globalThis.text = out.stdout;
             globalThis.code = out.exitCode;
             globalThis.ok = String(out.ok);
@@ -63,9 +80,11 @@ fn a_failing_command_throws_with_its_code() {
 #[test]
 fn nothrow_hands_back_the_output_of_a_failing_command() {
     let mut h = harness();
+    h.eval(&format!("globalThis.line = {};", js(&then("printf gone", "exit 2"))))
+        .expect("line");
     h.eval(
         r#"(async () => {
-            const out = await $`printf gone; exit 2`.nothrow();
+            const out = await $`${$.raw(line)}`.nothrow();
             globalThis.result = out.stdout + '/' + out.exitCode;
             globalThis.done = 'yes';
         })();"#,
@@ -189,11 +208,11 @@ fn a_timeout_that_is_not_a_duration_is_an_error() {
 #[test]
 fn a_command_runs_where_it_was_told_to() {
     let directory = std::env::temp_dir();
-    let quoted = format!("'{}'", directory.to_string_lossy().replace('\'', "\\'"));
+    let quoted = js(&directory.to_string_lossy());
     let mut h = harness();
     h.eval(&format!(
         r#"(async () => {{
-            const out = await $`pwd`.cwd({quoted});
+            const out = await $`{PWD}`.cwd({quoted});
             globalThis.result = out.stdout.trim();
             globalThis.done = 'yes';
         }})();"#
@@ -330,24 +349,39 @@ fn pipe_feeds_one_command_into_the_next() {
 
 #[test]
 fn cd_changes_where_the_next_command_runs_and_within_puts_it_back() {
+    let inner = std::env::temp_dir();
+    let root = inner.ancestors().last().expect("a root").to_path_buf();
     let mut h = harness();
+    h.eval(&format!(
+        "globalThis.inner = {}; globalThis.root = {}; globalThis.pwd = {};",
+        js(&inner.to_string_lossy()),
+        js(&root.to_string_lossy()),
+        js(PWD)
+    ))
+    .expect("places");
     h.eval(
         r#"(async () => {
-            cd('/tmp');
-            const inside = (await $`pwd`).stdout.trim();
+            cd(inner);
+            const inside = (await $`${$.raw(pwd)}`).stdout.trim();
             const nested = await within(async () => {
-                cd('/');
-                return (await $`pwd`).stdout.trim();
+                cd(root);
+                return (await $`${$.raw(pwd)}`).stdout.trim();
             });
-            const after = (await $`pwd`).stdout.trim();
-            globalThis.seen = [inside.endsWith('/tmp'), nested, after === inside].join('/');
+            const after = (await $`${$.raw(pwd)}`).stdout.trim();
+            globalThis.seen = [inside, nested, after].join('|');
             globalThis.done = 'yes';
         })();"#,
     )
     .expect("start");
     run(&mut h, "done");
-    // /tmp is /private/tmp on macOS, so the check is on the name, not on the exact path.
-    assert_eq!(h.expect_text("String(seen)"), "true///true");
+    let seen = h.expect_text("String(seen)");
+    let seen: Vec<&str> = seen.split('|').collect();
+    // /tmp is /private/tmp on macOS, and the windows temp directory may be a short 8.3 name, so
+    // the places are compared once canonical.
+    let canonical = |path: &str| std::fs::canonicalize(path).expect("canonical");
+    assert_eq!(canonical(seen[0]), canonical(&inner.to_string_lossy()));
+    assert_eq!(canonical(seen[1]), canonical(&root.to_string_lossy()));
+    assert_eq!(seen[2], seen[0]);
 }
 
 #[test]
@@ -383,7 +417,7 @@ fn which_finds_a_program_on_the_path() {
         r#"(async () => {
             const shell = await which('sh');
             const missing = await which('definitely-not-a-program-here', { nothrow: true });
-            globalThis.found = String(shell).endsWith('/sh');
+            globalThis.found = /[\\/]sh(\.exe)?$/i.test(String(shell));
             globalThis.missing = String(missing);
             globalThis.done = 'yes';
         })();"#,

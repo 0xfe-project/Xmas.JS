@@ -910,6 +910,7 @@ fn process_exposes_the_run() {
     assert_eq!(h.expect_text("String(Array.isArray(process.argv))"), "true");
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
+        "windows" => "win32",
         other => other,
     };
     assert_eq!(h.expect_text("process.platform"), platform);
@@ -1032,7 +1033,10 @@ fn os_reports_the_machine() {
     assert_eq!(h.expect_text("String(os.totalmem() > 0)"), "true");
     assert_eq!(h.expect_text("String(os.uptime() > 0)"), "true");
     assert_eq!(h.expect_text("String(os.loadavg().length)"), "3");
-    assert_eq!(h.expect_text("os.EOL"), "\n");
+    assert_eq!(
+        h.expect_text("os.EOL"),
+        if cfg!(windows) { "\r\n" } else { "\n" }
+    );
     assert_eq!(h.expect_text("String(os.homedir().length > 0)"), "true");
     assert_eq!(h.expect_text("String(os.tmpdir().length > 0)"), "true");
     assert_eq!(h.expect_text("typeof os.userInfo().username"), "string");
@@ -1051,6 +1055,8 @@ fn os_is_a_module_too() {
 #[test]
 fn path_strings_behave_like_node() {
     let mut h = Harness::with_modules();
+    // POSIX rules; on windows the default `path` is `path.win32`, as in Node.
+    h.eval("globalThis.path = path.posix").unwrap();
     assert_eq!(
         h.expect_text("path.dirname('/usr/local/bin')"),
         "/usr/local"
@@ -1088,16 +1094,19 @@ fn path_strings_behave_like_node() {
 fn path_resolve_walks_from_the_working_directory() {
     let mut h = Harness::with_modules();
     h.eval("globalThis.dir = process.cwd()").unwrap();
+    let sep = if cfg!(windows) { "\\" } else { "/" };
     assert_eq!(
         h.expect_text("path.resolve('foo', 'bar')"),
-        format!("{}/foo/bar", h.expect_text("dir"))
+        format!("{}{sep}foo{sep}bar", h.expect_text("dir"))
     );
-    assert_eq!(h.expect_text("path.resolve('/a', 'b', '..', 'c')"), "/a/c");
+    assert_eq!(h.expect_text("path.posix.resolve('/a', 'b', '..', 'c')"), "/a/c");
 }
 
 #[test]
 fn path_parse_and_format_round_trip() {
     let mut h = Harness::with_modules();
+    // POSIX rules; on windows the default `path` is `path.win32`, as in Node.
+    h.eval("globalThis.path = path.posix").unwrap();
     h.eval("globalThis.parts = path.parse('/home/user/app.ts')")
         .unwrap();
     assert_eq!(h.expect_text("parts.dir"), "/home/user");

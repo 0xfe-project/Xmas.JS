@@ -25,8 +25,8 @@ fn install_require_resolve(driver: &mut Driver) -> Result<(), String> {
              referrer: String,
              specifier: String|
              -> Result<String, quickjs_oxide::engine::api::core::RuntimeError> {
-                let referrer = match referrer.strip_prefix("file://") {
-                    Some(path) if !crate::resolve::is_remote(&referrer) => path.to_owned(),
+                let referrer = match crate::paths::path_of_file_url(&referrer) {
+                    Some(path) if !crate::resolve::is_remote(&referrer) => path.into_owned(),
                     _ => referrer,
                 };
                 crate::resolve::resolve_require(&referrer, &specifier).map_err(|reason| {

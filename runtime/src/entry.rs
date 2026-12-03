@@ -108,8 +108,8 @@ fn install_resolve(driver: &mut Driver) -> Result<(), String> {
                 // The compiler bakes in a module's own URL, which is what import.meta.url says;
                 // resolution works in paths, so a file: URL comes back to a path first. A remote
                 // referrer is left alone -- resolve already joins URLs.
-                let referrer = match referrer.strip_prefix("file://") {
-                    Some(path) if !crate::resolve::is_remote(&referrer) => path.to_owned(),
+                let referrer = match crate::paths::path_of_file_url(&referrer) {
+                    Some(path) if !crate::resolve::is_remote(&referrer) => path.into_owned(),
                     _ => referrer,
                 };
                 match crate::resolve::resolve(&referrer, &specifier) {

@@ -53,7 +53,7 @@ fn json_and_the_shipped_modules_are_required() {
             "app.ts",
             &format!(
                 "const data = require('./data.json');\nconst path = require('node:path');\n{}",
-                app("data.list.length + path.join('a', 'b')")
+                app("data.list.length + path.posix.join('a', 'b')")
             ),
         ),
         ("data.json", "{ \"list\": [1, 2, 3] }"),

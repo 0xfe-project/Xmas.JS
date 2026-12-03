@@ -4,11 +4,16 @@ mod common;
 
 use common::tree;
 use xmas_runtime::host::Host;
+use xmas_runtime::host::console::Console;
 use xmas_runtime::testrun::{run_file, Options};
 
 fn run(files: &[(&str, &str)], entry: &str) -> xmas_runtime::testrun::FileResult {
     let dir = tree(files);
-    run_file(&dir.join(entry), &Options::default(), Host::capture())
+    let console = Console::capture();
+    let result = run_file(&dir.join(entry), &Options::default(), Host::with_console(console.clone()));
+    // What the run reported, failures included: the harness shows it for a test that fails.
+    print!("{}", console.take());
+    result
 }
 
 #[test]
@@ -212,7 +217,9 @@ fn path_win32_follows_windows_rules() {
           expect(win32.resolve('C:\\\\a', '..', 'b')).toBe('C:\\\\b');
           expect(win32.parse('\\\\\\\\nas\\\\share\\\\proj').root).toBe('\\\\\\\\nas\\\\share\\\\');
           expect(win32.basename('C:\\\\a\\\\b.txt', '.txt')).toBe('b');
-          expect(path.sep).toBe('/');
+          // The default is the platform's own, as in Node.
+          expect(path.sep).toBe(process.platform === 'win32' ? '\\\\' : '/');
+          expect(path.posix.sep).toBe('/');
         });
     ")], "a.test.ts");
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);

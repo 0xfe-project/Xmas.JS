@@ -132,7 +132,7 @@ fn value(name: &str, url: &str) -> Option<String> {
         let directory = directory.trim_end_matches('/').to_owned();
         (directory, file)
     } else {
-        let path = url.strip_prefix("file://")?;
+        let path = crate::paths::path_of_file_url(url)?;
         let directory = match path.rsplit_once('/') {
             Some((directory, _)) => directory,
             None => return None,
@@ -149,7 +149,7 @@ fn value(name: &str, url: &str) -> Option<String> {
                 // so beats handing back an empty string that looks like a real one.
                 url.to_owned()
             } else {
-                url.strip_prefix("file://")?.to_owned()
+                crate::paths::path_of_file_url(url)?.into_owned()
             }
         }
         "dir" | "dirname" => directory,
