@@ -18,7 +18,8 @@ default-members = ["."]
 [workspace.dependencies]
 xmas-runtime = { path = "runtime" }
 # The wasm engine, pinned to one commit of its repository: wnjr-core runs a module.
-wnjr-core = { git = "https://github.com/0xfe-project/wnjr", rev = "39f2fa4a6e82e7476617ba936a51e4157bb337ac" }
+# 60b905a is 39f2fa4 plus the v128 edge/entry fixes (branch fix/v128-edge-moves-on-39f2fa4).
+wnjr-core = { git = "https://github.com/0xfe-project/wnjr", rev = "60b905a8c25a4d42d79555aa940767d0e02ac6f5" }
 
 [dependencies]
 xmas-runtime = { workspace = true }
