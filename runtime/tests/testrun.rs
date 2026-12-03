@@ -194,6 +194,7 @@ fn realms_of_concurrent_cases_keep_their_own_callbacks() {
     );
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!((r.pass, r.fail), (24 + 1 + 8, 0));
+}
 
 #[test]
 fn serve_binds_its_own_port_outside_xmas_serve() {
