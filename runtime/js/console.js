@@ -39,7 +39,7 @@
     debug: (...args) => write('debug', args),
     warn: (...args) => write('warn', args),
     error: (...args) => write('error', args),
-    trace: (...args) => write('error', ['Trace: ' + format(args), stack()]),
+    trace: (...args) => __console_write('error', 'Trace: ' + format(args) + '\n' + stack()),
     dir: (value, options) => write('log', [globalThis.util ? globalThis.util.inspect(value, options) : fallback([value])]),
     assert: (ok, ...args) => {
       if (ok) return;
