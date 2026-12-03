@@ -69,6 +69,10 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
         });
     }
 
+    if specifier.starts_with('#') {
+        return package_imports(referrer, specifier, mode);
+    }
+
     if is_relative(specifier) {
         let base = directory(referrer);
         let candidate = base.join(specifier);
@@ -329,6 +333,96 @@ fn canonical(path: &Path) -> Option<String> {
     Some(absolute.to_string_lossy().replace('\\', "/"))
 }
 
+/// What a target in `exports` or `imports` comes to once its conditions are chosen.
+enum Target {
+    /// `./x`: a file inside the package, relative to its directory.
+    Inside(PathBuf),
+    /// `pkg/x`: another package, resolved the ordinary way. Only `imports` may say this.
+    Package(String),
+}
+
+/// The entry of a subpath map (`exports` or `imports`) that `key` selects, and what its `*` stood
+/// for. An exact key wins; otherwise the pattern with the longest part before its star, which is
+/// node's PATTERN_KEY_COMPARE.
+fn match_key<'a>(
+    map: &'a serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Option<(&'a serde_json::Value, Option<String>)> {
+    if let Some(found) = map.get(key).filter(|_| !key.contains('*')) {
+        return Some((found, None));
+    }
+    let mut best: Option<(&str, &serde_json::Value, String)> = None;
+    for (pattern, value) in map {
+        let Some((head, tail)) = pattern.split_once('*') else {
+            continue;
+        };
+        if tail.contains('*') || key.len() < pattern.len() {
+            continue;
+        }
+        let Some(rest) = key.strip_prefix(head).and_then(|r| r.strip_suffix(tail)) else {
+            continue;
+        };
+        let better = match best {
+            None => true,
+            Some((current, ..)) => {
+                let current_head = current.split_once('*').map_or(current, |(h, _)| h);
+                head.len() > current_head.len()
+                    || (head.len() == current_head.len() && pattern.len() > current.len())
+            }
+        };
+        if better {
+            best = Some((pattern, value, rest.to_owned()));
+        }
+    }
+    best.map(|(_, value, star)| (value, Some(star)))
+}
+
+/// node's PACKAGE_TARGET_RESOLVE: choose among conditions, try an array's entries in turn, and
+/// put back what a `*` stood for. `None` is a target that is missing, invalid or `null` (barred).
+fn package_target(
+    target: &serde_json::Value,
+    wildcard: Option<&str>,
+    mode: Mode,
+    imports: bool,
+) -> Option<Target> {
+    match target {
+        serde_json::Value::String(text) => {
+            let text = match wildcard {
+                Some(star) => text.replace('*', star),
+                None => text.clone(),
+            };
+            if let Some(relative) = text.strip_prefix("./") {
+                // A target may not climb out of its package or into a node_modules inside it.
+                let escapes = relative
+                    .split(['/', '\\'])
+                    .any(|part| matches!(part, "." | ".." | "node_modules"));
+                return (!escapes).then(|| Target::Inside(PathBuf::from(relative)));
+            }
+            // Only `imports` may map to another package, and never to a path or a URL.
+            let bare = imports
+                && !text.is_empty()
+                && !text.starts_with('.')
+                && !text.starts_with('#')
+                && !is_absolute(&text)
+                && !text.contains(':');
+            bare.then_some(Target::Package(text))
+        }
+        serde_json::Value::Object(map) => {
+            // Conditions: the ones this runtime can honestly claim to be.
+            let conditions: &[&str] = match mode {
+                Mode::Import => &["import", "node", "default", "require"],
+                Mode::Require => &["node", "require", "default"],
+            };
+            let chosen = conditions.iter().find_map(|name| map.get(*name))?;
+            package_target(chosen, wildcard, mode, imports)
+        }
+        serde_json::Value::Array(list) => list
+            .iter()
+            .find_map(|entry| package_target(entry, wildcard, mode, imports)),
+        _ => None,
+    }
+}
+
 /// The file a package's `exports` field names for `subpath`, relative to the package directory.
 fn exports_target(root: &Path, subpath: &str, mode: Mode) -> Option<PathBuf> {
     let manifest = manifest(root)?;
@@ -338,47 +432,71 @@ fn exports_target(root: &Path, subpath: &str, mode: Mode) -> Option<PathBuf> {
     } else {
         format!("./{subpath}")
     };
-    let mut wildcard: Option<String> = None;
-    let mut target: &serde_json::Value = match exports {
-        serde_json::Value::String(_) if subpath.is_empty() => exports,
+    let (target, wildcard) = match exports {
+        serde_json::Value::String(_) | serde_json::Value::Array(_) if subpath.is_empty() => (exports, None),
         // Conditions with no subpath keys at all are the shorthand for ".".
-        serde_json::Value::Object(map) if subpath.is_empty() && !map.keys().any(|k| k.starts_with('.')) => exports,
-        serde_json::Value::Object(map) => match map.get(&key) {
-            Some(found) => found,
-            None => {
-                // "./utils/*": the star stands for the rest of the subpath, in the target too.
-                let (found, star) = map.iter().find_map(|(pattern, value)| {
-                    let (head, tail) = pattern.split_once('*')?;
-                    let rest = key.strip_prefix(head)?.strip_suffix(tail)?;
-                    (!rest.is_empty()).then(|| (value, rest.to_owned()))
-                })?;
-                wildcard = Some(star);
-                found
-            }
-        },
+        serde_json::Value::Object(map) if subpath.is_empty() && !map.keys().any(|k| k.starts_with('.')) => {
+            (exports, None)
+        }
+        serde_json::Value::Object(map) => match_key(map, &key)?,
         _ => return None,
     };
-    // Conditions: the ones this runtime can honestly claim to be.
-    loop {
-        match target {
-            serde_json::Value::String(target) => {
-                let relative = target.strip_prefix("./")?;
-                return Some(PathBuf::from(match &wildcard {
-                    Some(star) => relative.replace('*', star),
-                    None => relative.to_owned(),
-                }));
-            }
-            serde_json::Value::Object(map) => {
-                let conditions: &[&str] = match mode {
-                    Mode::Import => &["import", "node", "default", "require"],
-                    Mode::Require => &["node", "require", "default"],
-                };
-                target = conditions
-                    .iter()
-                    .find_map(|name| map.get(*name))?;
-            }
-            _ => return None,
+    match package_target(target, wildcard.as_deref(), mode, false)? {
+        Target::Inside(path) => Some(path),
+        Target::Package(_) => None,
+    }
+}
+
+/// node's PACKAGE_IMPORTS_RESOLVE: `#name` is looked up in the `imports` of the package the importer
+/// belongs to -- the nearest package.json above it, inside node_modules or not -- and nowhere else.
+fn package_imports(referrer: &str, specifier: &str, mode: Mode) -> Result<String, String> {
+    let not_defined = |manifest: Option<&Path>| match manifest {
+        Some(path) => format!(
+            "ERR_PACKAGE_IMPORT_NOT_DEFINED: package import specifier '{specifier}' is not defined in {} imported from {referrer}",
+            path.display()
+        ),
+        None => format!(
+            "ERR_PACKAGE_IMPORT_NOT_DEFINED: package import specifier '{specifier}' is not defined: no package.json above {referrer}"
+        ),
+    };
+    if specifier == "#" || specifier.starts_with("#/") {
+        return Err(format!(
+            "ERR_INVALID_MODULE_SPECIFIER: '{specifier}' is not a valid package import specifier, imported by {referrer}"
+        ));
+    }
+    let mut current = Some(directory(referrer));
+    let root = loop {
+        let Some(dir) = current else {
+            return Err(not_defined(None));
+        };
+        if dir.join("package.json").is_file() {
+            break dir;
         }
+        current = dir.parent().map(Path::to_path_buf);
+    };
+    let manifest_path = root.join("package.json");
+    let manifest = manifest(&root)
+        .ok_or_else(|| format!("cannot read {} (imported from {referrer})", manifest_path.display()))?;
+    let Some(serde_json::Value::Object(imports)) = manifest.get("imports") else {
+        return Err(not_defined(Some(&manifest_path)));
+    };
+    let (target, wildcard) = match_key(imports, specifier).ok_or_else(|| not_defined(Some(&manifest_path)))?;
+    match package_target(target, wildcard.as_deref(), mode, true) {
+        Some(Target::Inside(relative)) => probe(&root.join(&relative), mode).ok_or_else(|| {
+            format!(
+                "cannot find '{}' that '{specifier}' maps to in {}, imported from {referrer}",
+                relative.display(),
+                manifest_path.display()
+            )
+        }),
+        Some(Target::Package(name)) => {
+            // Resolved as the package itself would import it.
+            let from = manifest_path.to_string_lossy().replace('\\', "/");
+            resolve_as(&from, &name, mode).map_err(|reason| {
+                format!("'{specifier}' maps to '{name}' in {}: {reason}", manifest_path.display())
+            })
+        }
+        None => Err(not_defined(Some(&manifest_path))),
     }
 }
 
@@ -457,6 +575,32 @@ mod tests {
         assert_eq!(split_bare("react/jsx-runtime"), ("react", "jsx-runtime"));
         assert_eq!(split_bare("@scope/name"), ("@scope/name", ""));
         assert_eq!(split_bare("@scope/name/sub/x"), ("@scope/name", "sub/x"));
+    }
+
+    #[test]
+    fn the_longest_pattern_wins_and_an_exact_key_beats_both() {
+        let map: serde_json::Value = serde_json::json!({
+            "#a/*": "./short/*.js",
+            "#a/b/*": "./long/*.js",
+            "#a/b/c": "./exact.js",
+        });
+        let map = map.as_object().unwrap();
+        let (value, star) = match_key(map, "#a/b/x").unwrap();
+        assert_eq!((value.as_str().unwrap(), star.as_deref()), ("./long/*.js", Some("x")));
+        let (value, star) = match_key(map, "#a/z").unwrap();
+        assert_eq!((value.as_str().unwrap(), star.as_deref()), ("./short/*.js", Some("z")));
+        let (value, star) = match_key(map, "#a/b/c").unwrap();
+        assert_eq!((value.as_str().unwrap(), star), ("./exact.js", None));
+        // The star stands for at least one character.
+        assert!(match_key(map, "#a/").is_none());
+    }
+
+    #[test]
+    fn a_target_may_not_leave_its_package() {
+        let target = serde_json::json!("./../x.js");
+        assert!(package_target(&target, None, Mode::Import, true).is_none());
+        let target = serde_json::json!(["https://x/y.js", "./ok.js"]);
+        assert!(matches!(package_target(&target, None, Mode::Import, true), Some(Target::Inside(p)) if p == Path::new("ok.js")));
     }
 
     #[test]

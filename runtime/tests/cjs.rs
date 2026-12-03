@@ -180,3 +180,81 @@ fn create_require_works_under_any_name_and_with_a_url() {
     ]);
     assert_eq!(body, "5|MODULE_NOT_FOUND");
 }
+
+/// The `imports` of the package these fixtures share: an exact name, a pattern, conditions, and a
+/// name that stands for another package.
+const IMPORTS_MANIFEST: &str = r##"{
+  "name": "app",
+  "imports": {
+    "#exact": "./src/exact.js",
+    "#internal/*": "./src/internal/*.js",
+    "#cond": { "import": "./src/cond.mjs", "require": "./src/cond.cjs" },
+    "#dep": "dep",
+    "#barred": null
+  }
+}"##;
+
+fn imports_tree<'a>(app: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("package.json", IMPORTS_MANIFEST),
+        ("app.ts", app),
+        ("src/exact.js", "export default 'exact';\n"),
+        ("src/internal/a.js", "export default 'internal-a';\n"),
+        ("src/internal/deep/b.js", "export default 'internal-b';\n"),
+        ("src/cond.mjs", "export default 'cond-import';\n"),
+        ("src/cond.cjs", "module.exports = 'cond-require';\n"),
+        ("node_modules/dep/package.json", "{ \"name\": \"dep\", \"exports\": { \"import\": \"./esm.mjs\", \"require\": \"./main.cjs\" } }"),
+        ("node_modules/dep/esm.mjs", "export default 'dep-esm';\n"),
+        ("node_modules/dep/main.cjs", "module.exports = 'dep-cjs';\n"),
+        // A package inside node_modules reads its own imports, not the app's.
+        ("node_modules/styled/package.json", "{ \"name\": \"styled\", \"type\": \"module\", \"exports\": \"./index.js\", \"imports\": { \"#exact\": \"./vendor/own.js\" } }"),
+        ("node_modules/styled/index.js", "import own from '#exact';\nexport default 'styled:' + own;\n"),
+        ("node_modules/styled/vendor/own.js", "export default 'own';\n"),
+    ]
+}
+
+#[test]
+fn package_imports_resolve_from_an_esm_file() {
+    let app = "import exact from '#exact';\n\
+        import a from '#internal/a';\n\
+        import b from '#internal/deep/b';\n\
+        import cond from '#cond';\n\
+        import dep from '#dep';\n\
+        import styled from 'styled';\n\
+        async function reason(name: string) {\n\
+          try { await import(name); return ''; } catch (e: any) { return String(e.message ?? e); }\n\
+        }\n\
+        export default { async fetch() {\n\
+          const missing = await reason('#nope');\n\
+          const barred = await reason('#barred');\n\
+          const out = [exact, a, b, cond, dep, styled,\n\
+            missing.includes('ERR_PACKAGE_IMPORT_NOT_DEFINED') && !missing.includes('node_modules'),\n\
+            barred.includes('ERR_PACKAGE_IMPORT_NOT_DEFINED')].join('|');\n\
+          return new Response(out);\n\
+        } };\n";
+    let body = answered(&imports_tree(app));
+    assert_eq!(body, "exact|internal-a|internal-b|cond-import|dep-esm|styled:own|true|true");
+}
+
+#[test]
+fn package_imports_resolve_from_require() {
+    let app = "const cond = require('#cond');\n\
+        const dep = require('#dep');\n\
+        const a = require('#internal/a');\n\
+        let missing = '';\n\
+        try { require('#nope'); } catch (e: any) { missing = e.code + ':' + e.message.includes('ERR_PACKAGE_IMPORT_NOT_DEFINED'); }\n\
+        const out = [cond, dep, a.default ?? a, missing].join('|');\n\
+        export default { fetch() { return new Response(out); } };\n";
+    let body = answered(&imports_tree(app));
+    assert_eq!(body, "cond-require|dep-cjs|internal-a|MODULE_NOT_FOUND:true");
+}
+
+#[test]
+fn package_imports_resolve_through_create_require() {
+    let app = "import { createRequire } from 'node:module';\n\
+        const load = createRequire(import.meta.url);\n\
+        const out = [load('#cond'), load('#dep')].join('|');\n\
+        export default { fetch() { return new Response(out); } };\n";
+    let body = answered(&imports_tree(app));
+    assert_eq!(body, "cond-require|dep-cjs");
+}
