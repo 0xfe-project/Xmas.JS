@@ -108,6 +108,11 @@ impl Pending {
         let _ = self.inner.wake.try_send(());
     }
 
+    /// The wake end on its own, for a thread that is not the realm's: a signal arriving uses it.
+    pub fn waker(&self) -> smol::channel::Sender<()> {
+        self.inner.wake.clone()
+    }
+
     /// Wait until any job finishes. Used by the event loop instead of polling on a timer.
     pub async fn wait(&self) {
         let _ = self.inner.woken.recv().await;
