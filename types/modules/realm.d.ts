@@ -6,8 +6,8 @@
  *
  * A realm here is NOT a separate global environment: code it evaluates runs in the caller's own
  * context with the same globalThis and built-in prototypes. What a realm owns is a name, a kill flag
- * and the evaluations started through it. Modules given with `provide()` are shared by every realm
- * of the runtime.
+ * the modules given with `provide()`, and the evaluations started through it. A name one realm
+ * provides is invisible to every other realm, which may provide the same name for itself.
  */
 declare module "xmas:realm" {
     /** Options of {@link createRealm}. */
@@ -84,19 +84,21 @@ declare module "xmas:realm" {
         parses(source: string, options?: { identifier?: string }): boolean;
         /**
          * Make `exports` importable as `specifier` (each key a named export, `default` included).
-         * The name is registered for the whole runtime, not only this realm; providing it again
-         * replaces it, also for importers that already hold its namespace.
+         * The name is this realm's alone: modules evaluated by another realm do not see it, and
+         * another realm providing the same name gets a module of its own. Providing it again
+         * replaces it for later evaluations; a module that already imported it keeps the old one.
+         * Only modules evaluated through this realm see it -- not files on disk they import.
          */
         provide(specifier: string, exports: Record<string, unknown>): void;
         /** A linker answer: compile `text` as the module `identifier` (default: the specifier). */
         source(text: string, identifier?: string): SourceAnswer;
         /** A linker answer: a module whose exports are these values. */
         values(exports: Record<string, unknown>, identifier?: string): ValuesAnswer;
-        /** A linker answer: the module already registered as `name`. */
+        /** A linker answer: the module already registered as `name` (this realm's own `provide` first). */
         named(name: string): NamedAnswer;
         /**
          * Stop the realm: code of it running now is interrupted at its next statement, pending
-         * evaluations reject, and later calls throw.
+         * evaluations reject, later calls throw, and the modules held for it are released.
          */
         kill(): void;
     }

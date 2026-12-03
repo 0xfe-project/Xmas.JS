@@ -154,3 +154,44 @@ fn globals_work_without_an_import_and_a_broken_file_reports_an_error() {
     let r = result("this is a syntax error(");
     assert!(r.error.is_some());
 }
+
+/// Test cases in one file share a driver. Each creating a realm and providing the same host name
+/// with its own callback must reach its own callback, once -- including when the realms'
+/// evaluations are all in flight together.
+#[test]
+fn realms_of_concurrent_cases_keep_their_own_callbacks() {
+    let r = result(
+        "import { test, expect } from 'xmas:test';
+         import { createRealm } from 'xmas:realm';
+         const N = 24;
+         const counts = new Array(N).fill(0);
+         const realms = [];
+         // Every case registers its callback before any realm evaluates: an import that resolved
+         // through a table shared by the driver would find the last case's callback.
+         for (let i = 0; i < N; i++) {
+           test.concurrent('case ' + i, () => {
+             const realm = createRealm({ name: 'case' + i });
+             realm.provide('host:auth', { authorize: () => { counts[i]++; return i; } });
+             realms.push([i, realm]);
+           });
+         }
+         test('every case saw its own callback exactly once', async () => {
+           const all = await Promise.all(realms.map(([i, realm]) => realm.evaluate(
+             \"import { authorize } from 'host:auth'; await new Promise((r) => setTimeout(r, 2)); export default authorize();\",
+           )));
+           expect(all.map((out) => out.value)).toEqual(realms.map(([i]) => i));
+           expect(counts).toEqual(new Array(N).fill(1));
+         });
+         for (let i = 0; i < 8; i++) {
+           test('sequential ' + i, async () => {
+             let calls = 0;
+             const realm = createRealm();
+             realm.provide('host:auth', { authorize: () => { calls++; } });
+             await realm.evaluate(\"import { authorize } from 'host:auth'; authorize();\");
+             expect(calls).toBe(1);
+           });
+         }",
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!((r.pass, r.fail), (24 + 1 + 8, 0));
+}
