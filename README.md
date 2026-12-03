@@ -105,6 +105,21 @@ cargo build --release      # needs a recent nightly Rust, no C compiler
 ./target/release/xmas --help
 ```
 
+### GitHub Actions
+
+[setup-xmas](https://github.com/0xfe-project/setup-xmas) installs a released `xmas` on Linux,
+macOS and Windows runners, checks it against the release's `SHA256SUMS`, puts it on `PATH`, and
+caches both the binary and the package store (`.xmas/store`, keyed on `xmas.lock`):
+
+```yaml
+- uses: actions/checkout@v7
+- uses: 0xfe-project/setup-xmas@v1
+  with:
+    xmas-version: latest   # or rc, 0.10.0-rc.3, ^0.10; or xmas-version-file: .xmas-version
+- run: xmas install --immutable
+- run: xmas test
+```
+
 ### TypeScript types
 
 `xmas-types` (in [types/](types/README.md)) declares every global and built-in module, `node:*` and
