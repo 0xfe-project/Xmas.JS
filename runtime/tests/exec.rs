@@ -42,10 +42,13 @@ fn harness() -> Harness {
 #[test]
 fn a_command_answers_with_its_output() {
     let mut h = harness();
+    h.eval(&format!("globalThis.line = {};", js(&then("echo hi", "echo there"))))
+        .expect("line");
     h.eval(
         r#"(async () => {
-            const out = await $`printf "hi\nthere"`;
-            globalThis.text = out.stdout;
+            const out = await $`${$.raw(line)}`;
+            // cmd.exe's echo ends each line with \r\n.
+            globalThis.text = out.stdout.replace(/\r\n/g, '\n').replace(/\n$/, '');
             globalThis.code = out.exitCode;
             globalThis.ok = String(out.ok);
             globalThis.done = 'yes';

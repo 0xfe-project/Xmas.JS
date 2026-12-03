@@ -1083,7 +1083,14 @@ fn stat_json(meta: &std::fs::Metadata) -> String {
     let (dev, ino, mode, nlink, uid, gid, rdev, blksize, blocks, atime, ctime) = (
         0u64,
         0u64,
-        if meta.is_dir() { 0o040000u32 } else { 0o100000u32 },
+        // What lstat sees: a link is a link, which is what isSymbolicLink() reads.
+        if meta.file_type().is_symlink() {
+            0o120000u32
+        } else if meta.is_dir() {
+            0o040000u32
+        } else {
+            0o100000u32
+        },
         1u64,
         0u32,
         0u32,
@@ -1142,12 +1149,6 @@ fn truncate_fd(fd: i32, length: u64) -> std::io::Result<()> {
     if unsafe { libc::ftruncate(fd, length as libc::off_t) } < 0 { Err(last_error()) } else { Ok(()) }
 }
 
-#[cfg(not(unix))]
-fn sync_fd(_: i32, _: bool) -> std::io::Result<()> { unsupported() }
-
-#[cfg(not(unix))]
-fn truncate_fd(_: i32, _: u64) -> std::io::Result<()> { unsupported() }
-
 #[cfg(unix)]
 fn with_fd<T>(fd: i32, job: impl FnOnce(&std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
     use std::os::unix::io::FromRawFd;
@@ -1184,20 +1185,158 @@ fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> {
     if count < 0 { Err(last_error()) } else { Ok(count as usize) }
 }
 
+/// Windows has no small-integer descriptors to hand JS, so this process keeps its own table: an
+/// open file under a number from 3 up, as libuv numbers them there. 0, 1 and 2 are the standard
+/// streams.
 #[cfg(not(unix))]
-fn unsupported<T>() -> std::io::Result<T> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "file descriptors are not supported on this platform"))
+mod descriptors {
+    use std::collections::HashMap;
+    use std::fs::File;
+    use std::io::{Read, Seek, SeekFrom, Write};
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    // Node's own values on windows (fs.constants there).
+    pub const O_RDONLY: i32 = 0;
+    pub const O_WRONLY: i32 = 1;
+    pub const O_RDWR: i32 = 2;
+    pub const O_APPEND: i32 = 8;
+    pub const O_CREAT: i32 = 256;
+    pub const O_TRUNC: i32 = 512;
+    pub const O_EXCL: i32 = 1024;
+
+    struct Table {
+        next: i32,
+        open: HashMap<i32, Arc<File>>,
+    }
+
+    fn table() -> &'static Mutex<Table> {
+        static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
+        TABLE.get_or_init(|| Mutex::new(Table { next: 3, open: HashMap::new() }))
+    }
+
+    fn bad() -> std::io::Error {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "bad file descriptor")
+    }
+
+    fn file(fd: i32) -> std::io::Result<Arc<File>> {
+        let table = table().lock().map_err(|_| bad())?;
+        table.open.get(&fd).cloned().ok_or_else(bad)
+    }
+
+    pub fn open(path: &str, flags: i32, _mode: u32) -> std::io::Result<i32> {
+        let mut options = std::fs::OpenOptions::new();
+        match flags & 3 {
+            O_WRONLY => options.write(true),
+            O_RDWR => options.read(true).write(true),
+            _ => options.read(true),
+        };
+        if flags & O_APPEND != 0 {
+            options.append(true);
+        }
+        if flags & O_TRUNC != 0 {
+            options.truncate(true);
+        }
+        if flags & O_CREAT != 0 {
+            if flags & O_EXCL != 0 {
+                options.create_new(true);
+            } else {
+                options.create(true);
+            }
+        }
+        let opened = options.open(path)?;
+        let mut table = table().lock().map_err(|_| bad())?;
+        let fd = table.next;
+        table.next += 1;
+        table.open.insert(fd, Arc::new(opened));
+        Ok(fd)
+    }
+
+    pub fn close(fd: i32) -> std::io::Result<()> {
+        let mut table = table().lock().map_err(|_| bad())?;
+        table.open.remove(&fd).map(|_| ()).ok_or_else(bad)
+    }
+
+    pub fn with<T>(fd: i32, job: impl FnOnce(&File) -> std::io::Result<T>) -> std::io::Result<T> {
+        job(&file(fd)?)
+    }
+
+    /// At `position` when it is one, leaving the file's own offset where it was (as libuv does);
+    /// at that offset, moving it, when it is not.
+    pub fn read(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> {
+        let mut buffer = vec![0u8; length];
+        if fd == 0 {
+            let count = std::io::stdin().read(&mut buffer)?;
+            buffer.truncate(count);
+            return Ok(buffer);
+        }
+        let file = file(fd)?;
+        let mut handle = &*file;
+        let count = if position >= 0.0 {
+            let was = handle.stream_position()?;
+            handle.seek(SeekFrom::Start(position as u64))?;
+            let count = handle.read(&mut buffer);
+            handle.seek(SeekFrom::Start(was))?;
+            count?
+        } else {
+            handle.read(&mut buffer)?
+        };
+        buffer.truncate(count);
+        Ok(buffer)
+    }
+
+    pub fn write(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> {
+        match fd {
+            1 => {
+                let mut out = std::io::stdout().lock();
+                out.write_all(data)?;
+                out.flush()?;
+                return Ok(data.len());
+            }
+            2 => {
+                let mut out = std::io::stderr().lock();
+                out.write_all(data)?;
+                out.flush()?;
+                return Ok(data.len());
+            }
+            _ => {}
+        }
+        let file = file(fd)?;
+        let mut handle = &*file;
+        if position >= 0.0 {
+            let was = handle.stream_position()?;
+            handle.seek(SeekFrom::Start(position as u64))?;
+            let written = handle.write(data);
+            handle.seek(SeekFrom::Start(was))?;
+            written
+        } else {
+            handle.write(data)
+        }
+    }
+
+    pub fn sync(fd: i32, data_only: bool) -> std::io::Result<()> {
+        let file = file(fd)?;
+        if data_only { file.sync_data() } else { file.sync_all() }
+    }
+
+    pub fn truncate(fd: i32, length: u64) -> std::io::Result<()> {
+        file(fd)?.set_len(length)
+    }
 }
+
 #[cfg(not(unix))]
-fn open_fd(_: &str, _: i32, _: u32) -> std::io::Result<i32> { unsupported() }
+fn open_fd(path: &str, flags: i32, mode: u32) -> std::io::Result<i32> { descriptors::open(path, flags, mode) }
 #[cfg(not(unix))]
-fn close_fd(_: i32) -> std::io::Result<()> { unsupported() }
+fn close_fd(fd: i32) -> std::io::Result<()> { descriptors::close(fd) }
 #[cfg(not(unix))]
-fn with_fd<T>(_: i32, _: impl FnOnce(&std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> { unsupported() }
+fn with_fd<T>(fd: i32, job: impl FnOnce(&std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> { descriptors::with(fd, job) }
 #[cfg(not(unix))]
-fn read_fd(_: i32, _: usize, _: f64) -> std::io::Result<Vec<u8>> { unsupported() }
+fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> { descriptors::read(fd, length, position) }
 #[cfg(not(unix))]
-fn write_fd(_: i32, _: &[u8], _: f64) -> std::io::Result<usize> { unsupported() }
+fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> { descriptors::write(fd, data, position) }
+#[cfg(not(unix))]
+fn sync_fd(fd: i32, data_only: bool) -> std::io::Result<()> { descriptors::sync(fd, data_only) }
+#[cfg(not(unix))]
+fn truncate_fd(fd: i32, length: u64) -> std::io::Result<()> { descriptors::truncate(fd, length) }
 
 /// Node's flag strings ('r', 'w+', 'ax', ...) or a number, as the platform's open(2) bits.
 #[cfg(unix)]
@@ -1221,7 +1360,26 @@ fn flag_bits(flags: &str) -> std::io::Result<i32> {
     Ok(bits)
 }
 #[cfg(not(unix))]
-fn flag_bits(_: &str) -> std::io::Result<i32> { unsupported() }
+fn flag_bits(flags: &str) -> std::io::Result<i32> {
+    use descriptors::*;
+    if let Ok(number) = flags.parse::<i32>() {
+        return Ok(number);
+    }
+    let bits = match flags {
+        "r" | "rs" | "sr" => O_RDONLY,
+        "r+" | "rs+" | "sr+" => O_RDWR,
+        "w" => O_WRONLY | O_CREAT | O_TRUNC,
+        "wx" | "xw" => O_WRONLY | O_CREAT | O_TRUNC | O_EXCL,
+        "w+" => O_RDWR | O_CREAT | O_TRUNC,
+        "wx+" | "xw+" => O_RDWR | O_CREAT | O_TRUNC | O_EXCL,
+        "a" | "as" | "sa" => O_WRONLY | O_CREAT | O_APPEND,
+        "ax" | "xa" => O_WRONLY | O_CREAT | O_APPEND | O_EXCL,
+        "a+" | "as+" | "sa+" => O_RDWR | O_CREAT | O_APPEND,
+        "ax+" | "xa+" => O_RDWR | O_CREAT | O_APPEND | O_EXCL,
+        _ => return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)),
+    };
+    Ok(bits)
+}
 
 /// The platform's own values for fs.constants, as JSON.
 #[cfg(unix)]
@@ -1235,5 +1393,5 @@ fn constants_json() -> String {
 }
 #[cfg(not(unix))]
 fn constants_json() -> String {
-    "{\"F_OK\":0,\"R_OK\":4,\"W_OK\":2,\"X_OK\":1,\"S_IFMT\":61440,\"S_IFREG\":32768,\"S_IFDIR\":16384,\"S_IFLNK\":40960,\"COPYFILE_EXCL\":1}".to_string()
+    "{\"F_OK\":0,\"R_OK\":4,\"W_OK\":2,\"X_OK\":1,\"O_RDONLY\":0,\"O_WRONLY\":1,\"O_RDWR\":2,\"O_APPEND\":8,\"O_CREAT\":256,\"O_TRUNC\":512,\"O_EXCL\":1024,\"S_IFMT\":61440,\"S_IFREG\":32768,\"S_IFDIR\":16384,\"S_IFLNK\":40960,\"COPYFILE_EXCL\":1}".to_string()
 }
