@@ -447,6 +447,108 @@ fn parses_registers_nothing() {
     assert_eq!(h.driver().host.modules.len(), before);
 }
 
+// ---- async linkers and host bindings, through the loop ------------------------------------------
+//
+// `settle` above turns the queue a bounded number of times and does not wait for a timer. An async
+// linker or host binding that sleeps needs the whole loop: timers, then the jobs they release.
+
+/// Start `promise`, run the driver until nothing is left, and render what it answered -- with how
+/// long that took, so a test can say it finished promptly rather than eventually.
+fn settled_through_the_loop(h: &mut Harness, promise: &str) -> (String, Duration) {
+    h.eval("globalThis.__settled = undefined;").unwrap();
+    h.eval(&format!(
+        "{promise}.then(
+           function (r) {{ globalThis.__settled = 'value:' + JSON.stringify(r); }},
+           function (e) {{ globalThis.__settled = 'error:' + e.message; }});
+         undefined"
+    ))
+    .unwrap_or_else(|error| panic!("{promise}: {error}"));
+    let started = std::time::Instant::now();
+    h.driver()
+        .run_until_idle_blocking()
+        .unwrap_or_else(|error| panic!("loop: {error}"));
+    (run(h, "return String(globalThis.__settled);"), started.elapsed())
+}
+
+const ASYNC_CASE: &str = r#"
+  globalThis.__case = async function (n) {
+    const r = globalThis.__r;
+    const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+    const get = async () => { await sleep(1); return n; };
+    const e = await r.evaluate(
+      'import { x } from "dep"; import { get } from "host"; export default x + await get();',
+      {
+        identifier: "main.js",
+        linker: async (specifier) => {
+          await sleep(1);
+          return specifier === "dep" ? r.source("export const x = 1;", "dep.js") : r.values({ get });
+        },
+      },
+    );
+    return e.value;
+  };
+  return "ok";
+"#;
+
+#[test]
+fn an_async_linker_and_an_async_host_binding_settle_through_the_loop() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    run(&mut h, ASYNC_CASE);
+    let (answer, took) = settled_through_the_loop(&mut h, "globalThis.__case(41)");
+    assert_eq!(answer, "value:42");
+    assert!(took < Duration::from_secs(1), "took {took:?}");
+}
+
+#[test]
+fn fifty_async_evaluations_in_a_row_settle() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    run(&mut h, ASYNC_CASE);
+    let (answer, took) = settled_through_the_loop(
+        &mut h,
+        "(async () => { let sum = 0; for (let n = 0; n < 50; n++) sum += await globalThis.__case(n); return sum; })()",
+    );
+    // 50 * 1 + (0 + 1 + ... + 49)
+    assert_eq!(answer, "value:1275");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+/// The kill switch has to stop the loop by itself.
+///
+/// `kill_stops_a_running_loop` turns the driver under a 400ms deadline, which interrupts on its own
+/// and so passes whether or not the switch works. Here the switch fires well before the deadline,
+/// and the test fails if the switch is not the one the engine's interrupt reads.
+#[test]
+fn the_kill_switch_alone_stops_a_running_loop() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    h.eval("globalThis.__r.evaluate('while (true) {}').catch(function () {}); undefined")
+        .unwrap();
+    let switch = h.driver().host.realms.switch(0).expect("realm 0");
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        switch.kill();
+    });
+    // A deadline only as a backstop, so a broken switch fails the test instead of hanging it: the
+    // switch fires at 100ms, the deadline at 3s, and the time taken says which one stopped it.
+    let started = std::time::Instant::now();
+    let mut stopped = false;
+    for _ in 0..50 {
+        if h.driver().timed(Duration::from_secs(3), |d| d.slice()).is_err() {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped, "the loop was never interrupted");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the deadline stopped it, not the switch: took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(run(&mut h, "return String(globalThis.__r.killed);"), "true");
+}
+
 // The v128 regression modules: V128_EDGE, V128_CYCLE, V128_STALE_SLOT.
 include!("v128/modules.rs");
 
