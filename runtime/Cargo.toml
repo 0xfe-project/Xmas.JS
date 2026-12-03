@@ -62,6 +62,10 @@ temporal_rs = { version = "0.2.6", default-features = false, features = ["compil
 timezone_provider = "0.2.6"
 zerovec = "0.11"
 zerotrie = "0.2"
+# Intl.Segmenter: the UAX #29 grapheme, word and sentence rules with their tables, pure Rust and
+# small. ICU4X's icu_segmenter would add the dictionary and LSTM models for CJK and Thai words,
+# which are megabytes; see docs/intl.md for what leaving them out means.
+unicode-segmentation = "1.13"
 trillium = "1.4"
 trillium-http = "1.8"
 trillium-client = "0.9.21"

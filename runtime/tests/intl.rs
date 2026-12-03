@@ -547,3 +547,120 @@ fn plural_rules_options_ranges_and_resolved() {
         "[\"other\",\"one\",\"one\",\"one\",\"other\",\"other\",\"other\",{\"locale\":\"en\",\"type\":\"cardinal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":3,\"pluralCategories\":[\"one\",\"other\"],\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"},{\"locale\":\"fr\",\"type\":\"ordinal\",\"minimumIntegerDigits\":1,\"minimumFractionDigits\":0,\"maximumFractionDigits\":3,\"pluralCategories\":[\"one\",\"other\"],\"roundingIncrement\":1,\"roundingMode\":\"halfExpand\",\"roundingPriority\":\"auto\",\"trailingZeroDisplay\":\"auto\"},\"zh\",\"[object Intl.PluralRules]\",0,\"function\",\"other\",\"one\"]"
     );
 }
+
+// --- Intl.Segmenter ---------------------------------------------------------
+//
+// Every expected value below is what Node 24.20 printed for the same script.
+
+/// The cases a terminal measures widths with: ZWJ families, flags, skin tones, a decomposed é,
+/// Hangul syllables and conjoining jamo, CRLF and an Indic conjunct.
+#[test]
+fn graphemes_are_extended_grapheme_clusters() {
+    let answer = eval(
+        r#"const g = new Intl.Segmenter('en', { granularity: 'grapheme' });
+        const segs = (s) => [...g.segment(s)].map((x) => x.segment);
+        JSON.stringify([segs('👨‍👩‍👧‍👦🇨🇳👍🏽éx'), segs('한국어 각'),
+            segs('a\r\nbक्ष'), [...g.segment('🇨🇳x')].map((x) => x.index)])"#,
+    );
+    assert_eq!(
+        answer,
+        concat!(
+            r#"[["👨‍👩‍👧‍👦","🇨🇳","👍🏽","#,
+            "\"e\u{301}\"",
+            r#","x"],["한","국","어"," ","#,
+            "\"\u{1100}\u{1161}\u{11a8}\"",
+            r#"],["a","\r\n","b","क्ष"],[0,4]]"#
+        )
+    );
+}
+
+#[test]
+fn words_carry_is_word_like() {
+    let answer = eval(
+        r#"const w = new Intl.Segmenter('en', { granularity: 'word' });
+        JSON.stringify([...w.segment("Hello, world! It's 3.14 now.")]
+            .map((x) => [x.segment, x.index, x.isWordLike]))"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[["Hello",0,true],[",",5,false],[" ",6,false],["world",7,true],["!",12,false],[" ",13,false],["It's",14,true],[" ",18,false],["3.14",19,true],[" ",23,false],["now",24,true],[".",27,false]]"#
+    );
+}
+
+/// Korean and kana words match Node. Han runs do not: ICU splits them with a dictionary
+/// (Node gives 中文 / 分词 / 测试 and 日本語), and UAX #29's default rules give one ideograph per
+/// word. docs/intl.md says so.
+#[test]
+fn cjk_words_follow_the_default_rules() {
+    let answer = eval(
+        r#"const w = new Intl.Segmenter('zh', { granularity: 'word' });
+        JSON.stringify([...w.segment('中文 日本語のテキスト 한국어 문장')]
+            .map((x) => [x.segment, x.isWordLike]))"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[["中",true],["文",true],[" ",false],["日",true],["本",true],["語",true],["の",true],["テキスト",true],[" ",false],["한국어",true],[" ",false],["문장",true]]"#
+    );
+}
+
+#[test]
+fn sentences() {
+    let answer = eval(
+        r#"const s = new Intl.Segmenter('en', { granularity: 'sentence' });
+        JSON.stringify([...s.segment('Hello there. How are you? I am fine! Mr. Smith went to Washington. 你好。再见。')]
+            .map((x) => x.segment))"#,
+    );
+    assert_eq!(
+        answer,
+        r#"["Hello there. ","How are you? ","I am fine! ","Mr. ","Smith went to Washington. ","你好。","再见。"]"#
+    );
+}
+
+#[test]
+fn containing_finds_the_segment_around_an_index() {
+    let answer = eval(
+        r#"const w = new Intl.Segmenter('en', { granularity: 'word' }).segment('Hello, world!');
+        JSON.stringify([w.containing(0), w.containing(5), w.containing(7), w.containing(-1),
+            w.containing(99), w.containing(12),
+            new Intl.Segmenter('en').segment('👨‍👩‍👧‍👦x').containing(3),
+            new Intl.Segmenter('en', { granularity: 'sentence' }).segment('A b. C d.').containing(6)])"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[{"segment":"Hello","index":0,"input":"Hello, world!","isWordLike":true},{"segment":",","index":5,"input":"Hello, world!","isWordLike":false},{"segment":"world","index":7,"input":"Hello, world!","isWordLike":true},null,null,{"segment":"!","index":12,"input":"Hello, world!","isWordLike":false},{"segment":"👨‍👩‍👧‍👦","index":0,"input":"👨‍👩‍👧‍👦x"},{"segment":"C d.","index":5,"input":"A b. C d."}]"#
+    );
+}
+
+#[test]
+fn segmenter_options_and_shape() {
+    let answer = eval(
+        r#"const g = new Intl.Segmenter('en');
+        const w = new Intl.Segmenter('en', { granularity: 'word' });
+        const out = [g.resolvedOptions(), w.resolvedOptions(),
+            new Intl.Segmenter().resolvedOptions().granularity,
+            new Intl.Segmenter('zh-CN', { granularity: 'word' }).resolvedOptions(),
+            Intl.Segmenter.supportedLocalesOf(['en-US', 'zh']),
+            Object.keys([...g.segment('a')][0]), Object.keys([...w.segment('a')][0]),
+            Object.prototype.toString.call(g),
+            Object.prototype.toString.call(g.segment('a')[Symbol.iterator]()),
+            Intl.Segmenter.length];
+        try { new Intl.Segmenter('en', { granularity: 'line' }); } catch (e) { out.push(e.name); }
+        try { Intl.Segmenter(); } catch (e) { out.push(e.name); }
+        JSON.stringify(out)"#,
+    );
+    assert_eq!(
+        answer,
+        r#"[{"locale":"en","granularity":"grapheme"},{"locale":"en","granularity":"word"},"grapheme",{"locale":"zh-CN","granularity":"word"},["en-US","zh"],["segment","index","input"],["segment","index","input","isWordLike"],"[object Intl.Segmenter]","[object Segmenter String Iterator]",0,"RangeError","TypeError"]"#
+    );
+}
+
+/// A long string is cut a window at a time, and the windows agree with Node at every seam.
+#[test]
+fn a_long_string_iterates_to_the_end() {
+    let answer = eval(
+        r#"const big = 'Hello wörld 👨‍👩‍👧‍👦 한국어. '.repeat(2000);
+        const count = (granularity) => { let n = 0; for (const _ of new Intl.Segmenter('en', { granularity }).segment(big)) n++; return n; };
+        JSON.stringify([count('grapheme'), count('word'), count('sentence')])"#,
+    );
+    assert_eq!(answer, "[38000,18000,2000]");
+}

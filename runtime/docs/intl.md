@@ -1,7 +1,7 @@
 # Intl
 
 `Intl` is a global with two formatters, `DateTimeFormat` and `NumberFormat`, the
-`PluralRules` they choose words by, plus `Intl.supportedValuesOf` and `Intl.getCanonicalLocales`. There is no ICU and no C behind it: the
+`PluralRules` they choose words by, a `Segmenter`, plus `Intl.supportedValuesOf` and `Intl.getCanonicalLocales`. There is no ICU and no C behind it: the
 CLDR data the two formatters need is a small table in Rust (`runtime/src/modules/intl/cldr_data.rs`),
 and everything else is ordinary code.
 
@@ -22,6 +22,8 @@ that make `Date.prototype.toLocale*String`, `Number.prototype.toLocaleString` an
 | `__intl_plural_range(locale, start, end)` | the form of a range by the forms of its ends |
 | `__intl_currency_digits(code)` | the minor unit of a currency |
 | `__intl_currencies()` | the currencies the table names, for `supportedValuesOf('currency')` |
+| `__intl_segment(granularity, string, start)` | the ends of the segments from one boundary on, one window's worth |
+| `__intl_segment_containing(granularity, string, index)` | the segment holding one code unit |
 
 ## Locales
 
@@ -166,7 +168,30 @@ data; the rules themselves are written in `modules/intl/number.rs`.
 rules are a language's; a language outside the table resolves to the default locale and uses the
 English rules, where Node would have rules of its own for it.
 
+## Intl.Segmenter
+
+`segment`, `resolvedOptions` and `supportedLocalesOf`, with the `grapheme`, `word` and `sentence`
+granularities. `segment(string)` returns a Segments object that iterates `{ segment, index, input }`
+(plus `isWordLike` for words) and has `containing(index)`. The boundaries are UAX #29's, from the
+pure-Rust `unicode-segmentation` crate (`runtime/src/modules/intl/segment.rs`):
+
+- Graphemes are extended grapheme clusters, the full rule set: emoji ZWJ sequences, flags, skin-tone
+  modifiers, combining marks, Hangul syllables and jamo, CRLF, Indic conjuncts. They match Node.
+- Words and sentences follow UAX #29's default rules. `isWordLike` is true when the segment holds a
+  letter or a number (kana and ideographs included).
+- Iteration is lazy: the prelude asks Rust for the segments of one window of the string at a time
+  (2048 code units, growing when a segment is longer), so the first segment of a long string costs
+  as much as the first of a short one. `containing(index)` walks windows from the start of the string.
+
+Where it differs from Node: ICU, behind Node, splits Chinese and Japanese ideographs (and Thai, Lao,
+Khmer, Burmese) into words with a dictionary or an LSTM model; that data is megabytes and is left
+out. Here those scripts get UAX #29's default word rules: each Han ideograph is a word of its own
+(`中文` is `中` and `文`, where Node gives `中文`), and Thai and the other complex-context scripts break
+at every grapheme (`สวัสดีครับ` is seven words, where Node gives `สวัสดี` and `ครับ`). Kana runs, Hangul and
+every space-separated script match Node. The locale is reported back by `resolvedOptions` but does
+not change the rules, as it does not for ICU's root rules either.
+
 ## Not there yet
 
-`Collator`, `ListFormat`, `RelativeTimeFormat`, `DisplayNames`, `Segmenter` and `Locale` are not
+`Collator`, `ListFormat`, `RelativeTimeFormat`, `DisplayNames` and `Locale` are not
 implemented; `Intl.Collator` and the others are `undefined`.
