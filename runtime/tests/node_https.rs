@@ -5,14 +5,14 @@
 //! P-256 server and client certificate it issued, and a self-signed RSA one. They are committed so
 //! nothing here needs a certificate generator, which would bring C (ring or aws-lc) into the build.
 //!
-//! The script does its requests itself and puts what it saw on a plain node:http server; the test
-//! reads that back. That keeps the realm on its own thread, sliced in a loop, the way a listening
-//! server has to run (see node_http.rs).
+//! The script does its requests itself and logs what it saw as one `REPORT <json>` line; the realm
+//! thread hands its captured console to the test. That keeps the realm on its own thread, sliced in
+//! a loop, the way a listening server has to run (see node_http.rs), and needs no port picked ahead
+//! of time: every server here listens on 0, so tests running side by side cannot collide.
 
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -41,9 +41,11 @@ impl Drop for Running {
     }
 }
 
-fn run(script: String) -> Running {
+/// Run `script` in a realm on its own thread. What it logs arrives on the receiver, line by line.
+fn run(script: String) -> (Running, mpsc::Receiver<String>) {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
+    let (lines, received) = mpsc::channel();
     let handle = std::thread::spawn(move || {
         let mut driver = match entry::realm(Host::capture(), "") {
             Ok(driver) => driver,
@@ -56,24 +58,41 @@ fn run(script: String) -> Running {
             if let Err(error) = driver.slice() {
                 panic!("slice: {error}");
             }
+            for line in driver.host.console.take().lines() {
+                let _ = lines.send(line.to_string());
+            }
             std::thread::sleep(Duration::from_millis(1));
         }
     });
-    Running {
-        stop,
-        handle: Some(handle),
+    (
+        Running {
+            stop,
+            handle: Some(handle),
+        },
+        received,
+    )
+}
+
+/// The first logged line that starts with `marker`, without it. Panics, with everything that was
+/// logged, if none arrives within 30 seconds.
+fn wait_for(received: &mpsc::Receiver<String>, marker: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match received.recv_timeout(left) {
+            // The captured console tags each line with its level: `[log] text`.
+            Ok(line) => match line.trim_start_matches("[log] ").strip_prefix(marker) {
+                Some(rest) => return rest.to_string(),
+                None => seen.push(line),
+            },
+            Err(_) => panic!("no {marker:?} line; the script logged: {seen:#?}"),
+        }
     }
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port");
-    let port = listener.local_addr().expect("address").port();
-    drop(listener);
-    port
-}
-
-/// The fixtures, the report server and a request helper, ahead of every script.
-fn prelude(report_port: u16) -> String {
+/// The fixtures, the report function and a request helper, ahead of every script.
+fn prelude() -> String {
     let fixtures = serde_json::json!({
         "ca": CA,
         "serverCert": SERVER_CERT,
@@ -85,17 +104,14 @@ fn prelude(report_port: u16) -> String {
     });
     format!(
         r#"
-import http from "node:http";
 import https from "node:https";
 import {{ Buffer }} from "node:buffer";
 
 const TLS = {fixtures};
 
-// What the script saw, served once it is all in, as JSON on a plain http server.
+// What the script saw, once it is all in, as one line the test waits for.
 function report(value) {{
-  http.createServer((request, response) => {{
-    response.writeHead(200, {{ "content-type": "application/json" }}).end(JSON.stringify(value));
-  }}).listen({report_port}, "127.0.0.1");
+  console.log("REPORT " + JSON.stringify(value));
 }}
 
 // One https request, settled with what came back or the error message.
@@ -121,33 +137,9 @@ function listening(server) {{
 
 /// Run `body` after the prelude and return what it reported.
 fn reported(body: &str) -> Value {
-    let port = free_port();
-    let script = format!("{}\n{body}", prelude(port));
-    let _running = run(script);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let mut stream = loop {
-        match TcpStream::connect(("127.0.0.1", port)) {
-            Ok(stream) => break stream,
-            Err(error) => {
-                if Instant::now() > deadline {
-                    panic!("nothing was reported on {port}: {error}");
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    };
-    stream
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .expect("a read timeout");
-    stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
-        .expect("write the request");
-    let mut buffer = Vec::new();
-    stream.read_to_end(&mut buffer).expect("read the report");
-    let text = String::from_utf8_lossy(&buffer).to_string();
-    let (head, body) = text.split_once("\r\n\r\n").expect("a response head");
-    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    serde_json::from_str(body).unwrap_or_else(|error| panic!("{body}: {error}"))
+    let (_running, received) = run(format!("{}\n{body}", prelude()));
+    let text = wait_for(&received, "REPORT ");
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
 #[test]
@@ -273,16 +265,17 @@ fn curl_reaches_the_https_server() {
         eprintln!("curl is not installed; skipping");
         return;
     }
-    let port = free_port();
     let script = format!(
         r#"{}
-https.createServer({{ key: TLS.serverKey, cert: TLS.serverCert }}, (request, response) => {{
+const server = https.createServer({{ key: TLS.serverKey, cert: TLS.serverCert }}, (request, response) => {{
   response.writeHead(200, {{ "content-type": "text/plain" }}).end("curl ok " + request.url);
-}}).listen({port}, "127.0.0.1");
+}});
+listening(server).then((port) => console.log("PORT " + port));
 "#,
-        prelude(free_port())
+        prelude()
     );
-    let _running = run(script);
+    let (_running, received) = run(script);
+    let port: u16 = wait_for(&received, "PORT ").parse().expect("a port");
     let url = format!("https://127.0.0.1:{port}/hi");
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
