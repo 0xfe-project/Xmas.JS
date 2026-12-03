@@ -1,5 +1,5 @@
 
-// Intl.DateTimeFormat and Intl.NumberFormat, and the Date, Number and BigInt methods that
+// Intl.DateTimeFormat, Intl.NumberFormat and Intl.Segmenter, and the Date, Number and BigInt methods that
 // delegate to them.
 //
 // The heavy part -- the zone rules, the calendar, the CLDR patterns and the decimal rounding -- is
@@ -659,11 +659,142 @@
     if (typeof BigInt === 'function') patch(BigInt.prototype, BigInt.prototype.valueOf);
   }
 
+  // --- Intl.Segmenter ------------------------------------------------------
+  //
+  // The boundaries are UAX #29's, found in Rust (modules/intl/segment.rs) a batch at a time:
+  // __intl_segment(granularity, string, start) hands back the ends of the segments that start at
+  // `start`, as many as one window of the string settles. Iterating never cuts the whole string
+  // up front. A word segment's end comes doubled, plus one when the word is word-like.
+
+  const GRANULARITIES = ['grapheme', 'word', 'sentence'];
+  const segmenterSlots = new WeakMap();
+  const segmentsSlots = new WeakMap();
+  const segmentIteratorSlots = new WeakMap();
+  const IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+
+  function segmentData(input, start, end, granularity, wordLike) {
+    const data = { segment: input.slice(start, end), index: start, input };
+    if (granularity === 'word') data.isWordLike = wordLike;
+    return data;
+  }
+
+  function Segmenter(locales, options) {
+    if (new.target === undefined) throw typeError("Constructor Intl.Segmenter requires 'new'");
+    const list = localeList(locales);
+    if (options === undefined) options = Object.create(null);
+    else if (options === null || (typeof options !== 'object' && typeof options !== 'function')) {
+      throw typeError('Options must be an object');
+    }
+    getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
+    const granularity = options.granularity === undefined ? 'grapheme' : String(options.granularity);
+    if (!GRANULARITIES.includes(granularity)) {
+      throw rangeError('Value ' + granularity + ' out of range for Intl.Segmenter options property granularity');
+    }
+    const locale = list.length ? list[0] : defaultLocale('LC_CTYPE');
+    segmenterSlots.set(this, { locale, granularity });
+  }
+  Object.defineProperty(Segmenter, 'length', { value: 0 });
+
+  function segmenterSlot(object, method) {
+    const slot = typeof object === 'object' && object !== null ? segmenterSlots.get(object) : undefined;
+    if (slot === undefined) throw typeError('Method Intl.Segmenter.prototype.' + method + ' called on incompatible receiver');
+    return slot;
+  }
+
+  // %SegmentsPrototype%: what segment() returns. It has no constructor of its own.
+  const SegmentsPrototype = {
+    containing(index) {
+      const slot = segmentsSlots.get(this);
+      if (slot === undefined) throw typeError('Method %Segments.prototype%.containing called on incompatible receiver');
+      let n = Number(index);
+      n = Number.isNaN(n) ? 0 : Math.trunc(n);
+      if (n < 0 || n >= slot.input.length) return undefined;
+      const found = JSON.parse(__intl_segment_containing(slot.granularity, slot.input, n));
+      if (found === null) return undefined;
+      const [start, code] = found;
+      const word = slot.granularity === 'word';
+      const end = word ? Math.floor(code / 2) : code;
+      return segmentData(slot.input, start, end, slot.granularity, word && (code & 1) === 1);
+    },
+    [Symbol.iterator]() {
+      const slot = segmentsSlots.get(this);
+      if (slot === undefined) throw typeError('Method %Segments.prototype%[@@iterator] called on incompatible receiver');
+      const iterator = Object.create(SegmentIteratorPrototype);
+      segmentIteratorSlots.set(iterator, { input: slot.input, granularity: slot.granularity, position: 0, ends: [], next: 0 });
+      return iterator;
+    },
+  };
+  for (const name of ['containing', Symbol.iterator]) {
+    Object.defineProperty(SegmentsPrototype, name, { enumerable: false });
+  }
+  Object.defineProperty(SegmentsPrototype[Symbol.iterator], 'name', { value: '[Symbol.iterator]' });
+
+  // %SegmentIteratorPrototype%: one batch of ends at a time, fetched when the last runs out.
+  const SegmentIteratorPrototype = Object.create(IteratorPrototype);
+  Object.defineProperty(SegmentIteratorPrototype, 'next', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value: function next() {
+      const slot = segmentIteratorSlots.get(this);
+      if (slot === undefined) throw typeError('Method %SegmentIterator.prototype%.next called on incompatible receiver');
+      if (slot.next >= slot.ends.length) {
+        if (slot.position >= slot.input.length) return { value: undefined, done: true };
+        slot.ends = JSON.parse(__intl_segment(slot.granularity, slot.input, slot.position));
+        slot.next = 0;
+        if (slot.ends.length === 0) {
+          slot.position = slot.input.length;
+          return { value: undefined, done: true };
+        }
+      }
+      const code = slot.ends[slot.next++];
+      const word = slot.granularity === 'word';
+      const end = word ? Math.floor(code / 2) : code;
+      const start = slot.position;
+      slot.position = end;
+      return { value: segmentData(slot.input, start, end, slot.granularity, word && code % 2 === 1), done: false };
+    },
+  });
+  Object.defineProperty(SegmentIteratorPrototype, Symbol.toStringTag, { configurable: true, value: 'Segmenter String Iterator' });
+
+  Object.defineProperties(Segmenter.prototype, {
+    resolvedOptions: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function resolvedOptions() {
+        const slot = segmenterSlot(this, 'resolvedOptions');
+        return { locale: slot.locale, granularity: slot.granularity };
+      },
+    },
+    segment: {
+      configurable: true,
+      writable: true,
+      enumerable: false,
+      value: function segment(string) {
+        const slot = segmenterSlot(this, 'segment');
+        const segments = Object.create(SegmentsPrototype);
+        segmentsSlots.set(segments, { input: String(string), granularity: slot.granularity });
+        return segments;
+      },
+    },
+    [Symbol.toStringTag]: { configurable: true, value: 'Intl.Segmenter' },
+  });
+  Object.defineProperty(Segmenter, 'supportedLocalesOf', {
+    configurable: true,
+    writable: true,
+    enumerable: false,
+    value: function supportedLocalesOf(locales) {
+      return localeList(locales).slice();
+    },
+  });
+
   // --- the namespace --------------------------------------------------------
 
   const Intl = {
     DateTimeFormat,
     NumberFormat,
+    Segmenter,
     supportedValuesOf(key) {
       const text = String(key);
       if (text === 'timeZone') return allZones.slice();
