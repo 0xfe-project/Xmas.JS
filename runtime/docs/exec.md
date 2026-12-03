@@ -34,7 +34,7 @@ follow:
 | `.quiet()` | print nothing, whatever `$.verbose` says |
 | `.timeout(ms)` | kill it after that long, and throw (accepts `'1s'`, `'500ms'`, `'2m'`) |
 | `.cwd(dir)` | run there |
-| `.env(map)` | add to the environment |
+| `.env(map)` | run with this environment, and only this one (see below) |
 | `.stdin(value)` | hand it this input |
 | `.pipe(next)` | feed its output to the next command |
 
@@ -59,6 +59,24 @@ returns a `ProcessOutput` instead of a promise:
 
     const out = $.sync`git rev-parse HEAD`;
     const quietOne = $({ nothrow: true }).sync`exit 4`;   // exitCode 4
+
+## The environment: `$.env`
+
+As in zx, `$.env` is `process.env` until a script sets it, the live object: a variable set on
+`process.env` reaches the next command. `$.env = map`, `$({ env: map })` and `.env(map)` each
+**replace** the environment, they do not add to it: the command sees what is in `map` and nothing
+else of this process's. The innermost one wins whole, so ``$({ env: a })`cmd`.env(b)`` runs with `b`
+alone. To add a variable, spread `process.env` in:
+
+    await $({ env: { ...process.env, FOO: '1' } })`make`;   // everything, plus FOO
+    await $({ env: { FOO: '1' } })`make`;                   // FOO, and whatever the shell sets itself
+
+`preferLocal` still puts `<cwd>/node_modules/.bin` first on the `PATH` of whichever environment
+that turns out to be. Values become strings and `undefined` ones are left out, as in Node.
+
+**Changed:** `$.env` used to start empty and every `env` was added on top of this process's
+environment, so the parent's tokens and keys reached every command; `.env()` also merged into the
+preset's map. Code that relied on that has to spread `process.env` as above.
 
 A `timeout` — in a preset, in `$.timeout = ...` or in `.timeout()` — is milliseconds or a duration
 string: `'500ms'`, `'5s'`, `'2m'`, `'1h'`. A string that is neither throws a `TypeError` where it is

@@ -12,11 +12,33 @@ fn console_writes_to_the_host_sink() {
     let mut h = Harness::with_modules();
     h.eval("console.log('a', 1, { b: 2 }); console.warn('w'); console.assert(false, 'boom');")
         .unwrap();
-    let out = h.host().console.take();
-    // console.log formats like Node: util.format, so an object is inspected.
-    assert!(out.contains("[log] a 1 { b: 2 }"), "{out}");
-    assert!(out.contains("[warn] w"), "{out}");
-    assert!(out.contains("[error] Assertion failed: boom"), "{out}");
+    let (stdout, stderr) = h.host().console.take_streams();
+    // console.log formats like Node: util.format, so an object is inspected. Like Node, a line has
+    // no level prefix; log goes to stdout, warn and a failed assert to stderr.
+    assert_eq!(stdout, "a 1 { b: 2 }\n");
+    assert_eq!(stderr, "w\nAssertion failed: boom\n");
+}
+
+#[test]
+fn console_levels_pick_the_node_stream() {
+    let mut h = Harness::with_modules();
+    h.eval(
+        "console.log('{\"a\":1}'); console.info('i'); console.debug('d'); console.dir({ x: 1 });
+         console.error('oops'); console.warn('w'); console.trace('t'); console.assert(true, 'quiet');",
+    )
+    .unwrap();
+    let (stdout, stderr) = h.host().console.take_streams();
+    assert_eq!(stdout, "{\"a\":1}\ni\nd\n{ x: 1 }\n");
+    assert!(stderr.starts_with("oops\nw\nTrace: t\n"), "{stderr}");
+    assert!(!stdout.contains('['), "{stdout}");
+}
+
+#[test]
+fn console_take_interleaves_both_streams() {
+    let mut h = Harness::with_modules();
+    h.eval("console.log('1'); console.error('2'); console.log('3');")
+        .unwrap();
+    assert_eq!(h.host().console.take(), "1\n2\n3\n");
 }
 
 #[test]
@@ -90,8 +112,9 @@ fn timer_callback_throwing_does_not_kill_the_loop() {
     .unwrap();
     idle(&mut h);
     assert_eq!(h.expect_number("after"), 1.0);
-    let out = h.host().console.take();
-    assert!(out.contains("timer callback threw"), "{out}");
+    let (stdout, stderr) = h.host().console.take_streams();
+    assert!(stderr.contains("timer callback threw"), "{stderr}");
+    assert_eq!(stdout, "");
 }
 
 #[test]
@@ -987,8 +1010,9 @@ fn process_stdout_writes_through_the_console() {
     let mut h = Harness::with_modules();
     h.eval("process.stdout.write('a'); process.stderr.write('b');")
         .unwrap();
-    let out = h.host().console.take();
-    assert_eq!(out, "ab");
+    let (stdout, stderr) = h.host().console.take_streams();
+    assert_eq!(stdout, "a");
+    assert_eq!(stderr, "b");
     assert_eq!(h.expect_text("String(process.stdout.fd)"), "1");
 }
 

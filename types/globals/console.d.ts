@@ -5,13 +5,14 @@
  * `count`, `timeLog` or `Console` class.
  *
  * Arguments are formatted with `util.format` (so `%s`, `%d`, `%o` work and objects are
- * inspected). `log`, `debug` and `dir` go to stdout; `info` is its own level; `warn`, `error`,
- * `trace` and failed `assert`s go to stderr.
+ * inspected). As in Node, each call writes exactly the formatted text and a newline, with no
+ * level prefix: `console.log('x')` writes `x\n`. `log`, `info`, `debug`, `dir` and `timeEnd` go
+ * to stdout; `warn`, `error`, `trace` and failed `assert`s go to stderr.
  */
 interface Console {
     /** Prints the formatted arguments on stdout. */
     log(...data: unknown[]): void;
-    /** Prints the formatted arguments at the info level. */
+    /** Prints the formatted arguments on stdout; same output as `log`. */
     info(...data: unknown[]): void;
     /** Prints the formatted arguments; same output as `log`. */
     debug(...data: unknown[]): void;
