@@ -72,25 +72,35 @@ fn zstd_available() -> bool {
         .unwrap_or(false)
 }
 
+/// Write `input` to the child's stdin from a thread of its own while this one collects stdout.
+///
+/// Writing all of it first and reading after deadlocks once the input outgrows what the pipes
+/// and zstd's own buffer hold: zstd stops reading to wait for its full stdout, and the write
+/// waits for zstd. A macOS pipe starts at 16KB, and the frames here run to 300KB.
+fn feed(mut child: std::process::Child, input: Vec<u8>) -> std::process::Output {
+    let mut stdin = child.stdin.take().expect("stdin");
+    let writer = std::thread::spawn(move || {
+        // A zstd that gives up early closes its end; its exit status says why, not this write.
+        let _ = stdin.write_all(&input);
+    });
+    let output = child.wait_with_output().expect("zstd runs");
+    writer.join().expect("stdin writer");
+    output
+}
+
 /// `zstd -d` on the frame, or None when there is no zstd to ask.
 fn zstd_decodes(frame: &[u8]) -> Option<Result<Vec<u8>, String>> {
     if !zstd_available() {
         return None;
     }
-    let mut child = Command::new("zstd")
+    let child = Command::new("zstd")
         .args(["-d", "-c", "-q"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .ok()?;
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(frame)
-        .expect("write frame");
-    let output = child.wait_with_output().expect("zstd runs");
+    let output = feed(child, frame.to_vec());
     Some(if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -144,19 +154,13 @@ fn a_frame_the_real_zstd_wrote_is_read_here() {
         return;
     }
     let input: Vec<u8> = (0..100_000u32).map(|value| (value % 251) as u8).collect();
-    let mut child = Command::new("zstd")
+    let child = Command::new("zstd")
         .args(["-c", "-q", "-19"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .expect("zstd runs");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(&input)
-        .expect("write input");
-    let output = child.wait_with_output().expect("zstd runs");
+    let output = feed(child, input.clone());
     assert!(output.status.success());
     // A frame that is compressed, not stored: the decoder has to actually decode it.
     assert!(output.stdout.len() < input.len() / 2, "{} bytes", output.stdout.len());

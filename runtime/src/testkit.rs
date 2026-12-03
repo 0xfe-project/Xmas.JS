@@ -357,3 +357,81 @@ pub fn constant(
 ) -> Result<Value, quickjs_oxide::engine::api::core::RuntimeError> {
     Ok(Value::Int(42))
 }
+
+/// How long a test that waits on a socket gets before the watchdog calls it hung.
+///
+/// Far above what any of them needs (milliseconds, seconds on a loaded runner), and far below
+/// the CI job's own limit, so a hang turns into a red test with a reason instead of an hour of
+/// a runner doing nothing.
+pub const WATCHDOG: Duration = Duration::from_secs(120);
+
+/// The steps a watched test has passed, so a hang can say where it stopped.
+#[derive(Clone, Default)]
+pub struct Steps {
+    started: Option<Instant>,
+    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Steps {
+    /// Note that the test is about to do this. Printed too, so a passing run shows the timing.
+    pub fn step(&self, what: impl Into<String>) {
+        let what = what.into();
+        let at = self
+            .started
+            .map(|start| start.elapsed())
+            .unwrap_or_default();
+        let line = format!("[{:>8.3}s] {what}", at.as_secs_f64());
+        eprintln!("{line}");
+        if let Ok(mut log) = self.log.lock() {
+            log.push(line);
+        }
+    }
+
+    fn report(&self) -> String {
+        match self.log.lock() {
+            Ok(log) if log.is_empty() => "  (no step was reached)".to_string(),
+            Ok(log) => log
+                .iter()
+                .map(|line| format!("  {line}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Err(_) => "  (the step log is poisoned)".to_string(),
+        }
+    }
+}
+
+/// Run a test body on its own thread and fail if it has not finished within `limit`.
+///
+/// A test that blocks forever (an `accept` nobody connects to, a driver waiting for host work
+/// that never lands) cannot be interrupted, but it does not have to take the test binary with
+/// it: the watchdog panics with the last step the body reached, and the stuck thread is left
+/// behind for the process exit to collect. A panic inside the body is passed through as is.
+pub fn watchdog<F>(name: &str, limit: Duration, body: F)
+where
+    F: FnOnce(&Steps) + Send + 'static,
+{
+    let steps = Steps {
+        started: Some(Instant::now()),
+        ..Steps::default()
+    };
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let watched = steps.clone();
+    let worker = std::thread::Builder::new()
+        .name(format!("watched: {name}"))
+        .spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(&watched)));
+            let _ = done_tx.send(outcome);
+        })
+        .expect("spawn the watched test");
+    match done_rx.recv_timeout(limit) {
+        Ok(Ok(())) => {
+            let _ = worker.join();
+        }
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => panic!(
+            "{name}: still running after {}s, so it is stuck; the steps it reached:\n{}",
+            limit.as_secs(),
+            steps.report()
+        ),
+    }
+}
