@@ -9,6 +9,7 @@
 //! system certificate store is read and no C compiler is needed to build it.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +20,8 @@ use trillium_client::{Client, Method};
 use trillium_rustls::RustlsConfig;
 use trillium_smol::ClientConfig as TcpClient;
 
+use crate::host::tls::{self, ClientOptions};
+
 /// How many redirects fetch follows before giving up, the same limit the web platform sets.
 const MAX_REDIRECTS: usize = 20;
 
@@ -28,6 +31,10 @@ pub const ABORTED: &str = "The operation was aborted";
 thread_local! {
     /// Built on the first request of a thread. A thread that never fetches never builds it.
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
+    /// Clients for requests that brought their own TLS options (a `ca`, a client certificate, or
+    /// `rejectUnauthorized: false`), one per distinct set, so each keeps a pool of its own and
+    /// never hands its connections to a request that asked for verification.
+    static CUSTOM: RefCell<HashMap<ClientOptions, Client>> = RefCell::new(HashMap::new());
 }
 
 /// What one request asks for.
@@ -36,6 +43,9 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
+    /// TLS options for this request. The default is the shared client: web roots, no client
+    /// certificate.
+    pub tls: ClientOptions,
 }
 
 /// What came back. The body is a stream: the caller reads it at its own speed.
@@ -129,12 +139,23 @@ fn tls() -> Arc<TlsClient> {
     )
 }
 
-fn client() -> Client {
-    CLIENT.with(|slot| {
-        slot.borrow_mut()
-            .get_or_insert_with(|| Client::new(RustlsConfig::new(tls(), TcpClient::default())))
-            .clone()
-    })
+fn client(options: &ClientOptions) -> Result<Client, String> {
+    if options.is_default() {
+        return Ok(CLIENT.with(|slot| {
+            slot.borrow_mut()
+                .get_or_insert_with(|| Client::new(RustlsConfig::new(tls(), TcpClient::default())))
+                .clone()
+        }));
+    }
+    if let Some(client) = CUSTOM.with(|clients| clients.borrow().get(options).cloned()) {
+        return Ok(client);
+    }
+    let client = Client::new(RustlsConfig::new(
+        tls::client_config(options)?,
+        TcpClient::default(),
+    ));
+    CUSTOM.with(|clients| clients.borrow_mut().insert(options.clone(), client.clone()));
+    Ok(client)
 }
 
 /// Send one request, following redirects when asked.
@@ -173,7 +194,7 @@ pub async fn send(
             url::Url::parse(&url).map_err(|error| format!("Failed to parse URL: {error}"))?;
         let method_value =
             Method::try_from(method.as_str()).map_err(|_| format!("Invalid method {method}"))?;
-        let mut conn = client().build_conn(method_value, parsed.clone());
+        let mut conn = client(&request.tls)?.build_conn(method_value, parsed.clone());
         for (name, value) in &headers {
             conn = conn.with_request_header(name.clone(), value.clone());
         }
@@ -383,6 +404,7 @@ mod tests {
                 url: format!("http://127.0.0.1:{port}/"),
                 headers: Vec::new(),
                 body: None,
+                tls: Default::default(),
             };
             let cancel = Arc::new(AtomicBool::new(false));
             let response = send(request, true, cancel).await.expect("response");
@@ -440,6 +462,7 @@ mod tests {
                     url: format!("http://127.0.0.1:{port}/"),
                     headers: Vec::new(),
                     body: None,
+                    tls: Default::default(),
                 };
                 let cancel = Arc::new(AtomicBool::new(false));
                 let response = send(request, true, cancel).await.expect("response");
@@ -496,6 +519,7 @@ mod tests {
             url: format!("http://127.0.0.1:{port}/"),
             headers: Vec::new(),
             body: None,
+            tls: Default::default(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         let response = smol::block_on(send(request, true, cancel)).expect("response");

@@ -67,6 +67,7 @@ fn download(url: &str) -> Result<(Vec<u8>, String), String> {
         url: url.to_owned(),
         headers: vec![("accept-encoding".into(), "identity".into())],
         body: None,
+        tls: Default::default(),
     };
     // Follow redirects: a package registry moves files around, and the URL in the source is the
     // name, not necessarily the address. Nothing can cancel this one -- the engine is waiting on

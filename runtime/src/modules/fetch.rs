@@ -19,13 +19,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use flate2::{Decompress, FlushDecompress, Status};
 use futures_lite::AsyncReadExt;
 use quickjs_oxide::engine::api::core::{
-    Context, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
+    Context, FromJs, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
 
 use crate::driver::Driver;
 use crate::host::Payload;
 use crate::host::http::{self, ABORTED, Encoding};
 use crate::host::pending::{Job, Reply};
+use crate::host::tls::ClientOptions;
 use crate::modules::bytes;
 
 const PRELUDE: &str = include_str!("../../js/fetch.js");
@@ -75,15 +76,20 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__fetch",
-                6,
+                7,
                 move |scope: &mut Scope<'_>,
                       id: f64,
                       method: String,
                       url: String,
                       headers: String,
                       redirect: String,
-                      body: Value|
+                      body: Value,
+                      tls: Value|
                       -> Result<Value, RuntimeError> {
+                    let tls = match tls {
+                        Value::Undefined | Value::Null => ClientOptions::default(),
+                        other => client_options(&String::from_js(scope, other)?),
+                    };
                     let body = match body {
                         Value::Undefined | Value::Null => None,
                         other => Some(bytes::take(scope, &other)?),
@@ -94,6 +100,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         url,
                         headers: pairs(&headers),
                         body,
+                        tls,
                     };
                     let follow = redirect != "manual";
                     let cancel = Arc::new(AtomicBool::new(false));
@@ -257,6 +264,28 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 }
 
 /// Split the NUL-joined header list JS hands over.
+/// The TLS options node:https hands over, NUL-joined in a fixed order: ca, insecure ("1" or
+/// empty), cert, key. An empty field is an option not given.
+fn client_options(text: &str) -> ClientOptions {
+    let mut fields = text.split('\0');
+    let mut next = || {
+        fields
+            .next()
+            .filter(|field| !field.is_empty())
+            .map(str::to_string)
+    };
+    let ca = next();
+    let insecure = next().is_some();
+    let cert = next();
+    let key = next();
+    ClientOptions {
+        ca,
+        insecure,
+        cert,
+        key,
+    }
+}
+
 fn pairs(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut parts = text.split('\0');

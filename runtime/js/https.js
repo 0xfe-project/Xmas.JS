@@ -1,32 +1,22 @@
-// node:https: the https side of node:http.
+// node:https: node:http with TLS on both sides.
 //
-// What differs between http and https in Node is TLS, and TLS is not in the JS layer here: the
-// runtime's fetch owns it (trillium-client does the handshake, its own pool and its own
-// verification), so a request whose URL says https is already a TLS request. request, get and the
-// whole response surface are therefore the node:http ones, unchanged.
+// The client: TLS is not in the JS layer here. The runtime's fetch owns it (trillium-client does
+// the handshake and the pool), so a request whose URL says https is already a TLS request, and
+// request, get and the whole response surface are node:http's. The TLS options Node reads off a
+// request -- ca, cert, key, rejectUnauthorized, also through an agent's options -- are handed to
+// fetch with that one request (http.js tlsWire), which gives it a client of its own for them.
 //
-// What is not here: a TLS server. Listening with a certificate needs a TLS acceptor on the socket
-// this runtime accepts on, and there is not one; createServer reports that instead of accepting
-// connections it could not encrypt.
-//
-// One option is refused rather than ignored: rejectUnauthorized: false. A caller that passes it is
-// asking to skip certificate verification, and the fetch underneath cannot do that per request, so
-// answering with a working request would be answering a question nobody asked.
+// The server: node:http's server, with a TLS acceptor between the listening socket and trillium's
+// HTTP/1.1 parser (modules/http.rs). The certificate and key are checked when the server is
+// created, so a key this runtime cannot sign with is an error at createServer and not a failed
+// handshake later. What is not here: pfx, passphrase-protected keys, SNICallback, ALPN beyond
+// http/1.1, session tickets and the per-connection TLS events (secureConnection, tlsClientError).
 
 (function (global) {
   'use strict';
 
   const http = global.__http_module;
   if (!http) throw new Error('node:https: node:http is not installed');
-
-  function refuseInsecure(options) {
-    if (!options || options.rejectUnauthorized !== false) return;
-    const error = new Error(
-      'node:https: rejectUnauthorized: false is not supported: this runtime verifies TLS certificates',
-    );
-    error.code = 'ENOTSUP';
-    throw error;
-  }
 
   /**
    * https.request(url[, options][, callback]), and https.request(options[, callback]) - the same
@@ -35,7 +25,6 @@
    */
   function request(input, options, callback) {
     [options, callback] = http.__clientArgs(input, options, callback);
-    refuseInsecure(options);
     return http.request(secure(options), callback);
   }
 
@@ -60,16 +49,62 @@
     return req;
   }
 
-  function createServer() {
-    const error = new Error(
-      'node:https: this runtime has no TLS server. Terminate TLS in front of a node:http server, ' +
-        'or serve plaintext.',
-    );
-    error.code = 'ENOTSUP';
-    throw error;
+  // The options a TLS server is refused over, rather than started without.
+  const UNSUPPORTED = ['pfx', 'passphrase', 'SNICallback'];
+
+  /**
+   * https.Server: node:http's Server whose connections are TLS. key and cert are PEM (a string, a
+   * Buffer, or an array of them; cert may be a chain). With requestCert the client is asked for a
+   * certificate, checked against ca; rejectUnauthorized (default true) decides whether a client
+   * without a valid one is turned away.
+   */
+  class Server extends http.Server {
+    constructor(options, listener) {
+      if (typeof options === 'function') {
+        listener = options;
+        options = {};
+      }
+      options = options || {};
+      super(listener);
+      // A server that cannot be configured must not stay registered with node:http.
+      try {
+        for (const name of UNSUPPORTED) {
+          if (options[name] !== undefined) {
+            const error = new Error('node:https: the ' + name + ' option is not supported');
+            error.code = 'ENOTSUP';
+            throw error;
+          }
+        }
+        const key = http.__pemText(options.key, 'key');
+        const cert = http.__pemText(options.cert, 'cert');
+        if (key === undefined || cert === undefined) {
+          const error = new TypeError('node:https: createServer needs both key and cert');
+          error.code = 'ERR_INVALID_ARG_VALUE';
+          throw error;
+        }
+        const ca = http.__pemText(options.ca, 'ca');
+        // Throws when the key or a certificate cannot be used, which is what Node does here too.
+        __https_configure(
+          this._id,
+          key,
+          cert,
+          ca ?? '',
+          options.requestCert === true,
+          options.rejectUnauthorized !== false,
+        );
+      } catch (error) {
+        this.close();
+        throw error;
+      }
+      this._secure = true;
+    }
   }
 
-  /** There is one shared pool, the fetch one, so an Agent only records what it was told. */
+  function createServer(options, listener) {
+    return new Server(options, listener);
+  }
+
+  /** An Agent records its options; its TLS ones (ca, cert, key, rejectUnauthorized) apply to its requests. */
   class Agent {
     constructor(options) {
       this.options = options || {};
@@ -88,7 +123,7 @@
     createServer,
     Agent,
     globalAgent: new Agent({ keepAlive: true }),
-    Server: undefined,
+    Server,
     STATUS_CODES: http.STATUS_CODES,
     METHODS: http.METHODS,
   };
