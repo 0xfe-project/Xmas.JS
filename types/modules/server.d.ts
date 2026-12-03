@@ -1,8 +1,9 @@
 // xmas:server: the HTTP server entry (runtime/js/server.js, runtime/docs/server.md).
 //
-// The listener is created by `xmas serve ./app.ts --port N --host H --workers W` before the entry
-// runs; each worker evaluates the entry in its own realm. The entry registers its handler in one
-// of three ways, tried in this order:
+// Under `xmas serve ./app.ts --port N --host H --workers W` the listener is created before the
+// entry runs and each worker evaluates the entry in its own realm. Anywhere else (`xmas test`,
+// `xmas app.ts`) every `serve()` call binds a listener of its own from `hostname` and `port`.
+// Under `xmas serve`, the entry registers its handler in one of three ways, tried in this order:
 //   1. calling `serve(handler)` / `serve({ fetch, ... })` at top level,
 //   2. `export function fetch(request, server, ctx) { ... }`,
 //   3. `export default { fetch(request, server, ctx) { ... } } satisfies ServerEntry`.
@@ -34,10 +35,21 @@ declare module "xmas:server" {
         upgrade<T = undefined>(request: Request, options?: { data?: T }): boolean;
         /** The TCP peer of `request`, or null if unknown. */
         requestIP(request: Request): SocketAddress | null;
-        /** Stops this worker's server. `closeActiveConnections` is ignored: connections in flight are dropped. */
-        stop(closeActiveConnections?: boolean): void;
-        /** The port the listener is bound to, or undefined when there is no listener (tests, embedders). */
+        /**
+         * Stops the server. `closeActiveConnections` is ignored. Under `xmas serve` it stops this
+         * worker's listener and returns undefined; outside it returns a promise that resolves once
+         * the listener is closed and its port can be bound again (open connections finish).
+         */
+        stop(closeActiveConnections?: boolean): void | Promise<void>;
+        /**
+         * The port the listener is bound to: the one the system picked when `serve()` was given
+         * port 0 or none. Undefined under a hosted realm that has no address (tests, embedders).
+         */
         readonly port: number | undefined;
+        /** The hostname the listener was bound to; only when `serve()` bound it (not under `xmas serve`). */
+        readonly hostname?: string;
+        /** `http://hostname:port/`; only when `serve()` bound the listener (not under `xmas serve`). */
+        readonly url?: URL;
     }
 
     /** The socket the `websocket` handlers receive after `server.upgrade()`. */
@@ -78,11 +90,15 @@ declare module "xmas:server" {
         /** Handlers for sockets made by `server.upgrade()`. */
         websocket?: WebSocketHandler<T>;
         /**
-         * Must equal the port given on the command line (unless that is 0), or `serve()` throws.
-         * It does not choose the port.
+         * Outside `xmas serve`: the port to bind; 0 or absent lets the system pick one, and
+         * `server.port` says which. Under `xmas serve`: must equal the port given on the command
+         * line (unless that is 0), or `serve()` throws; it does not choose the port.
          */
         port?: number;
-        /** Must match the listener's host (any name matches a wildcard listener), or `serve()` throws. */
+        /**
+         * Outside `xmas serve`: the address to bind, default `"0.0.0.0"`. Under `xmas serve`: must
+         * match the listener's host (any name matches a wildcard listener), or `serve()` throws.
+         */
         hostname?: string;
     }
 
@@ -98,10 +114,11 @@ declare module "xmas:server" {
     }
 
     /**
-     * Registers this worker's request handler and returns the server. Throws a TypeError if no
-     * function is given, or an Error if `port`/`hostname` disagree with the listener. Calling it
-     * again replaces the handler. Does not start a listener by itself: run the entry with
-     * `xmas serve`.
+     * Under `xmas serve`: registers this worker's request handler and returns the server; throws
+     * an Error if `port`/`hostname` disagree with the listener, and calling it again replaces the
+     * handler. Anywhere else: binds a new listener on `hostname`:`port` (default `0.0.0.0`:0) and
+     * returns a server for it; several can run at once, and a port that is taken throws. Throws a
+     * TypeError if no function is given.
      */
     export function serve<T = undefined>(handler: FetchHandler | ServeOptions<T>): Server;
 }
