@@ -66,10 +66,13 @@ trillium = "1.4"
 trillium-http = "1.8"
 trillium-client = "0.9.21"
 trillium-smol = "0.7"
-trillium-rustls = { version = "0.11", default-features = false, features = ["client", "custom-crypto-provider", "tls12"] }
+trillium-rustls = { version = "0.11", default-features = false, features = ["client", "server", "custom-crypto-provider", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging"] }
 rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["std", "tls12"] }
 webpki-roots = "1"
+# The X.509 reader rustls already verifies with: an https server checks its key against its
+# certificate when it is created, which rustls cannot do with a provider that hides public keys.
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
 oxc = { version = "^0.103.0", default-features = false, features = [
     "transformer",
     "codegen",

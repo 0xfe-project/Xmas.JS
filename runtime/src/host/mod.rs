@@ -16,6 +16,7 @@ pub mod net;
 pub mod pending;
 pub mod server;
 pub mod timer;
+pub mod tls;
 pub mod websocket;
 
 pub use bridge::Bridge;

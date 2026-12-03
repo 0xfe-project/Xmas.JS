@@ -4,8 +4,9 @@
 //! pool, so an https URL is already a TLS request and the request/response machinery is node:http's.
 //! js/https.js is therefore a wrapper, and this file only puts it in place and names it.
 //!
-//! A TLS server is the one thing that is refused rather than half built: accepting a connection
-//! needs an acceptor on the socket this runtime accepts on, and there is none.
+//! The server is node:http's with a TLS acceptor in front of it: the native half
+//! (`__https_configure`, and the TLS branch of the accept loop) is in modules/http.rs, beside the
+//! connections it wraps.
 
 const PRELUDE: &str = include_str!("../../js/https.js");
 
@@ -24,6 +25,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "request",
         "get",
         "createServer",
+        "Server",
         "Agent",
         "globalAgent",
         "STATUS_CODES",
