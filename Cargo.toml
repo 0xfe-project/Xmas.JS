@@ -29,6 +29,10 @@ node-semver = { git = "https://github.com/danielhuang/node-semver-rs", rev = "bf
 tracing = "0.1"
 tracing-subscriber = "0.3"
 
+# tests/signals.rs sends real signals to the built binary.
+[target.'cfg(unix)'.dev-dependencies]
+libc = "0.2"
+
 [features]
 default = []
 compile = ["xmas-runtime/compile"]

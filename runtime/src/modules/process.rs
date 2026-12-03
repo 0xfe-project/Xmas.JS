@@ -190,9 +190,70 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__process_exit: {error}"))?;
     }
 
+    {
+        driver
+            .context()
+            .define_function(&global, "__process_signals", 0, move |_: &mut Scope<'_>| {
+                text(&crate::host::signal::table_json())
+            })
+            .map_err(|error| format!("__process_signals: {error}"))?;
+    }
+
+    {
+        // Answers "" when the signal is now watched, or the reason it cannot be (Node's errno
+        // name, such as EINVAL for SIGKILL); the prelude turns that into Node's error.
+        let signals = driver.host.signals.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__process_signal_watch",
+                1,
+                move |_: &mut Scope<'_>, signal: f64| {
+                    let answer = match signals.watch(signal as i32) {
+                        Ok(()) => String::new(),
+                        Err(reason) => reason,
+                    };
+                    text(&answer)
+                },
+            )
+            .map_err(|error| format!("__process_signal_watch: {error}"))?;
+    }
+
+    {
+        let signals = driver.host.signals.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__process_signal_unwatch",
+                1,
+                move |_: &mut Scope<'_>, signal: f64| {
+                    signals.unwatch(signal as i32);
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__process_signal_unwatch: {error}"))?;
+    }
+
     driver
         .eval(PRELUDE)
         .map_err(|error| format!("process prelude: {error}"))?;
+
+    {
+        let emit = driver
+            .eval("globalThis.__process_signal_emit")
+            .map_err(|error| format!("__process_signal_emit: {error}"))?;
+        let Value::Object(object) = &emit else {
+            return Err("__process_signal_emit is not a function".into());
+        };
+        let callable = driver
+            .context()
+            .as_callable(object)
+            .map_err(|error| format!("__process_signal_emit: {error}"))?
+            .ok_or("__process_signal_emit is not a function")?;
+        driver.host.signals.set_emit(callable);
+    }
 
     let process = driver
         .eval("globalThis.process")
