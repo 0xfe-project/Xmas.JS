@@ -325,21 +325,23 @@ const NAMES: &str = r#"(text) => String(text).split('\n').filter(Boolean).map((l
 #[cfg(unix)]
 #[test]
 fn spawn_with_env_replaces_the_environment_instead_of_adding_to_it() {
-    let mut h = with_secret();
-    h.eval(&format!(
-        r#"(async () => {{
-            const names = {NAMES};
-            const child = spawn('/usr/bin/env', [], {{ env: {{ A: '1' }} }});
-            const chunks = [];
-            child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-            await new Promise((done) => child.on('close', done));
-            globalThis.result = names(chunks.map((chunk) => chunk.toString()).join('')).join(',');
-            globalThis.done = 'yes';
-        }})()"#
-    ))
-    .expect("eval");
-    run(&mut h, "done");
-    assert_eq!(h.expect_text("String(globalThis.result)"), "A");
+    watched("spawn_with_env_replaces_the_environment_instead_of_adding_to_it", |steps| {
+        let mut h = with_secret();
+        h.eval(&format!(
+            r#"(async () => {{
+                const names = {NAMES};
+                const child = spawn('/usr/bin/env', [], {{ env: {{ A: '1' }} }});
+                const chunks = [];
+                child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+                await new Promise((done) => child.on('close', done));
+                globalThis.result = names(chunks.map((chunk) => chunk.toString()).join('')).join(',');
+                globalThis.done = 'yes';
+            }})()"#
+        ))
+        .expect("eval");
+        run(&mut h, "done", steps);
+        assert_eq!(h.expect_text("String(globalThis.result)"), "A");
+    });
 }
 
 #[cfg(unix)]
@@ -382,22 +384,24 @@ fn without_env_a_child_inherits_process_env_as_js_left_it() {
 #[cfg(unix)]
 #[test]
 fn spawn_without_env_inherits() {
-    let mut h = with_secret();
-    h.eval(
-        r#"(async () => {
-            process.env.XMAS_SPAWNED_TEST = 'seen';
-            const child = spawn('/usr/bin/env');
-            const chunks = [];
-            child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-            await new Promise((done) => child.on('close', done));
-            const text = chunks.map((chunk) => chunk.toString()).join('');
-            globalThis.result = [text.includes('XMAS_SECRET_TEST=hunter2\n'), text.includes('XMAS_SPAWNED_TEST=seen\n')].join('/');
-            globalThis.done = 'yes';
-        })()"#,
-    )
-    .expect("eval");
-    run(&mut h, "done");
-    assert_eq!(h.expect_text("String(globalThis.result)"), "true/true");
+    watched("spawn_without_env_inherits", |steps| {
+        let mut h = with_secret();
+        h.eval(
+            r#"(async () => {
+                process.env.XMAS_SPAWNED_TEST = 'seen';
+                const child = spawn('/usr/bin/env');
+                const chunks = [];
+                child.stdout.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+                await new Promise((done) => child.on('close', done));
+                const text = chunks.map((chunk) => chunk.toString()).join('');
+                globalThis.result = [text.includes('XMAS_SECRET_TEST=hunter2\n'), text.includes('XMAS_SPAWNED_TEST=seen\n')].join('/');
+                globalThis.done = 'yes';
+            })()"#,
+        )
+        .expect("eval");
+        run(&mut h, "done", steps);
+        assert_eq!(h.expect_text("String(globalThis.result)"), "true/true");
+    });
 }
 
 #[cfg(unix)]

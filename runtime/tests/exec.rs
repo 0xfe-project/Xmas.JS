@@ -741,84 +741,92 @@ fn with_secret() -> Harness {
 #[cfg(unix)]
 #[test]
 fn an_env_preset_replaces_the_environment() {
-    let mut h = with_secret();
-    // /bin/sh may add its own (PWD, SHLVL); what matters is A in and the secret out.
-    h.eval(
-        r#"(async () => {
-            const scoped = $({ env: { A: '1' } });
-            const out = String(await scoped`/usr/bin/env`);
-            const chained = String(await $`/usr/bin/env`.env({ B: '2' }));
-            const synced = String(scoped.sync`/usr/bin/env`);
-            globalThis.result = [
-                out.includes('A=1\n'), out.includes('XMAS_SECRET_TEST'),
-                chained.includes('B=2\n'), chained.includes('XMAS_SECRET_TEST'),
-                synced.includes('A=1\n'), synced.includes('XMAS_SECRET_TEST'),
-            ].join('/');
-            globalThis.done = 'yes';
-        })()"#,
-    )
-    .expect("eval");
-    run(&mut h, "done");
-    assert_eq!(
-        h.expect_text("String(globalThis.result)"),
-        "true/false/true/false/true/false"
-    );
+    watched("an_env_preset_replaces_the_environment", |steps| {
+        let mut h = with_secret();
+        // /bin/sh may add its own (PWD, SHLVL); what matters is A in and the secret out.
+        h.eval(
+            r#"(async () => {
+                const scoped = $({ env: { A: '1' } });
+                const out = String(await scoped`/usr/bin/env`);
+                const chained = String(await $`/usr/bin/env`.env({ B: '2' }));
+                const synced = String(scoped.sync`/usr/bin/env`);
+                globalThis.result = [
+                    out.includes('A=1\n'), out.includes('XMAS_SECRET_TEST'),
+                    chained.includes('B=2\n'), chained.includes('XMAS_SECRET_TEST'),
+                    synced.includes('A=1\n'), synced.includes('XMAS_SECRET_TEST'),
+                ].join('/');
+                globalThis.done = 'yes';
+            })()"#,
+        )
+        .expect("eval");
+        run(&mut h, "done", steps);
+        assert_eq!(
+            h.expect_text("String(globalThis.result)"),
+            "true/false/true/false/true/false"
+        );
+    });
 }
 
 #[cfg(unix)]
 #[test]
 fn chained_env_replaces_the_preset_env_too() {
-    let mut h = with_secret();
-    h.eval(
-        r#"(async () => {
-            const out = String(await $({ env: { A: '1' } })`/usr/bin/env`.env({ B: '2' }));
-            globalThis.result = [out.includes('A=1'), out.includes('B=2\n')].join('/');
-            globalThis.done = 'yes';
-        })()"#,
-    )
-    .expect("eval");
-    run(&mut h, "done");
-    assert_eq!(h.expect_text("String(globalThis.result)"), "false/true");
+    watched("chained_env_replaces_the_preset_env_too", |steps| {
+        let mut h = with_secret();
+        h.eval(
+            r#"(async () => {
+                const out = String(await $({ env: { A: '1' } })`/usr/bin/env`.env({ B: '2' }));
+                globalThis.result = [out.includes('A=1'), out.includes('B=2\n')].join('/');
+                globalThis.done = 'yes';
+            })()"#,
+        )
+        .expect("eval");
+        run(&mut h, "done", steps);
+        assert_eq!(h.expect_text("String(globalThis.result)"), "false/true");
+    });
 }
 
 #[cfg(unix)]
 #[test]
 fn the_default_env_is_process_env_as_js_left_it() {
-    let mut h = with_secret();
-    h.eval(
-        r#"(async () => {
-            const live = $.env === process.env;
-            const before = String(await $`/usr/bin/env`);
-            process.env.XMAS_CHANGED_TEST = 'changed';
-            const after = String(await $`/usr/bin/env`);
-            const synced = $.sync`/usr/bin/env`.stdout;
-            globalThis.result = [
-                live,
-                before.includes('XMAS_SECRET_TEST=hunter2\n'),
-                after.includes('XMAS_CHANGED_TEST=changed\n'),
-                synced.includes('XMAS_CHANGED_TEST=changed\n'),
-            ].join('/');
-            globalThis.done = 'yes';
-        })()"#,
-    )
-    .expect("eval");
-    run(&mut h, "done");
-    assert_eq!(h.expect_text("String(globalThis.result)"), "true/true/true/true");
+    watched("the_default_env_is_process_env_as_js_left_it", |steps| {
+        let mut h = with_secret();
+        h.eval(
+            r#"(async () => {
+                const live = $.env === process.env;
+                const before = String(await $`/usr/bin/env`);
+                process.env.XMAS_CHANGED_TEST = 'changed';
+                const after = String(await $`/usr/bin/env`);
+                const synced = $.sync`/usr/bin/env`.stdout;
+                globalThis.result = [
+                    live,
+                    before.includes('XMAS_SECRET_TEST=hunter2\n'),
+                    after.includes('XMAS_CHANGED_TEST=changed\n'),
+                    synced.includes('XMAS_CHANGED_TEST=changed\n'),
+                ].join('/');
+                globalThis.done = 'yes';
+            })()"#,
+        )
+        .expect("eval");
+        run(&mut h, "done", steps);
+        assert_eq!(h.expect_text("String(globalThis.result)"), "true/true/true/true");
+    });
 }
 
 #[cfg(unix)]
 #[test]
 fn prefer_local_puts_node_modules_bin_on_the_inherited_path() {
-    let mut h = with_secret();
-    h.eval(
-        r#"(async () => {
-            const path = process.env.PATH;
-            const out = String(await $({ cwd: '/tmp' })`printf %s "$PATH"`);
-            globalThis.result = out === '/tmp/node_modules/.bin:' + path ? 'ok' : out;
-            globalThis.done = 'yes';
-        })()"#,
-    )
-    .expect("eval");
-    run(&mut h, "done");
-    assert_eq!(h.expect_text("String(globalThis.result)"), "ok");
+    watched("prefer_local_puts_node_modules_bin_on_the_inherited_path", |steps| {
+        let mut h = with_secret();
+        h.eval(
+            r#"(async () => {
+                const path = process.env.PATH;
+                const out = String(await $({ cwd: '/tmp' })`printf %s "$PATH"`);
+                globalThis.result = out === '/tmp/node_modules/.bin:' + path ? 'ok' : out;
+                globalThis.done = 'yes';
+            })()"#,
+        )
+        .expect("eval");
+        run(&mut h, "done", steps);
+        assert_eq!(h.expect_text("String(globalThis.result)"), "ok");
+    });
 }
