@@ -1,8 +1,9 @@
 // node:tls: the module exists so an import resolves, and every socket it would hand out is refused.
 //
 // TLS in this runtime runs inside fetch (trillium-client owns the handshake, the pool and the
-// verification). There is no TLS acceptor for a listening socket and no TLSSocket a caller can
-// write to, so connect/createServer/SecureContext report that where they are called. A stub socket
+// verification) and inside node:https's server (a rustls acceptor in front of node:http). There
+// is no raw TLS socket a caller can read and write, so connect/createServer/SecureContext report
+// that where they are called. A stub socket
 // would be worse than the refusal: it would look like a connection and drop bytes.
 
 (function (global) {
@@ -21,7 +22,7 @@
   }
 
   function createServer() {
-    throw refuse('a TLS server', 'terminate TLS in front of a node:http server');
+    throw refuse('a TLS server', 'use https.createServer, which serves HTTP over TLS');
   }
 
   class TLSSocket {

@@ -25,6 +25,19 @@
   // one realm leaves the evaluations of every other realm alone.
   const WAITING = new Map();
 
+  // A realm nobody holds any more gives back what the module table keeps for it: its compiled
+  // sources, the values it provided (and the host callbacks inside them), its aliases. Not while
+  // one of its evaluations is still in flight -- the engine may yet ask for a module it has not
+  // loaded -- so such a realm is noted here and released when the last one settles.
+  const COLLECTED = new Set();
+  const RELEASE =
+    typeof FinalizationRegistry === 'function'
+      ? new FinalizationRegistry(function (id) {
+          if (WAITING.has(id)) COLLECTED.add(id);
+          else __realm_release(id);
+        })
+      : null;
+
   // Walks what a source imports, asks the linker about each specifier, and records every answer as
   // an alias before the engine links anything.
   //
@@ -72,7 +85,8 @@
             byIdentifier.set(path, target);
           }
         } else if (typeof answer.module === "string" && answer.module !== "") {
-          target = answer.module;
+          // The realm's own provide, if it has one under that name: nothing else's.
+          target = __realm_named(id, answer.module);
         } else {
           throw new TypeError(
             "linker: the answer for " +
@@ -338,7 +352,9 @@
   class Realm {
     constructor(options) {
       NAME.set(this, (options && options.name) || 'realm');
-      ID.set(this, __realm_add());
+      const id = __realm_add();
+      ID.set(this, id);
+      if (RELEASE) RELEASE.register(this, id);
     }
 
     get name() {
@@ -388,8 +404,11 @@
 
       const done = function () {
         pending.delete(entry);
-        if (pending.size === 0) WAITING.delete(id);
-        __realm_end();
+        if (pending.size === 0 && WAITING.get(id) === pending) {
+          WAITING.delete(id);
+          if (COLLECTED.delete(id)) __realm_release(id);
+        }
+        __realm_end(id);
       };
 
       // With a linker the engine is not asked what an import means: the caller is, once for every
@@ -486,13 +505,13 @@
      * Makes `exports` the module `specifier`: an import of that name inside this realm sees each
      * value under its own name, and `default` as the default export.
      *
-     * The table belongs to the driver, so the name belongs to every evaluation in it. One driver is
-     * one agent, and a name two agents both want ("eta") is two drivers rather than one name with a
-     * suffix.
+     * The name belongs to this realm alone: another realm providing the same name has its own
+     * module under it, and an import inside either answers with its own. Nothing outside a realm
+     * sees what it provided.
      *
-     * An import in this same turn already sees it. An import of a name provided before, which the
-     * engine holds a namespace for, sees this one too: the definition that replaces it is applied
-     * before the next job runs.
+     * An import in this same turn already sees it. Providing a name again replaces it for every
+     * evaluation after that; a module that already imported the first one keeps it, as an import
+     * binding does.
      */
     provide(specifier, exports) {
       const id = ID.get(this);
@@ -505,7 +524,7 @@
       if (exports === null || typeof exports !== 'object') {
         throw new TypeError('provide: exports must be an object');
       }
-      __realm_provide(specifier, exports);
+      __realm_provide(id, specifier, exports);
     }
 
     /**
@@ -546,7 +565,8 @@
 
     /**
      * Stops the realm: code running now is interrupted on its next statement, later calls throw,
-     * and an evaluation waiting on it is rejected rather than left hanging.
+     * an evaluation waiting on it is rejected rather than left hanging, and what the module table
+     * held for it is let go.
      */
     kill() {
       const id = ID.get(this);
@@ -557,6 +577,8 @@
         WAITING.delete(id);
         for (const entry of pending) entry.reject(reason);
       }
+      COLLECTED.delete(id);
+      __realm_release(id);
     }
   }
 
@@ -565,21 +587,25 @@
   }
 
   /**
-   * Rejects every evaluation still waiting, saying why. Called by the driver when an interrupt
-   * stopped a run: the module's evaluation was thrown out of, so no import answer is coming and
-   * whoever awaited it would wait forever without this.
+   * Rejects every evaluation of a killed realm still waiting, saying why. Called by the driver when
+   * an interrupt stopped a run: the module's evaluation was thrown out of, so no import answer is
+   * coming and whoever awaited it would wait forever without this. A live realm's evaluations are
+   * not this one's to end: they go on.
    */
   function abandon(reason) {
-    let first = null;
+    let any = false;
     for (const [id, pending] of WAITING) {
+      if (__realm_alive(id)) continue;
       WAITING.delete(id);
       for (const entry of pending) {
         entry.reject(reason instanceof Error ? reason : new Error(String(reason)));
-        if (!first) first = entry;
+        any = true;
       }
+      COLLECTED.delete(id);
+      __realm_release(id);
     }
-    __realm_end();
-    return first !== null;
+    __realm_end(-1);
+    return any;
   }
 
   globalThis.__realm_module = { abandon: abandon, createRealm: createRealm, Realm: Realm, default: createRealm };

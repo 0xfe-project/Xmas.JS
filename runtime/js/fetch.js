@@ -719,6 +719,12 @@
   let nextId = 1;
 
   function fetch(input, init) {
+    return send(input, init, undefined);
+  }
+
+  // fetch with TLS options for this one request, NUL-joined (ca, insecure, cert, key). Only
+  // node:https reaches for it: the web platform has no way to say any of this.
+  function send(input, init, tls) {
     let request;
     try {
       request = new Request(input, init);
@@ -736,7 +742,7 @@
     }
 
     const body = request._bytes;
-    return __fetch(id, request.method, request.url, headersWire(request.headers), request.redirect, body)
+    return __fetch(id, request.method, request.url, headersWire(request.headers), request.redirect, body, tls)
       .then((description) => {
         if (signal !== null && typeof signal.removeEventListener === 'function') {
           signal.removeEventListener('abort', onAbort);
@@ -757,6 +763,8 @@
   globalThis.Response = Response;
   globalThis.FormData = FormData;
   globalThis.File = File;
+
+  Object.defineProperty(globalThis, '__fetch_tls', { value: send });
 
   globalThis.__fetch_module = {
     fetch,
