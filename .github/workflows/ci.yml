@@ -59,7 +59,7 @@ jobs:
           cache-generation: test-v1
       - name: Test
         working-directory: Xmas.JS
-        run: mbx test --workspace
+        run: mbx test --workspace --no-fail-fast
 
   targets:
     name: every target compiles / ${{ matrix.target }}
