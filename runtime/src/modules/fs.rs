@@ -1257,7 +1257,7 @@ mod descriptors {
     }
 
     pub fn with<T>(fd: i32, job: impl FnOnce(&File) -> std::io::Result<T>) -> std::io::Result<T> {
-        job(&file(fd)?)
+        job(&*file(fd)?)
     }
 
     /// At `position` when it is one, leaving the file's own offset where it was (as libuv does);
