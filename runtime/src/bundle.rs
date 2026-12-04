@@ -18,15 +18,11 @@ pub fn bundle(entry: &Path, out_dir: &Path) -> Result<(PathBuf, Vec<u8>), String
 }
 
 async fn async_bundle(entry: &Path, out_dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
-    let entry_str = entry
-        .canonicalize()
+    let entry_str = crate::paths::canonicalize(entry)
         .unwrap_or_else(|_| entry.to_path_buf())
         .to_string_lossy()
         .into_owned();
-    let cwd = entry
-        .parent()
-        .unwrap_or(Path::new("."))
-        .canonicalize()
+    let cwd = crate::paths::canonicalize(entry.parent().unwrap_or(Path::new(".")))
         .unwrap_or_else(|_| PathBuf::from("."));
 
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;

@@ -53,7 +53,7 @@ fn json_and_the_shipped_modules_are_required() {
             "app.ts",
             &format!(
                 "const data = require('./data.json');\nconst path = require('node:path');\n{}",
-                app("data.list.length + path.join('a', 'b')")
+                app("data.list.length + path.posix.join('a', 'b')")
             ),
         ),
         ("data.json", "{ \"list\": [1, 2, 3] }"),
@@ -152,7 +152,7 @@ fn create_require_loads_a_cjs_file_json_and_a_package() {
         const pkg = require('pkg');\n\
         const esm = require('./esm.mjs');\n\
         const path = require('node:path');\n\
-        export default { fetch() { return new Response([lib.name, lib.file.endsWith('lib.cjs'), data.list.length, pkg, esm.value, path.join('a', 'b'), require.resolve('./lib.cjs').endsWith('/lib.cjs')].join('|')); } };\n";
+        export default { fetch() { return new Response([lib.name, lib.file.endsWith('lib.cjs'), data.list.length, pkg, esm.value, path.posix.join('a', 'b'), require.resolve('./lib.cjs').endsWith('/lib.cjs')].join('|')); } };\n";
     let body = answered(&[
         ("app.mjs", entry),
         ("app.ts", "export { default } from './app.mjs';\n"),

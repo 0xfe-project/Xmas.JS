@@ -62,7 +62,7 @@ impl Fs {
     }
 
     pub async fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<std::path::PathBuf> {
-        smol::fs::canonicalize(path).await
+        crate::paths::canonicalize_async(path).await
     }
 
     pub async fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Meta> {
