@@ -8,6 +8,10 @@ name: Release
 # Any other tag shape, or a tag whose X.Y.Z is not the version in Cargo.toml, fails the run
 # before anything is built.
 #
+# Every target is built twice, in parallel jobs: the default build, `xmas-<tag>-<target>`, and the
+# libc build (`--features libc`, which has xmas:ffi), `xmas-libc-<tag>-<target>`. Both binaries are
+# called `xmas`; `xmas --version` of the libc one ends in "(libc)". SHA256SUMS covers all of them.
+#
 # Running it by hand (workflow_dispatch) builds and packages every target without releasing
 # anything. On master that is also what fills the cargo cache the tag builds restore from: a cache
 # saved under one tag is invisible to every other tag, but one saved on the default branch is
@@ -79,12 +83,20 @@ jobs:
           fi
 
   build:
-    name: build / ${{ matrix.target }}
+    name: build / ${{ matrix.target }} / ${{ matrix.variant }}
     needs: version
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        # Two builds per target, each its own job: twice the runner time, the same wall time.
+        target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+          - x86_64-pc-windows-msvc
+        variant: [default, libc]
         include:
           # Every target is built on a runner of its own kind: no cross, no foreign linker. The
           # linux runners are the oldest ubuntu GitHub still offers, so the binary asks for the
@@ -110,7 +122,9 @@ jobs:
           toolchain: stable
           target: ${{ matrix.target }}
           # The release profile is fat LTO; the dependencies are what is worth keeping.
-          cache-key: release-${{ matrix.target }}
+          # The libc build's dependencies are a superset, kept under a key of their own so the two
+          # jobs of a target do not race to save one entry.
+          cache-key: release-${{ matrix.target }}${{ matrix.variant == 'libc' && '-libc' || '' }}
           # Only master writes the cache: a tag's cache could never be read by another tag.
           cache-save-if: ${{ github.ref == 'refs/heads/master' }}
           # The toolchain action turns warnings into errors by default; a release is not where
@@ -119,11 +133,47 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo build --release --target ${{ matrix.target }}
+        env:
+          FEATURES: ${{ matrix.variant == 'libc' && '--features libc' || '' }}
+        run: cargo build --release --target ${{ matrix.target }} $FEATURES
 
       - name: Smoke test
         shell: bash
-        run: ./target/${{ matrix.target }}/release/xmas --version
+        env:
+          TARGET: ${{ matrix.target }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          xmas=./target/$TARGET/release/xmas
+          version=$("$xmas" --version)
+          echo "$version"
+          case "$VARIANT:$version" in
+            libc:*"(libc)") ;;
+            default:*"(libc)") echo "::error::the default build says (libc)"; exit 1 ;;
+            default:*) ;;
+            *) echo "::error::the libc build does not say (libc): $version"; exit 1 ;;
+          esac
+          # The libc build calls into the platform's C library once; the default one must refuse.
+          mkdir -p smoke
+          cat > smoke/ffi.mjs <<'JS'
+          const libc = process.platform === 'linux' ? 'libc.so.6'
+            : process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'msvcrt.dll';
+          try {
+            const { dlopen } = await import('xmas:ffi');
+            const { symbols, close } = dlopen(libc, { strlen: { args: ['cstring'], returns: 'usize' } });
+            console.log(`ffi: strlen("xmas") = ${symbols.strlen('xmas')}`);
+            close();
+          } catch (error) {
+            console.log(`no ffi: ${error.message}`);
+          }
+          JS
+          out=$("$xmas" smoke/ffi.mjs | tr -d '\r')
+          echo "$out"
+          case "$VARIANT:$out" in
+            libc:'ffi: strlen("xmas") = 4') ;;
+            default:"no ffi: 'xmas:ffi' is not in this build"*) ;;
+            *) echo "::error::unexpected FFI smoke output for the $VARIANT build"; exit 1 ;;
+          esac
 
       - name: Package
         id: package
@@ -131,9 +181,14 @@ jobs:
         env:
           NAME: ${{ needs.version.outputs.name }}
           TARGET: ${{ matrix.target }}
+          VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          stem="xmas-$NAME-$TARGET"
+          if [ "$VARIANT" = libc ]; then
+            stem="xmas-libc-$NAME-$TARGET"
+          else
+            stem="xmas-$NAME-$TARGET"
+          fi
           mkdir -p "dist/$stem"
           cp README.md "dist/$stem/"
           cd dist
@@ -149,7 +204,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.target }}
+          name: ${{ matrix.target }}-${{ matrix.variant }}
           path: dist/${{ steps.package.outputs.file }}
           if-no-files-found: error
 

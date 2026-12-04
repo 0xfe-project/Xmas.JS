@@ -14,9 +14,16 @@ use clap::{CommandFactory, Parser, Subcommand};
 use compact_str::CompactString;
 use xmas_runtime::package::{self, commands, Options};
 
+/// What `xmas --version` prints after the name: the libc build (the one with xmas:ffi) says so, so a
+/// binary tells which of the two release variants it is.
+#[cfg(feature = "libc")]
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (libc)");
+#[cfg(not(feature = "libc"))]
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Xmas.JS - A Modern System Scripting Runtime for the JavaScript Era
 #[derive(Parser)]
-#[command(name = "xmas", author, version, about, long_about = None)]
+#[command(name = "xmas", author, version = VERSION, about, long_about = None)]
 #[command(propagate_version = true)]
 struct Cli {
     /// Print verbose logs

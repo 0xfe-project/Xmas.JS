@@ -32,6 +32,8 @@ pub mod sockets;
 pub mod sqlite;
 #[cfg(feature = "image-module")]
 pub mod image;
+#[cfg(feature = "ffi")]
+pub mod ffi;
 pub mod testing;
 pub mod stream;
 pub mod stream_web;
@@ -106,6 +108,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     sqlite::install(driver)?;
     #[cfg(feature = "image-module")]
     image::install(driver)?;
+    // xmas:ffi needs Buffer (toBuffer) and nothing else; only the libc build has it.
+    #[cfg(feature = "ffi")]
+    ffi::install(driver)?;
     // $ runs a command through the platform shell, and needs nothing above it.
     exec::install(driver)?;
     // child_process builds Readables and Writables out of the same host, so it comes after stream
