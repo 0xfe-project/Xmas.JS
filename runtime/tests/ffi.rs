@@ -54,7 +54,8 @@ mod enabled {
     } else if cfg!(target_os = "macos") {
         "/usr/lib/libSystem.B.dylib"
     } else {
-        "msvcrt.dll"
+        // ucrtbase, not msvcrt: the legacy msvcrt.dll has no C99 strtof/strtoll/strtoull/llabs.
+        "ucrtbase.dll"
     };
 
     fn libc_run(name: &str, body: &str) -> String {

@@ -9,7 +9,7 @@ what is listed below).
 import { dlopen, FFIType, JSCallback, read, suffix } from 'xmas:ffi';
 
 const libc = process.platform === 'linux' ? 'libc.so.6'
-  : process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'msvcrt.dll';
+  : process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'ucrtbase.dll';
 
 const { symbols, close } = dlopen(libc, {
   strlen: { args: ['cstring'], returns: 'usize' },
