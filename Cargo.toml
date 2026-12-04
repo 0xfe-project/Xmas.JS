@@ -37,6 +37,9 @@ libc = "0.2"
 [features]
 default = []
 compile = ["xmas-runtime/compile"]
+# xmas:ffi (bun:ffi-shaped FFI). `libc` is the build released as xmas-libc-*: it turns ffi on.
+ffi = ["xmas-runtime/ffi"]
+libc = ["xmas-runtime/libc"]
 
 # Two speeds in one binary.
 #

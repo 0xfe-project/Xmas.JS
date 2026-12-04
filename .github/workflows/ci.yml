@@ -61,6 +61,48 @@ jobs:
         working-directory: Xmas.JS
         run: mbx test --workspace --no-fail-fast
 
+  # The libc build (--features libc) is the one with xmas:ffi, and its tests call the platform's own
+  # C library, so they run on all three OSes: windows is where libffi is compiled with cl and ml64
+  # instead of configure and make, and where the C library is msvcrt. Only the FFI tests and the
+  # types check change with the feature; everything else is the default build's, tested above.
+  test-libc:
+    name: test libc / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v6
+        with:
+          path: Xmas.JS
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          toolchain: stable
+          cache: false
+      - name: Set up mbx
+        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        with:
+          working-directory: Xmas.JS
+          cache-generation: test-libc-v1
+      - name: Test xmas:ffi
+        working-directory: Xmas.JS
+        shell: bash
+        run: mbx test -p xmas-runtime --features libc --test ffi --test types
+      - name: The libc build says so
+        working-directory: Xmas.JS
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(cargo run -q --features libc -- --version)
+          echo "$version"
+          case "$version" in
+            *"(libc)") ;;
+            *) echo "::error::--version of the libc build does not say (libc): $version"; exit 1 ;;
+          esac
+
   targets:
     name: every target compiles / ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
@@ -106,3 +148,8 @@ jobs:
         working-directory: Xmas.JS
         shell: bash
         run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+      # The libc build: xmas:ffi and its tests exist only with the feature.
+      - name: Clippy ${{ matrix.target }} (libc)
+        working-directory: Xmas.JS
+        shell: bash
+        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} --features xmas/libc -- -D warnings
