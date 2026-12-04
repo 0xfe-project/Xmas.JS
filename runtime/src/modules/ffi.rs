@@ -40,11 +40,12 @@ use std::thread::ThreadId;
 use libffi::low::{CodePtr, ffi_cif};
 use libffi::middle::{Arg, Cif, Closure, Type};
 use quickjs_oxide::engine::api::core::{
-    CallableRef, FunctionOptions, JsBigInt, JsString, ObjectRef, PropertyKey, RuntimeError, Scope,
-    Value,
+    CallableRef, Context, FunctionOptions, JsBigInt, JsString, ObjectRef, PropertyKey, RuntimeError,
+    Scope, Value,
 };
 
 use crate::driver::Driver;
+use crate::host::{Console, Deliver, Letter, Level, Mailbox, Pending};
 
 const PRELUDE: &str = include_str!("../../js/ffi.js");
 
@@ -513,10 +514,16 @@ struct Callback {
     // Declared first, so the closure goes before the data it points at.
     _closure: Closure<'static>,
     data: *mut CallbackData,
+    /// A threadsafe callback's mailbox and its listener on the realm's loop.
+    posted: Option<(Mailbox, u64, Pending)>,
 }
 
 impl Drop for Callback {
     fn drop(&mut self) {
+        if let Some((mailbox, listener, pending)) = self.posted.take() {
+            mailbox.close();
+            pending.detach(listener);
+        }
         // SAFETY: `data` came from Box::into_raw in __ffi_callback and only this drop frees it.
         drop(unsafe { Box::from_raw(self.data) });
     }
@@ -528,6 +535,66 @@ struct CallbackData {
     args: Vec<Ty>,
     returns: Ty,
     thread: ThreadId,
+    /// Set for a threadsafe callback: where a call that cannot run JS where it is goes instead.
+    mailbox: Option<Mailbox>,
+}
+
+// SAFETY: another thread touches only `args`, `returns`, `thread` and `mailbox` (all Send + Sync,
+// the mailbox behind its own lock). `function` is read only on the JS thread, after the trampoline
+// has checked that it is on it.
+unsafe impl Sync for CallbackData {}
+
+/// One argument of a call posted to the JS thread: what C passed, copied out before it returns.
+enum Owned {
+    Slot(u64),
+    /// A cstring argument: the text, read while the pointer is still the caller's.
+    Text(Option<String>),
+}
+
+/// A threadsafe callback's call, on its way to the JS thread.
+struct Posted(Vec<Owned>);
+
+/// The value of argument `ty` at `pointer`, as libffi hands a closure its arguments.
+///
+/// # Safety
+///
+/// `pointer` points at a value of type `ty`.
+unsafe fn read_arg(pointer: *const c_void, ty: Ty) -> Slot {
+    unsafe {
+        match ty {
+            Ty::Char | Ty::I8 | Ty::U8 | Ty::Bool => Slot { u: u64::from(*(pointer as *const u8)) },
+            Ty::I16 | Ty::U16 => Slot { u: u64::from((pointer as *const u16).read_unaligned()) },
+            Ty::I32 | Ty::U32 => Slot { u: u64::from((pointer as *const u32).read_unaligned()) },
+            Ty::F32 => Slot { f: (pointer as *const f32).read_unaligned() },
+            Ty::F64 => Slot { d: (pointer as *const f64).read_unaligned() },
+            Ty::Void => Slot::ZERO,
+            _ => Slot { u: (pointer as *const u64).read_unaligned() },
+        }
+    }
+}
+
+/// A threadsafe callback called where it cannot run: its arguments go to the JS thread, and C gets
+/// zero back at once.
+///
+/// # Safety
+///
+/// `args` is libffi's argument array for `data`'s signature.
+unsafe fn post(mailbox: &Mailbox, data: &CallbackData, args: *const *const c_void) {
+    let mut owned = Vec::with_capacity(data.args.len());
+    for (index, ty) in data.args.iter().enumerate() {
+        let slot = unsafe { read_arg(*args.add(index), *ty) };
+        owned.push(match ty {
+            Ty::CString => {
+                // SAFETY: a cstring argument is a NUL-terminated string or NULL, the caller's until
+                // this returns.
+                let pointer = unsafe { slot.p };
+                Owned::Text((!pointer.is_null()).then(|| unsafe { c_string(pointer as *const u8, None) }))
+            }
+            // SAFETY: every Slot field is plain data; `u` reads all of it.
+            _ => Owned::Slot(unsafe { slot.u }),
+        });
+    }
+    mailbox.post(Box::new(Posted(owned)));
 }
 
 #[derive(Default)]
@@ -558,11 +625,18 @@ unsafe extern "C" fn trampoline(
     args: *const *const c_void,
     data: &CallbackData,
 ) {
-    if std::thread::current().id() != data.thread {
-        fail(
-            "a JSCallback was called from a thread other than the JS thread. xmas:ffi callbacks \
-             run only on the JS thread, during an FFI call (threadsafe callbacks are not supported)",
-        );
+    // The answer C reads if the function cannot give one.
+    *result = 0;
+    let on_js_thread = std::thread::current().id() == data.thread;
+    if !on_js_thread {
+        match &data.mailbox {
+            // SAFETY: libffi's arguments for this closure's cif.
+            Some(mailbox) => return unsafe { post(mailbox, data, args) },
+            None => fail(
+                "a JSCallback was called from a thread other than the JS thread. A JSCallback \
+                 made without threadsafe: true runs only on the JS thread, during an FFI call",
+            ),
+        }
     }
     let frame = FRAMES.with(|frames| {
         frames
@@ -571,13 +645,16 @@ unsafe extern "C" fn trampoline(
             .map(|frame| (frame.scope, frame.thrown.is_some()))
     });
     let Some((scope, already_thrown)) = frame else {
-        fail(
-            "a JSCallback was called on the JS thread while no FFI call was running. xmas:ffi \
-             callbacks can run only while C code called through xmas:ffi is on the stack",
-        );
+        match &data.mailbox {
+            // SAFETY: as above.
+            Some(mailbox) => return unsafe { post(mailbox, data, args) },
+            None => fail(
+                "a JSCallback was called on the JS thread while no FFI call was running. A \
+                 JSCallback made without threadsafe: true can run only while C code called \
+                 through xmas:ffi is on the stack",
+            ),
+        }
     };
-    // The answer C reads if the function cannot give one.
-    *result = 0;
     if already_thrown {
         return;
     }
@@ -589,18 +666,7 @@ unsafe extern "C" fn trampoline(
         for (index, ty) in data.args.iter().enumerate() {
             // SAFETY: libffi hands one pointer per argument of the closure's cif, each to a value
             // of that argument's type.
-            let slot = unsafe {
-                let pointer = *args.add(index);
-                match ty {
-                    Ty::Char | Ty::I8 | Ty::U8 | Ty::Bool => Slot { u: u64::from(*(pointer as *const u8)) },
-                    Ty::I16 | Ty::U16 => Slot { u: u64::from((pointer as *const u16).read_unaligned()) },
-                    Ty::I32 | Ty::U32 => Slot { u: u64::from((pointer as *const u32).read_unaligned()) },
-                    Ty::F32 => Slot { f: (pointer as *const f32).read_unaligned() },
-                    Ty::F64 => Slot { d: (pointer as *const f64).read_unaligned() },
-                    Ty::Void => Slot::ZERO,
-                    _ => Slot { u: (pointer as *const u64).read_unaligned() },
-                }
-            };
+            let slot = unsafe { read_arg(*args.add(index), *ty) };
             values.push(from_slot(slot, *ty)?);
         }
         let returned = scope.call(&data.function, Value::Undefined, &values)?;
@@ -640,6 +706,29 @@ unsafe extern "C" fn trampoline(
             }
         });
     }
+}
+
+/// Runs a threadsafe callback's posted calls on the JS thread. What it returns has nowhere to go;
+/// what it throws is reported, as a timer's is.
+fn deliver(function: CallableRef, args: Vec<Ty>, console: Console) -> Deliver {
+    Box::new(move |context: &mut Context, letter: Letter| {
+        let Ok(posted) = letter.downcast::<Posted>() else { return };
+        let outcome = (|| -> Result<(), RuntimeError> {
+            let mut values = Vec::with_capacity(args.len());
+            for (owned, ty) in posted.0.into_iter().zip(args.iter()) {
+                values.push(match owned {
+                    Owned::Slot(bits) => from_slot(Slot { u: bits }, *ty)?,
+                    Owned::Text(None) => Value::Null,
+                    Owned::Text(Some(text)) => Value::String(JsString::try_from_utf8(&text)?),
+                });
+            }
+            context.call(&function, Value::Undefined, &values)?;
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            console.line(Level::Error, &format!("threadsafe JSCallback threw: {error}"));
+        }
+    })
 }
 
 fn number_arg(scope: &mut Scope<'_>, index: usize) -> f64 {
@@ -827,29 +916,42 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
     {
         let state = state.clone();
-        define(driver, &global, "__ffi_callback", 3, move |scope: &mut Scope<'_>| {
+        let pending = driver.host.pending.clone();
+        let console = driver.host.console.clone();
+        define(driver, &global, "__ffi_callback", 4, move |scope: &mut Scope<'_>| {
             let function = scope.arg(0);
             let function: CallableRef = quickjs_oxide::engine::api::core::FromJs::from_js(scope, function)
                 .map_err(|_| super::throw(scope, "JSCallback needs a function"))?;
             let list = scope.arg(1);
             let args: Vec<f64> = quickjs_oxide::engine::api::core::FromJs::from_js(scope, list)?;
             let returns = number_arg(scope, 2);
+            let threadsafe = matches!(scope.arg(3), Value::Bool(true));
             let Signature { args, returns, cif } = signature(scope, &args, returns)?;
             if args.contains(&Ty::Buffer) {
                 return Err(super::throw(scope, "a JSCallback cannot take a buffer argument; use ptr"));
             }
+            let posted = threadsafe.then(|| {
+                let mailbox = Mailbox::new();
+                let listener = pending.attach(
+                    &mailbox,
+                    false,
+                    deliver(function.clone(), args.clone(), console.clone()),
+                );
+                (mailbox, listener, pending.clone())
+            });
             let data = Box::into_raw(Box::new(CallbackData {
                 function,
                 args,
                 returns,
                 thread: std::thread::current().id(),
+                mailbox: posted.as_ref().map(|(mailbox, _, _)| mailbox.clone()),
             }));
             // SAFETY: `data` lives until the Callback holding this closure drops, after the closure.
             let closure = Closure::new(cif, trampoline, unsafe { &*data });
             let pointer = *closure.code_ptr() as usize;
             let mut state = state.borrow_mut();
             let id = state.id();
-            state.callbacks.insert(id, Callback { _closure: closure, data });
+            state.callbacks.insert(id, Callback { _closure: closure, data, posted });
             drop(state);
             let pair = scope.new_array_from_values(vec![
                 Value::Float(f64::from(id)),
