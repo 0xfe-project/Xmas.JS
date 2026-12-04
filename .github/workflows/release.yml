@@ -36,7 +36,7 @@ jobs:
       name: ${{ steps.tag.outputs.name }}
       prerelease: ${{ steps.tag.outputs.prerelease }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Parse the tag
         id: tag
         shell: bash
@@ -114,7 +114,7 @@ jobs:
     steps:
       # Every dependency, the engine and wnjr included, is a registry or pinned git dependency,
       # so the repository builds on its own: nothing has to be checked out beside it.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
