@@ -31,14 +31,36 @@ pub enum Kind {
 }
 
 pub fn kind_of(path: &str) -> Kind {
-    let path = path.split(['?', '#']).next().unwrap_or(path);
-    let ext = path.rsplit('.').next().unwrap_or_default();
+    // Only a URL has a query or a fragment to drop. In a filesystem path `?` and `#` are ordinary
+    // characters -- and a windows verbatim path that got this far (`//?/D:/a/x.ts`) has a `?` right at
+    // the front, which once cut every such path down to `//` and ran each `.ts` file as JS.
+    let path = if has_scheme(path) {
+        path.split(['?', '#']).next().unwrap_or(path)
+    } else {
+        path
+    };
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let ext = match name.rsplit_once('.') {
+        Some((_, ext)) => ext,
+        None => "",
+    };
     match ext {
         "ts" | "mts" | "cts" => Kind::Ts,
         "tsx" => Kind::Tsx,
         "jsx" => Kind::Jsx,
         _ => Kind::Js,
     }
+}
+
+/// Whether `path` starts with a URL scheme (`https:`, `data:`, `file:`). One letter before the colon
+/// is a windows drive (`D:`), not a scheme.
+fn has_scheme(path: &str) -> bool {
+    let Some((scheme, _)) = path.split_once(':') else {
+        return false;
+    };
+    scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 fn source_type(kind: Kind) -> SourceType {
@@ -194,4 +216,41 @@ pub fn compile(
     });
     let code = codegen.build(&program).code;
     Ok(crate::meta::rewrite(&code, path, context)?.unwrap_or(code))
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn the_extension_decides() {
+        assert_eq!(kind_of("/a/x.ts"), Kind::Ts);
+        assert_eq!(kind_of("/a/x.mts"), Kind::Ts);
+        assert_eq!(kind_of("/a/x.tsx"), Kind::Tsx);
+        assert_eq!(kind_of("/a/x.jsx"), Kind::Jsx);
+        assert_eq!(kind_of("/a/x.js"), Kind::Js);
+        assert_eq!(kind_of("/a.ts/x"), Kind::Js);
+        assert_eq!(kind_of("D:/a/x.test.ts"), Kind::Ts);
+        assert_eq!(kind_of(r"D:\a\x.test.tsx"), Kind::Tsx);
+    }
+
+    #[test]
+    fn a_windows_verbatim_path_is_not_cut_at_its_question_mark() {
+        assert_eq!(kind_of("//?/D:/a/x.test.ts"), Kind::Ts);
+        assert_eq!(kind_of(r"\\?\D:\a\x.test.ts"), Kind::Ts);
+        assert_eq!(kind_of("//?/UNC/server/share/x.tsx"), Kind::Tsx);
+    }
+
+    #[test]
+    fn a_url_loses_its_query_and_fragment() {
+        assert_eq!(kind_of("https://example.com/x.ts?v=1"), Kind::Ts);
+        assert_eq!(kind_of("https://example.com/x.tsx#frag"), Kind::Tsx);
+        assert_eq!(kind_of("https://example.com/x.js?file=y.ts"), Kind::Js);
+    }
+
+    #[test]
+    fn a_path_keeps_its_question_mark_and_hash() {
+        assert_eq!(kind_of("/a/what?.ts"), Kind::Ts);
+        assert_eq!(kind_of("/a/#1.ts"), Kind::Ts);
+    }
 }

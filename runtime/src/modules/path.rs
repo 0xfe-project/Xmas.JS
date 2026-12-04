@@ -832,6 +832,11 @@ pub fn install(driver: &mut Driver) -> std::result::Result<(), String> {
     driver
         .eval("globalThis.path.win32 = globalThis.__path_win32;")
         .map_err(|error| format!("path win32 link: {error}"))?;
+    // On a windows host the native flavour is win32, so posix is Node's own posix code.
+    #[cfg(windows)]
+    driver
+        .eval("globalThis.path.posix = globalThis.__path_win32.posix;")
+        .map_err(|error| format!("path posix link: {error}"))?;
 
     let path = driver
         .eval("globalThis.path")
@@ -857,8 +862,19 @@ pub fn install(driver: &mut Driver) -> std::result::Result<(), String> {
     let mut exports = vec![("default".to_string(), path.clone())];
     exports.extend(super::collect(driver, &path, &names)?);
     super::define_with_alias(driver, "path", exports.clone())?;
-    // path.posix is the host flavour (this build is for a posix host); path.win32 is Node's own win32 code.
+    // path.posix is the host flavour on a posix host; path.win32 is Node's own win32 code.
+    #[cfg(not(windows))]
     super::define_with_alias(driver, "path/posix", exports)?;
+    #[cfg(windows)]
+    {
+        let _ = exports;
+        let posix = driver
+            .eval("globalThis.__path_win32.posix")
+            .map_err(|error| format!("path posix object: {error}"))?;
+        let mut posix_exports = vec![("default".to_string(), posix.clone())];
+        posix_exports.extend(super::collect(driver, &posix, &names)?);
+        super::define_with_alias(driver, "path/posix", posix_exports)?;
+    }
     let win32 = driver
         .eval("globalThis.__path_win32")
         .map_err(|error| format!("path win32 object: {error}"))?;

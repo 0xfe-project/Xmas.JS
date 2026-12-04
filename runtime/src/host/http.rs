@@ -273,6 +273,17 @@ fn file_path(url: &str) -> Option<String> {
     if rest.is_empty() {
         return None;
     }
+    // `file:///D:/a` is the windows path `D:/a`; `/D:/a` names nothing there.
+    let rest = match rest.strip_prefix('/') {
+        Some(after)
+            if cfg!(windows)
+                && after.as_bytes().get(1) == Some(&b':')
+                && after.starts_with(|c: char| c.is_ascii_alphabetic()) =>
+        {
+            after
+        }
+        _ => rest,
+    };
     Some(percent_decode(rest))
 }
 

@@ -115,13 +115,31 @@
 
   globalThis.URL = URL;
   globalThis.URLSearchParams = URLSearchParams;
+  // Node's rules per platform: on windows `file:///C:/a/b` is `C:\a\b`, and a URL with a host
+  // is the share `\\host\a`. Read when called, since process may be set up after this file.
+  const windows = () => globalThis.process !== undefined && globalThis.process.platform === 'win32';
   const fileURLToPath = (value) => {
     const url = typeof value === 'string' ? new URL(value) : value;
     if (url.protocol !== 'file:') throw new TypeError('The URL must be of scheme file');
-    return decodeURIComponent(url.pathname);
+    const pathname = decodeURIComponent(url.pathname);
+    if (!windows()) return pathname;
+    const host = url.hostname;
+    if (host !== '' && host !== 'localhost') return '\\\\' + host + pathname.replace(/\//g, '\\');
+    const drive = /^\/[A-Za-z]:/.test(pathname) ? pathname.slice(1) : pathname;
+    return drive.replace(/\//g, '\\');
   };
   const pathToFileURL = (path) => {
-    const text = String(path);
+    let text = String(path);
+    if (windows()) {
+      text = text.replace(/\\/g, '/');
+      if (text.startsWith('//')) {
+        // A share: `\\host\a` is `file://host/a`.
+        return new URL('file:' + encodeURI(text).replace(/[?#]/g, encodeURIComponent));
+      }
+      const cwd = globalThis.process && process.cwd ? process.cwd().replace(/\\/g, '/') : '';
+      const absolute = /^[A-Za-z]:\//.test(text) ? text : text.startsWith('/') ? cwd.slice(0, 2) + text : cwd + '/' + text;
+      return new URL('file:///' + encodeURI(absolute).replace(/[?#]/g, encodeURIComponent));
+    }
     const absolute = text.startsWith('/') ? text : (globalThis.process && process.cwd ? process.cwd() : '') + '/' + text;
     return new URL('file://' + encodeURI(absolute).replace(/[?#]/g, encodeURIComponent));
   };

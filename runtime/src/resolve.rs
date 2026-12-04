@@ -351,10 +351,11 @@ fn index(dir: &Path) -> Option<String> {
 }
 
 fn canonical(path: &Path) -> Option<String> {
-    let absolute = std::fs::canonicalize(path).ok()?;
+    let absolute = crate::paths::canonicalize(path).ok()?;
     // A specifier reaches JavaScript as a string, where a backslash is an escape: windows paths are
-    // spelled with forward slashes everywhere above this layer.
-    Some(absolute.to_string_lossy().replace('\\', "/"))
+    // spelled with forward slashes everywhere above this layer, and without the `\\?\` prefix
+    // canonicalize puts on them (see crate::paths).
+    Some(crate::paths::specifier(&absolute))
 }
 
 /// What a target in `exports` or `imports` comes to once its conditions are chosen.

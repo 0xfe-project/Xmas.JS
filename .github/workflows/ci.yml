@@ -36,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Check out this repository
         uses: actions/checkout@v6
@@ -59,7 +59,7 @@ jobs:
           cache-generation: test-v1
       - name: Test
         working-directory: Xmas.JS
-        run: mbx test --workspace
+        run: mbx test --workspace --no-fail-fast
 
   # The libc build (--features libc) is the one with xmas:ffi, and its tests call the platform's own
   # C library, so they run on all three OSes: windows is where libffi is compiled with cl and ml64
