@@ -1,6 +1,6 @@
 // Usage checks for xmas:ffi (libc build only). Type-checked only, never run.
 
-import ffi, { dlopen, linkSymbols, CFunction, FFIType, JSCallback, CString, ptr, toArrayBuffer, toBuffer, read, suffix } from "xmas:ffi";
+import ffi, { cc, dlopen, linkSymbols, CFunction, FFIType, JSCallback, CString, ptr, toArrayBuffer, toBuffer, read, suffix } from "xmas:ffi";
 
 function ffiModule(): void {
     const ext: "dylib" | "so" | "dll" = suffix;
@@ -27,6 +27,21 @@ function ffiModule(): void {
     const fn = CFunction({ args: ["f64"], returns: "f64", ptr: 0n });
     fn.close();
     const again = ffi.dlopen(null, {});
-    void [length, address, bytes, buffer, text, wide, again];
+    const where: number = lib.symbols.abs.ptr;
+
+    const serviceMain = new JSCallback(() => {}, { args: [FFIType.u32, FFIType.ptr], returns: FFIType.void, threadsafe: true });
+    const isThreadsafe: boolean = serviceMain.threadsafe;
+    const compiled = cc({
+        source: new URL("./last-error.c", "file:///tmp/"),
+        define: { SHIFT: "1" },
+        include: ["/usr/include"],
+        flags: "-O2",
+        symbols: { bind_errors: { args: ["ptr", "ptr"], returns: "void" } },
+    });
+    compiled.symbols.bind_errors(where, where);
+    compiled.close();
+    // @ts-expect-error cc() takes no library
+    cc({ source: "x.c", library: ["m"], symbols: {} });
+    void [length, address, bytes, buffer, text, wide, again, isThreadsafe];
 }
 void ffiModule;

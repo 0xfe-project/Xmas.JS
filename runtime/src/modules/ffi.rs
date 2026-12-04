@@ -506,9 +506,36 @@ fn error(scope: &mut Scope<'_>, message: &str) -> RuntimeError {
 /// every function bound to it, so a call after `close()` is refused instead of jumping into an
 /// unmapped library.
 struct Library {
-    handle: Option<libloading::Library>,
+    handle: Option<Handle>,
     open: Rc<Cell<bool>>,
 }
+
+/// Where a library's symbols are looked up.
+enum Handle {
+    Loaded(libloading::Library),
+    /// Code `cc()` compiled; freed when the library is closed.
+    #[cfg(xmas_tcc)]
+    Compiled(cc::Compiled),
+}
+
+impl Handle {
+    fn symbol(&self, name: &str) -> Result<usize, String> {
+        match self {
+            // SAFETY: the address is only ever called through a signature the user declared.
+            Handle::Loaded(library) => unsafe { library.get::<*const c_void>(name.as_bytes()) }
+                .map(|symbol| *symbol as usize)
+                .map_err(|failure| failure.to_string()),
+            #[cfg(xmas_tcc)]
+            Handle::Compiled(compiled) => compiled
+                .symbol(name)
+                .ok_or_else(|| "it is not defined by the compiled source".to_string()),
+        }
+    }
+}
+
+#[cfg(xmas_tcc)]
+#[path = "ffi_cc.rs"]
+mod cc;
 
 struct Callback {
     // Declared first, so the closure goes before the data it points at.
@@ -826,13 +853,42 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let id = state.id();
                     state.libraries.insert(
                         id,
-                        Library { handle: Some(handle), open: Rc::new(Cell::new(true)) },
+                        Library { handle: Some(Handle::Loaded(handle)), open: Rc::new(Cell::new(true)) },
                     );
                     Ok(Value::Float(f64::from(id)))
                 }
                 Err(failure) => Ok(Value::String(JsString::try_from_utf8(&format!(
                     "dlopen failed: {failure}"
                 ))?)),
+            }
+        })?;
+    }
+
+    #[cfg(xmas_tcc)]
+    {
+        let state = state.clone();
+        define(driver, &global, "__ffi_cc", 4, move |scope: &mut Scope<'_>| {
+            let strings = |scope: &mut Scope<'_>, index: usize| -> Result<Vec<String>, RuntimeError> {
+                let value = scope.arg(index);
+                quickjs_oxide::engine::api::core::FromJs::from_js(scope, value)
+            };
+            let sources = strings(scope, 0)?;
+            let includes = strings(scope, 1)?;
+            let pairs = strings(scope, 2)?;
+            let flags = strings(scope, 3)?;
+            let defines = pairs.chunks(2).map(|pair| (pair[0].clone(), pair.get(1).cloned().unwrap_or_default())).collect();
+            let request = cc::Request { sources, includes, defines, flags };
+            match cc::compile(&request) {
+                Ok(compiled) => {
+                    let mut state = state.borrow_mut();
+                    let id = state.id();
+                    state.libraries.insert(
+                        id,
+                        Library { handle: Some(Handle::Compiled(compiled)), open: Rc::new(Cell::new(true)) },
+                    );
+                    Ok(Value::Float(f64::from(id)))
+                }
+                Err(message) => Ok(Value::String(JsString::try_from_utf8(&message)?)),
             }
         })?;
     }
@@ -863,10 +919,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             else {
                 return Err(error(scope, "this library is closed"));
             };
-            // SAFETY: the address is only ever called through a signature the user declared.
-            let found = unsafe { handle.get::<*const c_void>(name.as_bytes()) };
-            match found {
-                Ok(symbol) => Ok(Value::Float(*symbol as usize as f64)),
+            match handle.symbol(&name) {
+                Ok(symbol) => Ok(Value::Float(symbol as f64)),
                 Err(failure) => {
                     drop(state);
                     Err(error(scope, &format!("symbol \"{name}\" not found: {failure}")))
@@ -1084,6 +1138,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "toBuffer",
         "read",
         "suffix",
+        "cc",
         "default",
     ];
     let exports = super::collect(driver, &module, &names)?;

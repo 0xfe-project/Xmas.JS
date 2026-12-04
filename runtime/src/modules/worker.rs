@@ -34,12 +34,14 @@ use crate::host::{CancelHandle, Host, Letter, Level, Mailbox, Pending};
 
 const PRELUDE: &str = include_str!("../../js/worker.js");
 
-/// The blobs `URL.createObjectURL` named: URL → (type, bytes).
-static BLOBS: LazyLock<Mutex<HashMap<String, (String, Vec<u8>)>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A blob's type and bytes.
+type Blob = (String, Vec<u8>);
+
+/// The blobs `URL.createObjectURL` named, by URL.
+static BLOBS: LazyLock<Mutex<HashMap<String, Blob>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_BLOB: AtomicU64 = AtomicU64::new(1);
 
-fn blobs() -> std::sync::MutexGuard<'static, HashMap<String, (String, Vec<u8>)>> {
+fn blobs() -> std::sync::MutexGuard<'static, HashMap<String, Blob>> {
     BLOBS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 

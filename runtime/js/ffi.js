@@ -40,7 +40,7 @@
       throw new TypeError(`${where}: unknown FFI type ${typeof type === 'string' ? JSON.stringify(type) : String(type)}`);
     }
     if (code === FFIType.napi_env || code === FFIType.napi_value) {
-      throw new TypeError(`${where}: napi_env and napi_value are cc() types, which xmas:ffi does not have`);
+      throw new TypeError(`${where}: napi_env and napi_value are not supported by xmas:ffi`);
     }
     return code;
   }
@@ -67,7 +67,11 @@
       for (const name of Object.keys(declarations)) {
         const declaration = declarations[name];
         const { args, returns } = signatureOf(name, declaration);
-        symbols[name] = __ffi_bind(id, address(name, declaration), name, args, returns);
+        const at = address(name, declaration);
+        const bound = __ffi_bind(id, at, name, args, returns);
+        // Bun puts the function's address on it, and code passes it on to C as a function pointer.
+        Object.defineProperty(bound, 'ptr', { value: typeof at === 'bigint' ? Number(at) : at, enumerable: true });
+        symbols[name] = bound;
       }
     } catch (error) {
       __ffi_close(id);
@@ -93,6 +97,49 @@
     if (typeof id === 'string') throw new Error(id);
     // Bun looks a symbol up by its key; a declared `ptr` is linkSymbols's, not dlopen's.
     return library(id, symbols, (name) => __ffi_symbol(id, name));
+  }
+
+  // cc({ source, symbols, include?, define?, flags? }): the C at `source` (a path, a file: URL, or
+  // an array of them) compiled in memory by TinyCC, and its functions bound as dlopen binds a
+  // library's. Only builds that have TinyCC define __ffi_cc.
+  const list = (value, what) => {
+    if (value === undefined || value === null) return [];
+    const items = Array.isArray(value) ? value : [value];
+    return items.map((item) => {
+      if (item instanceof URL) return decodeURIComponent(item.pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+      if (typeof item !== 'string') throw new TypeError(`cc: ${what} must be a string or an array of strings`);
+      if (item.startsWith('file:')) return decodeURIComponent(new URL(item).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+      return item;
+    });
+  };
+
+  function cc(options) {
+    if (typeof __ffi_cc !== 'function') {
+      throw new Error('cc() is not in this build of xmas: TinyCC has no code generator for this CPU');
+    }
+    if (options === null || typeof options !== 'object') {
+      throw new TypeError('cc needs { source, symbols }');
+    }
+    if (options.library !== undefined && options.library !== null &&
+        !(Array.isArray(options.library) && options.library.length === 0)) {
+      throw new TypeError(
+        'cc: library is not supported by xmas:ffi; dlopen the library and pass the C code its function pointers (see docs/ffi.md)',
+      );
+    }
+    const sources = list(options.source, 'source');
+    if (sources.length === 0) throw new TypeError('cc needs a source');
+    const includes = list(options.include, 'include');
+    const defines = [];
+    if (options.define !== undefined && options.define !== null) {
+      if (typeof options.define !== 'object') throw new TypeError('cc: define must be an object');
+      for (const [name, value] of Object.entries(options.define)) defines.push(String(name), value === undefined || value === null ? '' : String(value));
+    }
+    const flags = options.flags === undefined || options.flags === null
+      ? []
+      : (Array.isArray(options.flags) ? options.flags : String(options.flags).split(/\s+/)).map(String).filter(Boolean);
+    const id = __ffi_cc(sources, includes, defines, flags);
+    if (typeof id === 'string') throw new Error(id);
+    return library(id, options.symbols, (name) => __ffi_symbol(id, name));
   }
 
   function linkSymbols(symbols) {
@@ -188,6 +235,7 @@
 
   const ffi = {
     dlopen,
+    cc,
     linkSymbols,
     CFunction,
     FFIType,

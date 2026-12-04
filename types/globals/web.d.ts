@@ -170,6 +170,81 @@ declare var CustomEvent: {
     new <T = unknown>(type: string, eventInitDict?: CustomEventInit<T>): CustomEvent<T>;
 };
 
+interface MessageEventInit<T = any> extends EventInit {
+    data?: T;
+    origin?: string;
+}
+
+/** A message, as a Worker and a worker's global scope receive it. */
+interface MessageEvent<T = any> extends Event {
+    /** The message: a structured clone of what was posted. */
+    readonly data: T;
+    readonly origin: string;
+    readonly lastEventId: string;
+    readonly source: null;
+    readonly ports: readonly never[];
+}
+
+declare var MessageEvent: {
+    prototype: MessageEvent;
+    new <T = any>(type: string, eventInitDict?: MessageEventInit<T>): MessageEvent<T>;
+};
+
+interface ErrorEventInit extends EventInit {
+    message?: string;
+    filename?: string;
+    lineno?: number;
+    colno?: number;
+    error?: any;
+}
+
+/** An error a worker did not catch, as its parent's Worker sees it. */
+interface ErrorEvent extends Event {
+    readonly message: string;
+    readonly filename: string;
+    readonly lineno: number;
+    readonly colno: number;
+    readonly error: any;
+}
+
+declare var ErrorEvent: {
+    prototype: ErrorEvent;
+    new (type: string, eventInitDict?: ErrorEventInit): ErrorEvent;
+};
+
+interface WorkerOptions {
+    /** The worker's `self.name`. */
+    name?: string;
+    /** Accepted for compatibility; a worker is always a module. */
+    type?: "module" | "classic";
+}
+
+/**
+ * A module run in a realm of its own, on a thread of its own. Messages are structured clones
+ * (cycles, Map, Set, Date, RegExp, Error, BigInt, ArrayBuffer, typed arrays); functions and symbols
+ * throw a DataCloneError. A running worker keeps the process alive until it ends, is terminated, or
+ * is `unref()`d. Inside it: `self`, `postMessage`, `onmessage`, `addEventListener`, `close()`.
+ */
+interface Worker extends EventTarget {
+    onmessage: ((this: Worker, event: MessageEvent) => any) | null;
+    onmessageerror: ((this: Worker, event: MessageEvent) => any) | null;
+    onerror: ((this: Worker, event: ErrorEvent) => any) | null;
+    /** Sends a structured clone of `message`; dropped once the worker has ended. */
+    postMessage(message: any, transfer?: readonly unknown[]): void;
+    /** Ends the worker: JS it is running is interrupted, and nothing more is delivered either way. */
+    terminate(): void;
+    /** Keeps the process alive while the worker runs (the default). */
+    ref(): this;
+    /** Lets the process exit while the worker runs. */
+    unref(): this;
+}
+
+declare var Worker: {
+    prototype: Worker;
+    /** `url` is a `blob:` URL from `URL.createObjectURL`, a `file:` URL, or a path. */
+    new (url: string | URL, options?: WorkerOptions): Worker;
+};
+
 /** A listener function. */
 interface EventListener {
     (evt: Event): void;
@@ -378,7 +453,7 @@ interface URL {
     toJSON(): string;
 }
 
-/** A WHATWG URL. createObjectURL/revokeObjectURL are not provided. */
+/** A WHATWG URL. */
 declare var URL: {
     prototype: URL;
     /** @throws TypeError if `url` (resolved against `base`) is not a valid URL. */
@@ -387,6 +462,13 @@ declare var URL: {
     canParse(url: string | URL, base?: string | URL): boolean;
     /** `new URL(url, base)`, or null where that would throw. */
     parse(url: string | URL, base?: string | URL): URL | null;
+    /**
+     * A `blob:` URL for the blob's bytes, kept for the whole process until revoked. What it is for
+     * here is `new Worker(url)`; `fetch` does not read it.
+     */
+    createObjectURL(blob: Blob): string;
+    /** Lets go of what `createObjectURL` kept. */
+    revokeObjectURL(url: string): void;
 };
 
 /** An ordered list of name/value pairs in application/x-www-form-urlencoded form. */
