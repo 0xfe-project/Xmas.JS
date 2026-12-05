@@ -29,6 +29,13 @@ concurrency:
 # needs `working-directory: Xmas.JS`, without which it saves nothing. Each job has its own
 # cache-generation, because the generated key names only OS, arch and rustc: without it the test
 # and targets jobs on ubuntu would write and restore the same entry.
+#
+# Every Cargo command goes through mbx, never plain `cargo`, and mbx itself is pinned (`version`).
+# Since mbx 2.0, freshly compiled libraries, proc macros and build-script outputs in target/ are hard
+# links into mbx's read-only store on CI; mbx unlinks them before it recompiles, plain Cargo does not,
+# so a plain `cargo` step after an mbx step in the same target/ fails with `output file ... is not
+# writeable` as soon as it rebuilds one of them (it rebuilds libsqlite3-sys every time). Unpinned,
+# the action installs whatever mbx is latest, which is how 2.0 arrived here between two runs.
 jobs:
   test:
     name: test / ${{ matrix.os }}
@@ -55,6 +62,7 @@ jobs:
       - name: Set up mbx
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         with:
+          version: 2.0.0
           working-directory: Xmas.JS
           cache-generation: test-v1
       - name: Test
@@ -85,6 +93,7 @@ jobs:
       - name: Set up mbx
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         with:
+          version: 2.0.0
           working-directory: Xmas.JS
           cache-generation: test-libc-v1
       - name: Test xmas:ffi
@@ -96,7 +105,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version=$(cargo run -q --features libc -- --version)
+          # Built by mbx, then run directly, so nothing but the program's own output is captured.
+          mbx build -q --features libc
+          version=$(target/debug/xmas --version)
           echo "$version"
           case "$version" in
             *"(libc)") ;;
@@ -136,6 +147,7 @@ jobs:
       - name: Set up mbx
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         with:
+          version: 2.0.0
           working-directory: Xmas.JS
           cache-generation: targets-v1
       - name: Check ${{ matrix.target }}
@@ -147,9 +159,9 @@ jobs:
       - name: Clippy ${{ matrix.target }}
         working-directory: Xmas.JS
         shell: bash
-        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+        run: mbx clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
       # The libc build: xmas:ffi and its tests exist only with the feature.
       - name: Clippy ${{ matrix.target }} (libc)
         working-directory: Xmas.JS
         shell: bash
-        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} --features xmas/libc -- -D warnings
+        run: mbx clippy --workspace --all-targets --target ${{ matrix.target }} --features xmas/libc -- -D warnings
