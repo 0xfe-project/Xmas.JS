@@ -25,8 +25,10 @@ image = { version = "0.25", optional = true, default-features = false, features 
 # The package manager is a module here (src/package), not a crate: an import that names a package
 # nobody installed asks it for one (src/deps.rs) with a plain function call.
 # The engine is a git dependency, pinned to a rev: the embedder-owned ArrayBuffer entry this
-# runtime needs (new_array_buffer_over) is on that branch, not on a published tag.
-quickjs-oxide = { git = "https://github.com/0xfe-project/quickjs-oxide", rev = "2939cf20d85152edbea57873fe1743629f40871f" }
+# runtime needs (new_array_buffer_over) is on that branch, not on a published tag. The rev is
+# 2939cf20 plus the fix for Array.prototype.slice past 65,536 elements (branch
+# fix/array-create-capacity).
+quickjs-oxide = { git = "https://github.com/0xfe-project/quickjs-oxide", rev = "f6b87321680fd94c072a27e0e2b85b7b238ee254" }
 # The wasm engine: a WebAssembly 1.0 interpreter/JIT, and what WebAssembly.* runs on.
 wnjr-core = { workspace = true }
 smol = "2"

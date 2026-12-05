@@ -364,3 +364,41 @@ fn a_realm_awaiting_a_request_to_an_in_process_server_finishes() {
     ));
     assert_eq!((r.pass, r.fail, r.error), (1, 0, None));
 }
+
+/// `Array.prototype.slice` past the engine's 65,536-slot `ArrayCreate` reserve used to panic
+/// (`index out of bounds` in quickjs-oxide's `array.rs`) and take the whole test run down. Every
+/// element is checked, not just the length. 19,670,425 elements, which needs more than the default
+/// heap, is in tests/array_slice_large.rs.
+#[test]
+fn slicing_arrays_past_65536_elements_keeps_every_element() {
+    // A debug build fills a million elements in more than the default 5 s per test on a slow runner.
+    let options = Options {
+        timeout_ms: 120_000,
+        ..Options::default()
+    };
+    let dir = tree(&[(
+        "a.test.ts",
+        "import { test, expect } from 'xmas:test';
+         function same(b: number[], from: number, count: number): string {
+           if (b.length !== count) return 'length ' + b.length;
+           for (let i = 0; i < count; i++) {
+             if (!(i in b) || b[i] !== from + i) return 'at ' + i + ': ' + b[i];
+           }
+           return 'ok';
+         }
+         for (const n of [65535, 65536, 65537, 70000, 100000, 1000000]) {
+           test('slice of ' + n, () => {
+             const a: number[] = new Array(n);
+             for (let i = 0; i < n; i++) a[i] = i;
+             expect(same(a.slice(0), 0, n)).toBe('ok');
+             expect(same(a.slice(1), 1, n - 1)).toBe('ok');
+             expect(same(a.slice(0, 10), 0, 10)).toBe('ok');
+             const f = new Array(n).fill(1).slice(1);
+             expect([f.length, f[f.length - 1], f.includes(undefined)]).toEqual([n - 1, 1, false]);
+           });
+         }",
+    )]);
+    let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
+    assert!(r.error.is_none(), "{:?}", r.error);
+    assert_eq!((r.pass, r.fail), (6, 0));
+}
