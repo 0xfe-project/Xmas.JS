@@ -6,9 +6,11 @@
 //!
 //! Job only holds a Sender (Send + Clone), not an Rc, so the future can be handed to the global executor.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use quickjs_oxide::engine::api::core::Context;
 
@@ -46,6 +48,98 @@ struct Inner {
     /// asking again every millisecond.
     wake: smol::channel::Sender<()>,
     woken: smol::channel::Receiver<()>,
+    /// Letters posted to this realm's mailboxes, from any thread, in the order they were posted.
+    letters: smol::channel::Sender<(u64, Letter)>,
+    inbox: smol::channel::Receiver<(u64, Letter)>,
+    next_listener: Cell<u64>,
+    listeners: RefCell<BTreeMap<u64, Listener>>,
+}
+
+/// What a mailbox carries: anything that can cross a thread. Its listener knows what it is.
+pub type Letter = Box<dyn Any + Send>;
+
+/// What a listener does with a letter, on the realm's thread.
+pub type Deliver = Box<dyn FnMut(&mut Context, Letter)>;
+
+struct Listener {
+    /// Taken out while it runs, so a listener that attaches or detaches others does not find the
+    /// table borrowed.
+    deliver: Option<Deliver>,
+    /// Whether this listener keeps the event loop alive: a Worker that is running does, a
+    /// threadsafe JSCallback does not.
+    keep_alive: bool,
+    mailbox: Mailbox,
+}
+
+/// The sending end of a realm's mailbox: `Send` and `Clone`, so any thread can post to the realm.
+///
+/// A mailbox can be made before the realm it delivers to exists (a Worker's inbox is made by its
+/// parent, before the worker's thread has built its realm). Letters posted before then wait in the
+/// mailbox and go to the realm in order when it is attached.
+#[derive(Clone)]
+pub struct Mailbox {
+    shared: Arc<Mutex<MailboxState>>,
+}
+
+#[derive(Default)]
+struct MailboxState {
+    target: Option<Target>,
+    early: VecDeque<Letter>,
+    closed: bool,
+}
+
+struct Target {
+    id: u64,
+    letters: smol::channel::Sender<(u64, Letter)>,
+    wake: smol::channel::Sender<()>,
+}
+
+impl Default for Mailbox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mailbox {
+    pub fn new() -> Self {
+        Mailbox { shared: Arc::new(Mutex::new(MailboxState::default())) }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, MailboxState> {
+        // A thread that panicked while holding the lock left the queue as it was; it is still usable.
+        self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Posts a letter; false once the mailbox is closed. Never blocks beyond the lock.
+    pub fn post(&self, letter: Letter) -> bool {
+        let mut state = self.state();
+        if state.closed {
+            return false;
+        }
+        match &state.target {
+            Some(target) => {
+                let _ = target.letters.try_send((target.id, letter));
+                let _ = target.wake.try_send(());
+            }
+            None => state.early.push_back(letter),
+        }
+        true
+    }
+
+    /// Stops the mailbox: later letters are dropped, and its listener goes away (and with it, what
+    /// it kept alive) the next time the realm's loop turns.
+    pub fn close(&self) {
+        let mut state = self.state();
+        state.closed = true;
+        state.early.clear();
+        if let Some(target) = &state.target {
+            let _ = target.wake.try_send(());
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.state().closed
+    }
 }
 
 impl Default for Pending {
@@ -58,6 +152,7 @@ impl Pending {
     pub fn new() -> Self {
         let (sender, receiver) = smol::channel::unbounded();
         let (wake, woken) = smol::channel::unbounded();
+        let (letters, inbox) = smol::channel::unbounded();
         Pending {
             inner: Rc::new(Inner {
                 next_id: Cell::new(0),
@@ -66,6 +161,10 @@ impl Pending {
                 receiver,
                 wake,
                 woken,
+                letters,
+                inbox,
+                next_listener: Cell::new(1),
+                listeners: RefCell::new(BTreeMap::new()),
             }),
         }
     }
@@ -95,7 +194,78 @@ impl Pending {
                 None => return Err(format!("Settlement ID {id} has no corresponding closure")),
             }
         }
+        settled += self.deliver(context);
         Ok(settled)
+    }
+
+    /// Attaches a mailbox to this realm: its letters, earlier ones first, go to `deliver` on this
+    /// thread, in the order they were posted across every mailbox of the realm. Returns the
+    /// listener's id, for [`Pending::detach`] and [`Pending::keep_alive`].
+    pub fn attach(&self, mailbox: &Mailbox, keep_alive: bool, deliver: Deliver) -> u64 {
+        let id = self.inner.next_listener.get();
+        self.inner.next_listener.set(id + 1);
+        self.inner.listeners.borrow_mut().insert(
+            id,
+            Listener { deliver: Some(deliver), keep_alive, mailbox: mailbox.clone() },
+        );
+        let mut state = mailbox.state();
+        for letter in state.early.drain(..) {
+            let _ = self.inner.letters.try_send((id, letter));
+        }
+        state.target = Some(Target {
+            id,
+            letters: self.inner.letters.clone(),
+            wake: self.inner.wake.clone(),
+        });
+        let _ = self.inner.wake.try_send(());
+        id
+    }
+
+    /// Stops delivering to a listener. Letters already posted to it are dropped.
+    pub fn detach(&self, id: u64) {
+        self.inner.listeners.borrow_mut().remove(&id);
+    }
+
+    /// Whether a listener keeps the loop alive (a Worker's `ref()` and `unref()`).
+    pub fn keep_alive(&self, id: u64, keep: bool) {
+        if let Some(listener) = self.inner.listeners.borrow_mut().get_mut(&id) {
+            listener.keep_alive = keep;
+        }
+    }
+
+    /// Delivers the letters that have arrived, and lets go of listeners whose mailbox closed.
+    fn deliver(&self, context: &mut Context) -> usize {
+        let mut delivered = 0;
+        while let Ok((id, letter)) = self.inner.inbox.try_recv() {
+            let deliver = {
+                let mut listeners = self.inner.listeners.borrow_mut();
+                match listeners.get_mut(&id) {
+                    Some(listener) if !listener.mailbox.is_closed() => listener.deliver.take(),
+                    _ => None,
+                }
+            };
+            let Some(mut deliver) = deliver else { continue };
+            deliver(context, letter);
+            delivered += 1;
+            if let Some(listener) = self.inner.listeners.borrow_mut().get_mut(&id)
+                && listener.deliver.is_none()
+            {
+                listener.deliver = Some(deliver);
+            }
+        }
+        let closed: Vec<u64> = self
+            .inner
+            .listeners
+            .borrow()
+            .iter()
+            .filter(|(_, listener)| listener.mailbox.is_closed())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in closed {
+            self.detach(id);
+            delivered += 1;
+        }
+        delivered
     }
 
     /// Wake the loop without a result: a connection that just handed work to JS uses this, so the
@@ -123,6 +293,13 @@ impl Pending {
     /// How many things are still not done (started but the result has not come back, or it has come back but has not been settled).
     pub fn outstanding(&self) -> usize {
         self.inner.slots.borrow().len()
+            + self
+                .inner
+                .listeners
+                .borrow()
+                .values()
+                .filter(|listener| listener.keep_alive && !listener.mailbox.is_closed())
+                .count()
     }
 }
 

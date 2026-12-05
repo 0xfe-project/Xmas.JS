@@ -239,7 +239,6 @@ mod enabled {
              attempt(() => strlen(1.5));
              attempt(() => dlopen(LIBC, { abs: { args: ['int128'], returns: 'i32' } }));
              attempt(() => dlopen(LIBC, { abs: { args: ['napi_env'], returns: 'i32' } }));
-             attempt(() => new JSCallback(() => 0, { args: [], returns: 'i32', threadsafe: true }));
              const closed = new JSCallback(() => 0, { args: [], returns: 'i32' });
              closed.close();
              attempt(() => linkSymbols({ f: { args: [], returns: 'i32', ptr: closed.ptr } }));
@@ -247,7 +246,7 @@ mod enabled {
              return caught.join('\\n');",
         );
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 12, "{out}");
+        assert_eq!(lines.len(), 11, "{out}");
         assert_eq!(lines[0], "TypeError: abs expects 1 argument(s), got 0");
         assert_eq!(lines[1], "TypeError: abs expects 1 argument(s), got 2");
         assert_eq!(lines[2], "TypeError: argument 0 (i32) must be a number, got a string");
@@ -257,9 +256,8 @@ mod enabled {
         assert!(lines[6].starts_with("TypeError: argument 0 (ptr) must be a pointer"), "{out}");
         assert_eq!(lines[7], "TypeError: abs argument 0: unknown FFI type \"int128\"");
         assert!(lines[8].starts_with("TypeError: abs argument 0: napi_env"), "{out}");
-        assert!(lines[9].starts_with("TypeError: threadsafe JSCallbacks are not supported"), "{out}");
-        assert_eq!(lines[10], "TypeError: f: linkSymbols needs a ptr for every symbol");
-        assert_eq!(lines[11], "TypeError: toArrayBuffer's ptr must be a non-null pointer");
+        assert_eq!(lines[9], "TypeError: f: linkSymbols needs a ptr for every symbol");
+        assert_eq!(lines[10], "TypeError: toArrayBuffer's ptr must be a non-null pointer");
     }
 
     #[test]
@@ -315,5 +313,171 @@ mod enabled {
              return JSON.stringify([symbols.GetCurrentProcessId() > 0, symbols.lstrlenA('kernel32')]);",
         );
         assert_eq!(out, "[true,8]");
+    }
+
+    /// Like `libc_run`, with `await` allowed in the body.
+    fn libc_run_async(name: &str, body: &str) -> String {
+        let mut h = Harness::with_modules();
+        let source = format!(
+            "import * as ffi from 'xmas:ffi';\n\
+             const {{ dlopen, linkSymbols, CFunction, FFIType, JSCallback, CString, ptr, toArrayBuffer, toBuffer, read, suffix }} = ffi;\n\
+             const LIBC = {LIBC:?};\n\
+             export const result = String(await (async () => {{ {body} }})());\n"
+        );
+        let namespace = h.module(name, &source).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let value = h.property(&namespace, "result").unwrap();
+        text_of(&value).unwrap_or_default()
+    }
+
+    /// Starts `count` native threads that each call `fn` once with its own argument, and waits for
+    /// them: pthreads on unix, CreateThread on Windows. The threads are C's, not xmas's.
+    const THREADS: &str = if cfg!(windows) {
+        "const kernel32 = dlopen('kernel32.dll', {
+           CreateThread: { args: ['ptr', 'usize', 'ptr', 'ptr', 'u32', 'ptr'], returns: 'ptr' },
+           WaitForSingleObject: { args: ['ptr', 'u32'], returns: 'u32' },
+           CloseHandle: { args: ['ptr'], returns: 'i32' },
+         });
+         const THREAD_RETURNS = 'u32';
+         const onThreads = (fn, args) => {
+           const handles = args.map((arg) => kernel32.symbols.CreateThread(null, 0, fn, arg, 0, null));
+           for (const handle of handles) {
+             kernel32.symbols.WaitForSingleObject(handle, 0xFFFFFFFF);
+             kernel32.symbols.CloseHandle(handle);
+           }
+         };"
+    } else {
+        "const threads = dlopen(LIBC, {
+           pthread_create: { args: ['ptr', 'ptr', 'ptr', 'ptr'], returns: 'i32' },
+           pthread_join: { args: ['u64', 'ptr'], returns: 'i32' },
+         });
+         const THREAD_RETURNS = 'ptr';
+         const onThreads = (fn, args) => {
+           const ids = args.map((arg) => {
+             const id = new BigUint64Array(1);
+             if (threads.symbols.pthread_create(id, null, fn, arg) !== 0) throw new Error('pthread_create');
+             return id[0];
+           });
+           for (const id of ids) threads.symbols.pthread_join(id, null);
+         };"
+    };
+
+    #[test]
+    fn a_threadsafe_callback_called_from_c_threads_runs_on_the_js_thread() {
+        let body = format!(
+            "{THREADS}
+             const seen = [];
+             let done;
+             const all = new Promise((resolve) => {{ done = resolve; }});
+             const callback = new JSCallback((arg) => {{
+               seen.push(arg);
+               if (seen.length === 3) done();
+               return 0;
+             }}, {{ args: ['ptr'], returns: THREAD_RETURNS, threadsafe: true }});
+             onThreads(callback, [7, 9, 11]);
+             // The threads have finished, and none of them ran JS: their calls wait for the loop.
+             const before = seen.length;
+             await all;
+             callback.close();
+             return JSON.stringify([callback.threadsafe, before, seen.sort((a, b) => a - b)]);"
+        );
+        let out = libc_run_async("threadsafe.mjs", &body);
+        assert_eq!(out, "[true,0,[7,9,11]]");
+    }
+
+    #[test]
+    fn a_threadsafe_callback_on_the_js_thread_runs_at_once() {
+        let out = libc_run(
+            "threadsafe-sync.mjs",
+            "const { symbols: { qsort } } = dlopen(LIBC, {
+               qsort: { args: ['ptr', 'usize', 'usize', 'function'], returns: 'void' },
+             });
+             const compare = new JSCallback((a, b) => read.i32(a) - read.i32(b),
+               { args: ['ptr', 'ptr'], returns: 'i32', threadsafe: true });
+             const numbers = new Int32Array([5, 3, 9, 1]);
+             qsort(numbers, numbers.length, 4, compare);
+             compare.close();
+             return Array.from(numbers).join(',');",
+        );
+        assert_eq!(out, "1,3,5,9");
+    }
+
+    /// A Worker that blocks in an FFI call and posts from the callback C makes during it: the
+    /// parent receives the messages while the call is still running. The shape of eta's service
+    /// dispatcher, which posts each control from inside StartServiceCtrlDispatcherW.
+    #[test]
+    fn a_worker_blocked_in_ffi_posts_from_its_callbacks() {
+        let sleep = if cfg!(windows) {
+            "const pause = dlopen('kernel32.dll', { Sleep: { args: ['u32'], returns: 'void' } }).symbols.Sleep;
+             const nap = () => pause(150);"
+        } else {
+            "const pause = dlopen(LIBC, { usleep: { args: ['u32'], returns: 'i32' } }).symbols.usleep;
+             const nap = () => pause(150000);"
+        };
+        let worker = format!(
+            "import {{ dlopen, JSCallback }} from 'xmas:ffi';
+             const LIBC = {LIBC:?};
+             self.onmessage = () => {{
+               const {{ qsort }} = dlopen(LIBC, {{ qsort: {{ args: ['ptr', 'usize', 'usize', 'ptr'], returns: 'void' }} }}).symbols;
+               {sleep}
+               let calls = 0;
+               const compare = new JSCallback((a, b) => {{ postMessage({{ control: ++calls }}); nap(); return 0; }},
+                 {{ args: ['ptr', 'ptr'], returns: 'i32' }});
+               qsort(new Int32Array([3, 1, 2]), 3, 4, compare);
+               postMessage({{ returned: Date.now(), calls }});
+               close();
+             }};"
+        );
+        let body = format!(
+            "const url = URL.createObjectURL(new Blob([{worker:?}], {{ type: 'application/typescript' }}));
+             const worker = new Worker(url);
+             const got = [];
+             const finished = new Promise((resolve) => {{
+               worker.onmessage = ({{ data }}) => {{
+                 got.push({{ ...data, received: Date.now() }});
+                 if (data.returned) resolve(data);
+               }};
+             }});
+             worker.postMessage('start');
+             const end = await finished;
+             const controls = got.filter((m) => m.control);
+             return JSON.stringify([controls.length === end.calls, controls[0].received < end.returned]);"
+        );
+        let out = libc_run_async("worker-ffi.mjs", &body);
+        assert_eq!(out, "[true,true]");
+    }
+
+    /// eta's whole Windows path short of being a service: the dispatcher in a Worker, ServiceMain a
+    /// threadsafe callback. Outside a service, StartServiceCtrlDispatcherW fails at once with
+    /// ERROR_FAILED_SERVICE_CONTROLLER_CONNECT (1063), read with GetLastError straight after.
+    #[cfg(windows)]
+    #[test]
+    fn etas_dispatcher_runs_in_a_worker() {
+        let worker = "import { dlopen, FFIType, ptr } from 'xmas:ffi';
+             self.onmessage = ({ data }) => {
+               const { GetLastError } = dlopen('kernel32.dll', {
+                 GetLastError: { args: [], returns: 'u32' },
+               }).symbols;
+               const { symbols } = dlopen('advapi32.dll', {
+                 StartServiceCtrlDispatcherW: { args: [FFIType.ptr], returns: FFIType.i32 },
+               });
+               const name = new Uint8Array(Buffer.from(data.name + '\\0', 'utf16le'));
+               const table = new BigUint64Array(4);
+               table[0] = BigInt(ptr(name));
+               table[1] = BigInt(data.serviceMain);
+               const ok = symbols.StartServiceCtrlDispatcherW(ptr(table));
+               const code = GetLastError();
+               postMessage({ returned: ok, code });
+               close();
+             };";
+        let body = format!(
+            "const worker = new Worker(URL.createObjectURL(new Blob([{worker:?}], {{ type: 'application/typescript' }})));
+             const serviceMain = new JSCallback(() => {{}}, {{ args: [FFIType.u32, FFIType.ptr], returns: FFIType.void, threadsafe: true }});
+             const answer = new Promise((resolve) => {{ worker.onmessage = ({{ data }}) => resolve(data); }});
+             worker.postMessage({{ name: 'xmas-test', serviceMain: serviceMain.ptr }});
+             const {{ returned, code }} = await answer;
+             return JSON.stringify([returned, code]);"
+        );
+        let out = libc_run_async("dispatcher.mjs", &body);
+        assert_eq!(out, "[0,1063]");
     }
 }

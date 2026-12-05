@@ -1,13 +1,12 @@
-// node:worker_threads: the parts that work on one thread, and a refusal for the rest.
+// node:worker_threads: Node's Worker, parentPort and workerData, and MessageChannel/MessagePort.
 //
-// A worker is a second JavaScript realm on a second thread. This runtime has one realm per
-// runtime: the engine handle is an Rc over a single-threaded runtime, and it is entered from the
-// thread that owns it. There is nowhere to put a second one, so Worker is refused instead of
-// faked -- a Worker that ran the script inline would deadlock the moment it waited for a message.
+// A Worker here is the same thing as the web's (js/worker.js, src/modules/worker.rs): a module run
+// in a realm of its own on a thread of its own, messages crossing as structured clones through
+// mailboxes. This file is Node's shape over it: an EventEmitter with 'online', 'message', 'error'
+// and 'exit', workerData handed to the worker, and parentPort on the worker's side.
 //
-// What is not a thread and does work here: MessageChannel and MessagePort. Two ports wired to each
-// other deliver in order, on the same thread, through a microtask per message. That is what the
-// ports mean; only the "different thread" half of a worker is missing.
+// MessageChannel and MessagePort are not threads: two ports wired to each other deliver in order,
+// on the same thread, through a microtask per message.
 
 (function (global) {
   'use strict';
@@ -128,22 +127,178 @@
     return { message: port._queue.shift() };
   }
 
-  class Worker {
-    constructor() {
-      const error = new Error(
-        'node:worker_threads: this runtime has one realm per runtime, so it cannot start a ' +
-          'worker thread. Run the work inline, or wait for a second realm to exist.',
-      );
-      error.code = 'ENOTSUP';
+  const { EventEmitter } = global.__events_module;
+  const codec = global.__worker_codec;
+  const init = global.__worker_threads_init;
+  delete global.__worker_threads_init;
+
+  // What a worker can be started from: a path, or a file: or blob: URL. `eval: true` makes the
+  // first argument the source itself.
+  const hrefOf = (filename, options) => {
+    if (options && options.eval) {
+      const blob = new Blob([String(filename)], { type: 'text/javascript' });
+      return URL.createObjectURL(blob);
+    }
+    if (filename instanceof URL) return filename.href;
+    if (typeof filename !== 'string') {
+      const error = new TypeError('The "filename" argument must be of type string or an instance of URL');
+      error.code = 'ERR_INVALID_ARG_TYPE';
       throw error;
+    }
+    return filename;
+  };
+
+  class Worker extends EventEmitter {
+    #id;
+    #exited = false;
+    #exitCode = undefined;
+    #waiting = [];
+    constructor(filename, options) {
+      super();
+      const settings = options || {};
+      const href = hrefOf(filename, settings);
+      const data = settings.workerData === undefined ? '' : codec.encode(settings.workerData);
+      const name = settings.name === undefined ? '' : String(settings.name);
+      this.#id = __worker_start(href, name, (kind, payload) => {
+        if (kind === 'message') {
+          let value;
+          try {
+            value = codec.decode(payload);
+          } catch (error) {
+            this.emit('messageerror', error);
+            return;
+          }
+          this.emit('message', value);
+        } else if (kind === 'error') {
+          const error = new Error(String(payload));
+          if (this.listenerCount('error') > 0) this.emit('error', error);
+          else if (globalThis.console) console.error('Uncaught error in worker:', error.message);
+        } else if (kind === 'exit') {
+          this.#finish(typeof payload === 'number' ? payload : 0);
+        }
+      }, data, true);
+      this.threadId = this.#id;
+      this.resourceLimits = {};
+      // Node says 'online' once the worker has started running; its thread is starting now.
+      queueMicrotask(() => {
+        if (!this.#exited) this.emit('online');
+      });
+    }
+    #finish(code) {
+      if (this.#exited) return;
+      this.#exited = true;
+      this.#exitCode = code;
+      this.threadId = -1;
+      for (const resolve of this.#waiting.splice(0)) resolve(code);
+      this.emit('exit', code);
+    }
+    postMessage(value, transferList) {
+      if (this.#exited) return;
+      __worker_post(this.#id, codec.encode(value));
+    }
+    /** Ends the worker; the promise settles with its exit code once it has ended. */
+    terminate() {
+      if (this.#exited) return Promise.resolve(this.#exitCode);
+      __worker_terminate(this.#id);
+      // A terminated worker's thread says nothing more, so it is finished here. Node's code for it is 1.
+      queueMicrotask(() => this.#finish(1));
+      return new Promise((resolve) => this.#waiting.push(resolve));
+    }
+    ref() {
+      if (!this.#exited) __worker_ref(this.#id, true);
+      return this;
+    }
+    unref() {
+      if (!this.#exited) __worker_ref(this.#id, false);
+      return this;
     }
   }
 
+  // The worker's side: messages from the parent arrive here (js/worker.js calls _deliver), and the
+  // worker stays alive while 'message' is listened for and the port is not closed or unref'd, as
+  // in Node.
+  class ParentPort extends EventEmitter {
+    #closed = false;
+    #unref = false;
+    #sync() {
+      const keep = !this.#closed && !this.#unref && this.listenerCount('message') > 0;
+      __worker_self_ref(keep);
+    }
+    _deliver(value) {
+      if (this.#closed) return;
+      this.emit('message', value);
+    }
+    addListener(name, listener) {
+      super.addListener(name, listener);
+      if (name === 'message') this.#sync();
+      return this;
+    }
+    on(name, listener) { return this.addListener(name, listener); }
+    prependListener(name, listener) {
+      super.prependListener(name, listener);
+      if (name === 'message') this.#sync();
+      return this;
+    }
+    removeListener(name, listener) {
+      super.removeListener(name, listener);
+      if (name === 'message') this.#sync();
+      return this;
+    }
+    off(name, listener) { return this.removeListener(name, listener); }
+    removeAllListeners(name) {
+      super.removeAllListeners(name);
+      this.#sync();
+      return this;
+    }
+    // EventTarget's spelling, which Node's ports also have.
+    addEventListener(type, listener) {
+      if (type === 'message' && typeof listener === 'function') {
+        const wrap = (data) => listener({ data, target: this });
+        wrap.listener = listener;
+        this.addListener('message', wrap);
+      }
+    }
+    removeEventListener(type, listener) {
+      if (type === 'message') this.removeListener('message', listener);
+    }
+    set onmessage(listener) {
+      if (this._onmessage) this.removeListener('message', this._onmessage);
+      this._onmessage = typeof listener === 'function' ? (data) => listener({ data, target: this }) : null;
+      if (this._onmessage) this.addListener('message', this._onmessage);
+    }
+    get onmessage() { return this._onmessage || null; }
+    postMessage(value, transferList) {
+      if (this.#closed) return;
+      __worker_self_post(codec.encode(value));
+    }
+    start() { return this; }
+    ref() { this.#unref = false; this.#sync(); return this; }
+    unref() { this.#unref = true; this.#sync(); return this; }
+    /** Stops receiving: the worker ends once nothing else keeps it running. */
+    close() {
+      if (this.#closed) return;
+      this.#closed = true;
+      __worker_self_ref(false);
+      __worker_self_close();
+      queueMicrotask(() => this.emit('close'));
+    }
+  }
+
+  const inWorker = init !== null && init !== undefined;
+  let parentPort = null;
+  // null where none was given (and on the main thread), as in Node, so it is always importable.
+  let workerData = null;
+  if (inWorker && init.node) {
+    parentPort = new ParentPort();
+    Object.defineProperty(global, '__worker_parent_port', { value: parentPort, configurable: true });
+  }
+  if (inWorker && init.data !== '') workerData = codec.decode(init.data);
+
   const api = {
-    isMainThread: true,
-    threadId: 0,
-    workerData: undefined,
-    parentPort: null,
+    isMainThread: !inWorker,
+    threadId: inWorker ? init.threadId : 0,
+    workerData,
+    parentPort,
     resourceLimits: Object.freeze({}),
     SHARE_ENV: Symbol.for('nodejs.worker_threads.SHARE_ENV'),
     Worker,

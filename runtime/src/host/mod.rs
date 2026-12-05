@@ -27,7 +27,7 @@ pub use env::Env;
 pub use fs::{DirItem, Fs, Meta};
 pub use modules::{Loader, Module, Modules};
 pub use net::Net;
-pub use pending::{Job, Payload, Pending, Reply, Settle};
+pub use pending::{Deliver, Job, Letter, Mailbox, Payload, Pending, Reply, Settle};
 pub use server::Server;
 pub use signal::Signals;
 pub use timer::{PromiseSlot, TimerCallback, TimerId, Timers, sleep};

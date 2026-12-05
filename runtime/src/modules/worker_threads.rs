@@ -1,15 +1,26 @@
-//! node:worker_threads: one-thread parts real, the thread itself refused.
+//! node:worker_threads: Node's Worker, parentPort and workerData over the same threads and realms
+//! as the web's Worker (worker.rs), plus MessageChannel and MessagePort on one thread.
 //!
-//! MessageChannel and MessagePort deliver in order on this thread, which is what the types mean;
-//! Worker needs a second realm, and this runtime has one realm per runtime. A Worker that ran the
-//! module inline would answer nothing and deadlock the first time a caller waited for a message,
-//! so it is refused where it is constructed, with the reason.
+//! A worker's realm is built on its own thread, and that thread knows before the realm exists
+//! whether it is a worker, which one, and what workerData it was given (`worker::this_thread`). That
+//! is handed to the prelude first, so `isMainThread`, `threadId`, `workerData` and `parentPort` are
+//! plain values from the start, as in Node.
 
 const PRELUDE: &str = include_str!("../../js/worker_threads.js");
 
 use crate::driver::Driver;
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
+    let init = match super::worker::this_thread() {
+        Some(init) => format!(
+            "globalThis.__worker_threads_init = {{ threadId: {}, data: {}, node: {} }};",
+            init.thread_id,
+            super::quote(&init.data),
+            init.node
+        ),
+        None => "globalThis.__worker_threads_init = null;".to_owned(),
+    };
+    driver.eval(&init)?;
     driver
         .context()
         .eval(PRELUDE)

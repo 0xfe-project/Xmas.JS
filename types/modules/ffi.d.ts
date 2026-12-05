@@ -81,7 +81,11 @@ declare module "xmas:ffi" {
         readonly returns?: FFITypeOrString;
         /** For `linkSymbols` and `CFunction`: the address of the function. */
         readonly ptr?: Pointer | bigint;
-        /** Not supported: a JSCallback runs only on the JS thread. `true` throws a TypeError. */
+        /**
+         * For a `JSCallback`: C may call it from any thread, and at any time. A call that cannot run
+         * where it is made (another thread, or no FFI call running) is posted to the JS thread's
+         * event loop and C gets zero back at once, so its result is not C's.
+         */
         readonly threadsafe?: boolean;
     }
 
@@ -97,7 +101,7 @@ declare module "xmas:ffi" {
          * `i64_fast`/`u64_fast` are a `number` when exact, a `bigint` otherwise; `ptr` is a number
          * or `null`; `cstring` is a string (copied) or `null`.
          */
-        readonly symbols: { readonly [K in keyof Fns]: Callable };
+        readonly symbols: { readonly [K in keyof Fns]: Callable & { readonly ptr: Pointer } };
         /** Closes the library. Calling any of its symbols afterwards throws. Closing twice is a no-op. */
         close(): void;
     }
@@ -117,17 +121,20 @@ declare module "xmas:ffi" {
     /**
      * A JS function as a C function pointer (a libffi closure).
      *
-     * C may call it only on the JS thread and only while an FFI call made from JS is running (for
-     * example `qsort`'s comparator). Called from another thread, or when no FFI call is running,
-     * the process prints why and aborts. If the function throws, C gets zero, and the exception is
-     * rethrown by the FFI call once C returns.
+     * Without `threadsafe`, C may call it only on the JS thread and only while an FFI call made
+     * from JS is running (for example `qsort`'s comparator). Called from another thread, or when no
+     * FFI call is running, the process prints why and aborts. If the function throws, C gets zero,
+     * and the exception is rethrown by the FFI call once C returns.
+     *
+     * With `threadsafe: true`, a call from another thread (or with no FFI call running) is posted to
+     * the JS thread and runs there on a later turn of the event loop; C gets zero at once.
      */
     export class JSCallback {
         constructor(callback: Callable, definition: FFIFunction);
         /** The function pointer; `null` once closed. */
         readonly ptr: Pointer | null;
-        /** Always `false`: thread-safe callbacks are not supported. */
-        readonly threadsafe: false;
+        /** Whether it was made with `threadsafe: true`. */
+        readonly threadsafe: boolean;
         /** Frees the closure. Passing a closed JSCallback to C throws a TypeError. */
         close(): void;
         [Symbol.dispose](): void;

@@ -211,7 +211,7 @@ pub fn resolve_handler(driver: &mut Driver, namespace: Value) -> Result<(), Stri
 
 /// The entry's own path, as the module specifier it is registered under. Forward slashes only: a
 /// specifier is a string in JS, and a backslash there is an escape.
-fn specifier(path: &Path) -> Result<String, String> {
+pub(crate) fn specifier(path: &Path) -> Result<String, String> {
     let absolute = crate::paths::canonicalize(path)
         .map_err(|error| format!("{}: {error}", path.display()))?;
     let text = crate::paths::specifier(&absolute);
