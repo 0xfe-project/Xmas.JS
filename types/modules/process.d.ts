@@ -178,8 +178,16 @@ declare module "node:process" {
         exit(code?: number | string): never;
         /** Always throws: `process.abort is not supported`. */
         abort(): never;
-        /** Always throws: `process.kill is not supported`. Use a ChildProcess's `kill()` for children. */
-        kill(pid: number, signal?: string | number): never;
+        /**
+         * Sends `signal` (default `"SIGTERM"`) to the process `pid` and returns true. Signal `0` sends
+         * nothing and only checks that the process exists.
+         *
+         * Throws an error with `code` `"ESRCH"` when there is no such process, `"EPERM"` when it exists
+         * but may not be signalled, and a `TypeError` (`ERR_UNKNOWN_SIGNAL`) for a signal name this
+         * platform does not have. On Windows, 0 checks, `SIGINT`/`SIGQUIT`/`SIGKILL`/`SIGTERM` end the
+         * process, and any other signal throws `"ENOSYS"`.
+         */
+        kill(pid: number, signal?: string | number): true;
         /** Always returns 0o22. A mask argument is ignored; the process umask is not changed. */
         umask(mask?: number): number;
         /** Emits `"warning"` with `warning`, then prints `(Warning) <message>` to stderr. Only the first argument is used. */
@@ -245,7 +253,7 @@ declare module "node:process" {
     export const memoryUsage: Process["memoryUsage"];
     /** `process.exit`. */
     export const exit: Process["exit"];
-    /** `process.kill` (always throws). */
+    /** `process.kill`: send a signal by pid; signal 0 checks the process exists. */
     export const kill: Process["kill"];
     /** `process.umask` (always 0o22). */
     export const umask: Process["umask"];

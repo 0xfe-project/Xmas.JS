@@ -364,3 +364,31 @@ fn a_realm_awaiting_a_request_to_an_in_process_server_finishes() {
     ));
     assert_eq!((r.pass, r.fail, r.error), (1, 0, None));
 }
+
+#[test]
+fn preload_modules_run_first_in_the_same_realm_and_in_order() {
+    let dir = tree(&[
+        ("setup/one.ts", "globalThis.order = ['one']; await Promise.resolve(); globalThis.fixture = { ready: true };"),
+        ("setup/two.js", "globalThis.order.push('two');"),
+        ("a.test.ts", "
+            test('the preloads ran before this file', () => {
+              expect((globalThis as any).order).toEqual(['one', 'two']);
+              expect((globalThis as any).fixture).toEqual({ ready: true });
+            });
+        "),
+    ]);
+    let options = Options {
+        preload: vec![dir.join("setup/one.ts"), dir.join("setup/two.js")],
+        ..Options::default()
+    };
+    let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[test]
+fn a_missing_preload_is_the_files_error() {
+    let dir = tree(&[("a.test.ts", "test('x', () => {});")]);
+    let options = Options { preload: vec![dir.join("nope.ts")], ..Options::default() };
+    let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
+    assert!(r.error.as_deref().unwrap_or("").contains("--preload"), "{:?}", r.error);
+}

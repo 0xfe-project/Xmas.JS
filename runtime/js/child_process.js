@@ -221,7 +221,8 @@
       },
     );
 
-    child.emit('spawn');
+    // Node emits it on the next tick, so a listener added after spawn() returns still hears it.
+    process.nextTick(() => child.emit('spawn'));
     return child;
   }
 
