@@ -193,6 +193,24 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     {
         driver
             .context()
+            .define_function(
+                &global,
+                "__process_kill",
+                2,
+                move |_: &mut Scope<'_>, pid: f64, signal: f64| {
+                    let reason = match crate::host::signal::send(pid as i32, signal as i32) {
+                        Ok(()) => "",
+                        Err(reason) => reason,
+                    };
+                    text(reason)
+                },
+            )
+            .map_err(|error| format!("__process_kill: {error}"))?;
+    }
+
+    {
+        driver
+            .context()
             .define_function(&global, "__process_signals", 0, move |_: &mut Scope<'_>| {
                 text(&crate::host::signal::table_json())
             })

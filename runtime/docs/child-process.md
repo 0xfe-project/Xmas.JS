@@ -64,4 +64,5 @@ which is what they are for.
   the three that are implemented.
 - **No `detached`, no `input` option, no `uid`/`gid`.** Same reason as the signal one: they are
   process attributes that need the platform's own API.
-- **`pid` is always -1.** The id the caller sees is this runtime's, not the operating system's.
+- **`spawnSync`'s `pid` is always -1.** A `ChildProcess` from `spawn`/`exec`/`execFile` has the
+  operating system's pid (`undefined` when the spawn failed), which `process.kill(pid, 0)` can check.

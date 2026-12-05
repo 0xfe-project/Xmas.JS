@@ -41,7 +41,7 @@
   class ChildProcess extends EventEmitter {
     constructor() {
       super();
-      this.pid = -1;
+      this.pid = undefined;
       this.exitCode = null;
       this.signalCode = null;
       this.killed = false;
@@ -145,8 +145,9 @@
     child.spawnfile = String(command);
     child.spawnargs = throughShell ? [line] : [String(command)].concat(arguments_.map(String));
 
+    let pid = 0;
     try {
-      __cp_spawn(id, line, throughShell ? '[]' : encodeArguments(arguments_), cwd, env, throughShell, stdioMode(settings.stdio));
+      pid = __cp_spawn(id, line, throughShell ? '[]' : encodeArguments(arguments_), cwd, env, throughShell, stdioMode(settings.stdio));
     } catch (error) {
       // Node reports a failed spawn as an 'error' event on the returned object, not as a throw, and
       // the object still has its three streams (empty ones), which callers attach listeners to.
@@ -182,7 +183,7 @@
       child.stderr = reader(id, 'stderr');
     }
     child.stdin = writer(id);
-    child.pid = -1;
+    child.pid = pid;
 
     __cp_wait(id).then(
       (report) => {
@@ -217,7 +218,8 @@
       },
     );
 
-    child.emit('spawn');
+    // Node emits it on the next tick, so a listener added after spawn() returns still hears it.
+    process.nextTick(() => child.emit('spawn'));
     return child;
   }
 

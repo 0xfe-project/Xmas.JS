@@ -68,6 +68,11 @@ pub struct Running {
 }
 
 impl Running {
+    /// The operating system's id for the child (`ChildProcess.pid`).
+    pub fn pid(&self) -> u32 {
+        self.child.lock().map(|child| child.id()).unwrap_or(0)
+    }
+
     /// Send a chosen signal. On unix this is kill(2) on the child's pid; windows has no signals, so
     /// every one of them ends the process, as Node does there.
     pub fn signal(&self, number: i32) -> Result<(), String> {

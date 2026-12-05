@@ -126,8 +126,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match exec::spawn_with_stdout(recipe, cwd, &env, stdin, stdout) {
                         Ok(running) => {
+                            let pid = running.pid();
                             state.children.borrow_mut().insert(id as u64, running);
-                            Ok(Value::Undefined)
+                            Ok(Value::Float(pid as f64))
                         }
                         Err(message) => Err(throw(scope, &message)),
                     }
