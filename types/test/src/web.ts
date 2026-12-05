@@ -112,8 +112,6 @@ const can: boolean = URL.canParse("https://example.com");
 const params = new URLSearchParams("a=1&b=2");
 for (const [key, value] of params) void (key + value);
 const size: number = params.size;
-// @ts-expect-error URL.createObjectURL is not provided
-URL.createObjectURL(new Blob());
 void [href, parsed, can, size];
 
 // ---- text
@@ -211,6 +209,17 @@ async function streams(): Promise<void> {
     void [view, isWritable, count, isController];
 }
 void streams;
+
+// Worker and blob URLs.
+const workerUrl: string = URL.createObjectURL(new Blob(["self.onmessage = () => postMessage(1);"], { type: "text/javascript" }));
+const worker = new Worker(workerUrl, { name: "w" });
+worker.onmessage = (event: MessageEvent<number>) => void event.data;
+worker.onerror = (event: ErrorEvent) => void event.message;
+worker.addEventListener("close", () => undefined);
+worker.postMessage({ a: 1 });
+worker.unref().ref();
+worker.terminate();
+URL.revokeObjectURL(workerUrl);
 
 // @ts-expect-error controllers are not globals
 void globalThis.ReadableStreamDefaultController;

@@ -94,10 +94,14 @@ we love web standard, sadly Deno passed away this year.
 
 ### FFI (libc build)
 
-`xmas:ffi` is `bun:ffi`'s API over libffi: `dlopen`, `JSCallback`, `ptr`, `toArrayBuffer`, `CString`,
-`read`. It is in the **libc build** only (`xmas-libc-*` release assets, `cargo build --features libc`,
-`xmas --version` says `(libc)`); the default build leaves it, and libffi's C, out. See
+`xmas:ffi` is `bun:ffi`'s API over libffi: `dlopen`, `JSCallback` (threadsafe ones too), `ptr`,
+`toArrayBuffer`, `CString`, `read`. It is in the **libc build** only (`xmas-libc-*` release assets,
+`cargo build --features libc`, `xmas --version` says `(libc)`); the default build leaves it, and
+libffi's C, out. See
 [runtime/docs/ffi.md](runtime/docs/ffi.md).
+
+`Worker` (a module in a realm and thread of its own, `postMessage`, `URL.createObjectURL`), and
+`node:worker_threads`'s `Worker`/`parentPort`/`workerData` over it, are in every build: [runtime/docs/worker.md](runtime/docs/worker.md).
 
 ---
 

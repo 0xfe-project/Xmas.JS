@@ -67,7 +67,11 @@
       for (const name of Object.keys(declarations)) {
         const declaration = declarations[name];
         const { args, returns } = signatureOf(name, declaration);
-        symbols[name] = __ffi_bind(id, address(name, declaration), name, args, returns);
+        const at = address(name, declaration);
+        const bound = __ffi_bind(id, at, name, args, returns);
+        // Bun puts the function's address on it, and code passes it on to C as a function pointer.
+        Object.defineProperty(bound, 'ptr', { value: typeof at === 'bigint' ? Number(at) : at, enumerable: true });
+        symbols[name] = bound;
       }
     } catch (error) {
       __ffi_close(id);

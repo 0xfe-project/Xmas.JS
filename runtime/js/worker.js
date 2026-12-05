@@ -59,6 +59,9 @@
         case '[object Date]': return ['D', value(item.getTime())];
         case '[object RegExp]': return ['R', item.source, item.flags];
         case '[object ArrayBuffer]': return ['B', Buffer.from(item).toString('base64')];
+        // Not shared across realms here: the worker gets a copy of what it held when posted.
+        case '[object SharedArrayBuffer]':
+          return ['H', Buffer.from(new Uint8Array(item)).toString('base64')];
         case '[object Map]': return ['M', Array.from(item, ([k, v]) => [value(k), value(v)])];
         case '[object Set]': return ['S', Array.from(item, (v) => value(v))];
         case '[object Array]': return ['A', item.length, entries(item)];
@@ -110,6 +113,12 @@
         case 'B': {
           const bytes = Buffer.from(item[1], 'base64');
           out = new ArrayBuffer(bytes.length);
+          new Uint8Array(out).set(bytes);
+          return (made[index] = out);
+        }
+        case 'H': {
+          const bytes = Buffer.from(item[1], 'base64');
+          out = typeof SharedArrayBuffer === 'function' ? new SharedArrayBuffer(bytes.length) : new ArrayBuffer(bytes.length);
           new Uint8Array(out).set(bytes);
           return (made[index] = out);
         }
@@ -215,7 +224,7 @@
         } else if (kind === 'exit') {
           this.dispatchEvent(new Event('close'));
         }
-      });
+      }, '', false);
     }
     postMessage(message, transfer) {
       __worker_post(this.#id, encode(message));
@@ -245,6 +254,9 @@
       __blob_revoke(String(url));
     };
   }
+
+  // node:worker_threads (js/worker_threads.js) sends and reads its messages the same way.
+  global.__worker_codec = { encode, decode };
 
   global.MessageEvent = MessageEvent;
   global.ErrorEvent = ErrorEvent;
@@ -276,17 +288,29 @@
         return;
       }
       const event = new MessageEvent('message', { data });
+      // Uncaught in the worker: the parent's Worker gets an error event, as on the web.
+      const uncaught = (error) => {
+        const text = error && error.stack ? String(error.stack) : String(error);
+        if (globalThis.console) console.error(error);
+        __worker_self_error(error && error.message !== undefined ? String(error.message) : text);
+      };
       if (typeof global.onmessage === 'function') {
         try {
           global.onmessage(event);
         } catch (error) {
-          // Uncaught in the worker: the parent's Worker gets an error event, as on the web.
-          const text = error && error.stack ? String(error.stack) : String(error);
-          if (globalThis.console) console.error(error);
-          __worker_self_error(error && error.message !== undefined ? String(error.message) : text);
+          uncaught(error);
         }
       }
       target.dispatchEvent(event);
+      // A node:worker_threads worker hears it on parentPort.
+      const port = global.__worker_parent_port;
+      if (port) {
+        try {
+          port._deliver(data);
+        } catch (error) {
+          uncaught(error);
+        }
+      }
     });
     delete global.__worker_scope;
   };
