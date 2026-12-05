@@ -10,7 +10,7 @@ import dns from "node:dns";
 import * as dnsPromises from "node:dns/promises";
 import bareDnsPromises from "dns/promises";
 import tls from "node:tls";
-import { MessageChannel, Worker, isMainThread, receiveMessageOnPort } from "node:worker_threads";
+import { MessageChannel, Worker, isMainThread, receiveMessageOnPort, workerData } from "node:worker_threads";
 import bareWorkers from "worker_threads";
 
 // ---- globals
@@ -132,13 +132,17 @@ port2.on("message", (event) => console.log(event.data));
 port2.onmessage = (event) => void event.target;
 port1.postMessage({ hello: "world" });
 port1.close();
-const main: true = isMainThread;
+const main: boolean = isMainThread;
 const nothing = receiveMessageOnPort(port2);
-const parent: null = bareWorkers.parentPort;
-void [main, nothing, parent];
-function startWorker(): void {
-  new Worker("./worker.js"); // throws ENOTSUP
+const parent = bareWorkers.parentPort;
+parent?.on("message", (value) => parent.postMessage(value));
+void [main, nothing, parent, workerData];
+async function startWorker(): Promise<void> {
+  const worker = new Worker(new URL("file:///tmp/worker.ts"), { workerData: { stop: new SharedArrayBuffer(4) } });
+  worker.on("message", (value) => void value);
+  worker.on("exit", (code: number) => void code);
+  worker.postMessage({ type: "sync" });
+  const code: number = await worker.terminate();
+  void code;
 }
 void startWorker;
-// @ts-expect-error workerData is not a named export (it is undefined, on the default object only)
-import("node:worker_threads").then((m) => m.workerData);

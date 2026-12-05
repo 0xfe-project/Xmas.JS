@@ -27,6 +27,10 @@ function ffiModule(): void {
     const fn = CFunction({ args: ["f64"], returns: "f64", ptr: 0n });
     fn.close();
     const again = ffi.dlopen(null, {});
-    void [length, address, bytes, buffer, text, wide, again];
+    const where: number = lib.symbols.abs.ptr;
+
+    const serviceMain = new JSCallback(() => {}, { args: [FFIType.u32, FFIType.ptr], returns: FFIType.void, threadsafe: true });
+    const isThreadsafe: boolean = serviceMain.threadsafe;
+    void [length, address, bytes, buffer, text, wide, again, isThreadsafe, where];
 }
 void ffiModule;
