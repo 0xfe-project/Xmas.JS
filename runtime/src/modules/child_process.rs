@@ -145,8 +145,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match exec::spawn_with_stdout(recipe, cwd, &env, stdin, stdout) {
                         Ok(running) => {
+                            // The pid goes back as the call's answer: Node's `child.pid` is set by
+                            // the time spawn() returns, and callers use it on the next line.
+                            let pid = running.pid;
                             state.children.borrow_mut().insert(id as u64, running);
-                            Ok(Value::Undefined)
+                            Ok(Value::Float(f64::from(pid)))
                         }
                         Err(message) => Err(throw(scope, &message)),
                     }
@@ -360,7 +363,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         ));
                     }
                     let report = format!(
-                        "{{\"stdout\":\"{}\",\"stderr\":\"{}\",\"status\":{}}}",
+                        "{{\"pid\":{},\"stdout\":\"{}\",\"stderr\":\"{}\",\"status\":{}}}",
+                        captured.pid,
                         base64_encode(&captured.stdout),
                         base64_encode(&captured.stderr),
                         captured.status
