@@ -258,3 +258,181 @@ fn package_imports_resolve_through_create_require() {
     let body = answered(&imports_tree(app));
     assert_eq!(body, "cond-require|dep-cjs");
 }
+
+// Named imports of CommonJS files, run the way `xmas test` runs a file: each case is its own tree,
+// and the test file asserts the values, so a name that links but reads undefined fails too.
+
+fn tested(files: &[(&str, &str)]) {
+    use xmas_runtime::host::Host;
+    use xmas_runtime::testrun::{run_file, Options};
+    let dir = tree(files);
+    let result = run_file(&dir.join("a.test.mjs"), &Options::default(), Host::capture());
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert!(result.pass > 0 && result.fail == 0, "pass {} fail {}", result.pass, result.fail);
+}
+
+fn checks(imports: &str, assertions: &str) -> String {
+    format!("import {{ test, expect }} from 'xmas:test';\n{imports}\ntest('names', () => {{ {assertions} }});\n")
+}
+
+#[test]
+fn named_import_of_exports_dot_name() {
+    tested(&[
+        ("a.test.mjs", &checks("import { Foo } from './a.cjs';", "expect(Foo).toBe(1);")),
+        ("a.cjs", "exports.Foo = 1;\n"),
+    ]);
+}
+
+#[test]
+fn named_import_of_a_define_property_getter() {
+    tested(&[
+        (
+            "a.test.mjs",
+            &checks("import { Foo, Bar } from './a.cjs';", "expect(Foo).toBe(7); expect(Bar).toBe(8);"),
+        ),
+        (
+            "a.cjs",
+            "Object.defineProperty(exports, '__esModule', { value: true });\n\
+             Object.defineProperty(exports, 'Foo', { enumerable: true, get() { return 7; } });\n\
+             Object.defineProperty(module.exports, \"Bar\", { enumerable: true, get: function () { return 8; } });\n",
+        ),
+    ]);
+}
+
+#[test]
+fn named_import_of_a_module_exports_object_literal() {
+    tested(&[
+        ("a.test.mjs", &checks("import { Baz, qux } from './a.cjs';", "expect(Baz).toBe(4); expect(qux()).toBe(5);")),
+        ("a.cjs", "function qux() { return 5; }\nmodule.exports = { Baz: 4, qux };\n"),
+    ]);
+}
+
+#[test]
+fn named_import_through_module_exports_require() {
+    tested(&[
+        ("a.test.mjs", &checks("import { Bar } from './b.cjs';", "expect(Bar).toBe(2);")),
+        ("a.cjs", "exports.Bar = 2;\n"),
+        ("b.cjs", "module.exports = require('./a.cjs');\n"),
+    ]);
+}
+
+#[test]
+fn default_import_through_module_exports_require() {
+    tested(&[
+        ("a.test.mjs", &checks("import m from './b.cjs';", "expect(m.Bar).toBe(2);")),
+        ("a.cjs", "exports.Bar = 2;\n"),
+        ("b.cjs", "module.exports = require('./a.cjs');\n"),
+    ]);
+}
+
+#[test]
+fn namespace_import_through_module_exports_require_has_the_names() {
+    tested(&[
+        (
+            "a.test.mjs",
+            &checks(
+                "import * as m from './b.cjs';",
+                "expect(m.Bar).toBe(2); expect(m.default.Bar).toBe(2); expect(Object.keys(m)).toContain('Bar');",
+            ),
+        ),
+        ("a.cjs", "exports.Bar = 2;\n"),
+        ("b.cjs", "module.exports = require('./a.cjs');\n"),
+    ]);
+}
+
+#[test]
+fn named_import_through_a_node_env_switch_between_two_files() {
+    // react's and react-reconciler's index.js: one build or the other. The two builds here export
+    // different names, so both branches have to be read for either import to link; NODE_ENV is not
+    // production in the test, so the development file is the one that ran.
+    let index = "'use strict';\n\
+                 if (process.env.NODE_ENV === 'production') {\n  module.exports = require('./cjs/pkg.production.js');\n} else {\n  module.exports = require('./cjs/pkg.development.js');\n}\n";
+    tested(&[
+        (
+            "a.test.mjs",
+            &checks(
+                "import { DefaultEventPriority, onlyInDevelopment, onlyInProduction } from 'pkg';\nimport * as ns from 'pkg';",
+                "expect(DefaultEventPriority).toBe(32); expect(onlyInDevelopment).toBe('dev');\
+                 expect(onlyInProduction).toBe(undefined); expect(ns.DefaultEventPriority).toBe(32);",
+            ),
+        ),
+        ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"main\": \"index.js\" }"),
+        ("node_modules/pkg/index.js", index),
+        (
+            "node_modules/pkg/cjs/pkg.development.js",
+            "'use strict';\n'production' !== process.env.NODE_ENV && ((exports.DefaultEventPriority = 32), (exports.onlyInDevelopment = 'dev'));\n",
+        ),
+        (
+            "node_modules/pkg/cjs/pkg.production.js",
+            "'use strict';\nexports.DefaultEventPriority = 32;\nexports.onlyInProduction = 'prod';\n",
+        ),
+    ]);
+}
+
+#[test]
+fn named_import_through_a_ternary_and_a_required_local() {
+    tested(&[
+        (
+            "a.test.mjs",
+            &checks("import { one, two } from './b.cjs';\nimport { three } from './c.cjs';", "expect(one).toBe(1); expect(two).toBe(undefined); expect(three).toBe(3);"),
+        ),
+        ("one.cjs", "exports.one = 1;\n"),
+        ("two.cjs", "exports.two = 2;\n"),
+        ("three.cjs", "exports.three = 3;\n"),
+        ("b.cjs", "module.exports = typeof process === 'object' ? require('./one.cjs') : require('./two.cjs');\n"),
+        ("c.cjs", "const impl = require('./three.cjs');\nmodule.exports = impl;\n"),
+    ]);
+}
+
+#[test]
+fn named_import_of_object_assign_and_babel_and_esbuild_reexports() {
+    tested(&[
+        (
+            "a.test.mjs",
+            &checks(
+                "import { inner, extra } from './assign.cjs';\nimport { inner as viaBabel } from './babel.cjs';\nimport { answer } from './esbuild.cjs';",
+                "expect(inner).toBe('in'); expect(extra).toBe(1); expect(viaBabel).toBe('in'); expect(answer).toBe(42);",
+            ),
+        ),
+        ("inner.cjs", "exports.inner = 'in';\n"),
+        ("assign.cjs", "Object.assign(exports, require('./inner.cjs'), { extra: 1 });\n"),
+        (
+            "babel.cjs",
+            "'use strict';\nObject.defineProperty(exports, '__esModule', { value: true });\nvar _inner = require('./inner.cjs');\n\
+             Object.keys(_inner).forEach(function (key) {\n  if (key === 'default' || key === '__esModule') return;\n  if (key in exports && exports[key] === _inner[key]) return;\n  Object.defineProperty(exports, key, { enumerable: true, get: function () { return _inner[key]; } });\n});\n",
+        ),
+        (
+            "esbuild.cjs",
+            "var __defProp = Object.defineProperty;\nvar __export = (target, all) => { for (var name in all) __defProp(target, name, { get: all[name], enumerable: true }); };\n\
+             var __toCommonJS = (mod) => { const out = __defProp({}, '__esModule', { value: true }); for (const k of Object.keys(mod)) __defProp(out, k, { get: () => mod[k], enumerable: true }); return out; };\n\
+             var src_exports = {};\n__export(src_exports, { answer: () => answer });\nmodule.exports = __toCommonJS(src_exports);\nconst answer = 42;\n",
+        ),
+    ]);
+}
+
+#[test]
+fn a_file_the_scan_cannot_read_falls_back_to_its_module_exports() {
+    // `module.exports = build()` names nothing a scan can see: the import reads what the file made.
+    tested(&[
+        (
+            "a.test.mjs",
+            &checks(
+                "import { made, alsoMade } from './opaque.cjs';\nimport * as ns from './opaque.cjs';\nimport def from './opaque.cjs';\nexport { made as reexported } from './opaque.cjs';",
+                "expect(made).toBe('m'); expect(alsoMade).toBe(2); expect(ns.made).toBe('m'); expect(ns.default).toBe(def);\
+                 expect(Object.prototype.toString.call(ns)).toBe('[object Module]'); expect(def.made).toBe('m');",
+            ),
+        ),
+        (
+            "opaque.cjs",
+            "function build() { const out = {}; for (const [k, v] of [['made', 'm'], ['alsoMade', 2]]) out[k] = v; return out; }\nmodule.exports = build();\n",
+        ),
+    ]);
+}
+
+#[test]
+fn computed_exports_assignments_fall_back_too() {
+    tested(&[
+        ("a.test.mjs", &checks("import { x, y } from './loop.cjs';", "expect(x).toBe('x'); expect(y).toBe('y');")),
+        ("loop.cjs", "for (const name of ['x', 'y']) exports[name] = name;\n"),
+    ]);
+}
