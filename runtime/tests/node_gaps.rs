@@ -574,3 +574,38 @@ fn receive_message_on_port_takes_the_waiting_message_synchronously() {
     ")], "a.test.ts");
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
+
+#[test]
+fn process_kill_with_signal_0_tells_whether_a_pid_is_alive() {
+    let r = run(&[("a.test.ts", "
+        import { spawn } from 'node:child_process';
+        import { kill } from 'node:process';
+        const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+        test('this process exists', () => {
+          expect(process.kill(process.pid, 0)).toBe(true);
+          expect(kill).toBe(process.kill);
+          expect(alive(process.pid)).toBe(true);
+        });
+        test('a pid nobody has throws ESRCH', () => {
+          let error: any;
+          try { process.kill(2147483646, 0); } catch (e) { error = e; }
+          expect(error.code).toBe('ESRCH');
+          expect(error.syscall).toBe('kill');
+          expect(alive(2147483646)).toBe(false);
+        });
+        test('a child is alive until it is killed by pid and reaped', async () => {
+          const child = spawn('sleep', ['30']);
+          await new Promise((resolve) => child.on('spawn', resolve));
+          expect(alive(child.pid!)).toBe(true);
+          const closed = new Promise((resolve) => child.on('close', resolve));
+          expect(process.kill(child.pid!, 'SIGTERM')).toBe(true);
+          await closed;
+          expect(alive(child.pid!)).toBe(false);
+        });
+        test('bad arguments throw TypeErrors', () => {
+          expect(() => process.kill('1' as any, 0)).toThrow(TypeError);
+          expect(() => process.kill(process.pid, 'SIGNOPE' as any)).toThrow(TypeError);
+        });
+    ")], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (4, 0), "{:?}", r.error);
+}

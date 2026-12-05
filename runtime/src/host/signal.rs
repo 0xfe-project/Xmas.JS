@@ -202,6 +202,14 @@ pub fn table() -> &'static [(&'static str, i32)] {
     platform::TABLE
 }
 
+/// `process.kill(pid, signal)`: send a signal to any process by pid. Signal 0 sends nothing and
+/// only asks whether the process is there, which is what a liveness check wants. The error is the
+/// errno's name (`ESRCH`: no such process; `EPERM`: it exists but is not ours to signal), which the
+/// prelude turns into the error Node throws.
+pub fn send(pid: i32, signal: i32) -> Result<(), &'static str> {
+    platform::send(pid, signal)
+}
+
 /// The JSON object the process prelude reads: name to number.
 pub fn table_json() -> String {
     let mut out = String::from("{");
@@ -220,6 +228,18 @@ mod platform {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::{Mutex, OnceLock};
+
+    pub fn send(pid: i32, signal: i32) -> Result<(), &'static str> {
+        if unsafe { libc::kill(pid as libc::pid_t, signal) } == 0 {
+            return Ok(());
+        }
+        Err(match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => "ESRCH",
+            Some(libc::EPERM) => "EPERM",
+            Some(libc::EINVAL) => "EINVAL",
+            _ => "EIO",
+        })
+    }
 
     pub const TABLE: &[(&str, i32)] = &[
         ("SIGHUP", libc::SIGHUP),
@@ -453,4 +473,47 @@ mod platform {
 
     /// Nothing to undo: with no watcher left, the handler answers FALSE and the default runs.
     pub fn restore(_signal: i32) {}
+
+    /// Windows has no signals. As in Node: 0 asks whether the process is running, SIGINT, SIGQUIT,
+    /// SIGKILL and SIGTERM end it, and anything else is ENOSYS.
+    pub fn send(pid: i32, signal: i32) -> Result<(), &'static str> {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, STILL_ACTIVE,
+        };
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+            PROCESS_TERMINATE,
+        };
+        let access = match signal {
+            0 => PROCESS_QUERY_LIMITED_INFORMATION,
+            2 | 3 | 9 | 15 => PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            _ => return Err("ENOSYS"),
+        };
+        if pid <= 0 {
+            return Err("ESRCH");
+        }
+        let handle = unsafe { OpenProcess(access, FALSE, pid as u32) };
+        if handle.is_null() {
+            return Err(match unsafe { GetLastError() } {
+                ERROR_INVALID_PARAMETER => "ESRCH",
+                ERROR_ACCESS_DENIED => "EPERM",
+                _ => "EIO",
+            });
+        }
+        // A process that has exited stays openable while anyone holds a handle to it.
+        let mut code = 0u32;
+        let answer = if unsafe { GetExitCodeProcess(handle, &mut code) } == FALSE {
+            Err("EIO")
+        } else if code != STILL_ACTIVE as u32 {
+            Err("ESRCH")
+        } else if signal == 0 {
+            Ok(())
+        } else if unsafe { TerminateProcess(handle, 1) } == FALSE {
+            Err("EPERM")
+        } else {
+            Ok(())
+        };
+        unsafe { CloseHandle(handle) };
+        answer
+    }
 }
