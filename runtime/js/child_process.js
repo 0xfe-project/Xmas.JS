@@ -41,7 +41,8 @@
   class ChildProcess extends EventEmitter {
     constructor() {
       super();
-      this.pid = -1;
+      // Node leaves pid undefined until a process exists; a failed spawn keeps it that way.
+      this.pid = undefined;
       this.exitCode = null;
       this.signalCode = null;
       this.killed = false;
@@ -145,8 +146,9 @@
     child.spawnfile = String(command);
     child.spawnargs = throughShell ? [line] : [String(command)].concat(arguments_.map(String));
 
+    let pid;
     try {
-      __cp_spawn(id, line, throughShell ? '[]' : encodeArguments(arguments_), cwd, env, throughShell, stdioMode(settings.stdio));
+      pid = __cp_spawn(id, line, throughShell ? '[]' : encodeArguments(arguments_), cwd, env, throughShell, stdioMode(settings.stdio));
     } catch (error) {
       // Node reports a failed spawn as an 'error' event on the returned object, not as a throw, and
       // the object still has its three streams (empty ones), which callers attach listeners to.
@@ -182,7 +184,9 @@
       child.stderr = reader(id, 'stderr');
     }
     child.stdin = writer(id);
-    child.pid = -1;
+    // The operating system's pid, known as soon as the host started the child: Node and Bun have it
+    // set when spawn() returns, and callers (a job object, a state file) use it on the next line.
+    child.pid = pid;
 
     __cp_wait(id).then(
       (report) => {
@@ -326,6 +330,7 @@
     const stderr = bytesOf(report.stderr);
     const encoding = settings.encoding ? String(settings.encoding) : null;
     const output = {
+      pid: report.pid,
       status: report.status.code,
       signal: report.status.signal,
       stdout: decode(stdout, encoding),
@@ -367,7 +372,7 @@
     const throughShell = settings.shell === true;
     const output = capture(command, arguments_ || [], settings, throughShell);
     return {
-      pid: -1,
+      pid: output.pid,
       status: output.status,
       signal: output.signal,
       stdout: output.stdout,

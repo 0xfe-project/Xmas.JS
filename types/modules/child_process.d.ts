@@ -3,7 +3,7 @@
 // Options read: cwd, env, shell (only `true`), stdio ('pipe' | 'inherit' | 'ignore', one answer
 // for all three streams), encoding, and on the *Sync calls maxBuffer and failOnError. Everything
 // else (detached, uid, gid, timeout, signal, killSignal, argv0, input, windowsHide, ...) is
-// ignored. No IPC: there is no `fork`, `send` or `disconnect`. `pid` is always -1.
+// ignored. No IPC: there is no `fork`, `send` or `disconnect`.
 
 declare module "node:child_process" {
     import { EventEmitter } from "node:events";
@@ -86,8 +86,8 @@ declare module "node:child_process" {
      */
     export class ChildProcess extends EventEmitter {
         constructor();
-        /** Always -1: the operating system's pid is not exposed. */
-        pid: number;
+        /** The operating system's pid, set by the time spawn() returns; undefined when the spawn failed. */
+        pid: number | undefined;
         exitCode: number | null;
         /** The signal's name (e.g. 'SIGTERM') when the child was killed by one. */
         signalCode: string | null;
@@ -157,7 +157,7 @@ declare module "node:child_process" {
     export function execFileSync(file: string, args?: readonly unknown[] | null, options?: SyncOptions): string | Buffer;
 
     export interface SpawnSyncReturns<T> {
-        /** Always -1. */
+        /** The operating system's pid the child ran as. */
         pid: number;
         status: number | null;
         /** The signal number (not a name) when the child was killed by one. */
