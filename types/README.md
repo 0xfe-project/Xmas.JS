@@ -11,7 +11,8 @@ module it builds in. It plays the part `bun-types` plays for Bun and `@types/nod
 - **Modules**: every name the runtime registers -- the Node-compatible ones under both spellings
   (`fs` and `node:fs`, `stream/web` and `node:stream/web`, ...), `cloudflare:sockets`, and the
   runtime's own `xmas:server`, `xmas:websocket`, `xmas:shell`, `xmas:sqlite`, `xmas:image`,
-  `xmas:realm`, `xmas:semver` and `xmas:test`.
+  `xmas:realm`, `xmas:semver` and `xmas:test`; and `xmas:ffi`, which only the libc build of
+  xmas has.
 - **ECMAScript** itself -- `Temporal` and `Intl` included -- is TypeScript's own `lib.esnext`; this
   package references it and adds nothing to it.
 

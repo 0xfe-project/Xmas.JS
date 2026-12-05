@@ -21,7 +21,7 @@ fn finds_test_files_by_name_and_skips_node_modules() {
     ]);
     let names: Vec<String> = find_tests(&dir, &[])
         .iter()
-        .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+        .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"))
         .collect();
     assert_eq!(names, ["a.test.ts", "c.spec.tsx", "sub/b_test.js"]);
     assert_eq!(find_tests(&dir, &["sub".into()]).len(), 1);

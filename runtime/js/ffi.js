@@ -1,0 +1,205 @@
+(function () {
+  // xmas:ffi, in the shape of bun:ffi. The calls, the closures and every touch of raw memory are
+  // native (src/modules/ffi.rs); what is here is the API scripts see: the type names, the parsing of
+  // declarations, CString, read, toBuffer.
+
+  // Bun's FFIType numbering and every name Bun accepts for each type.
+  const FFIType = {
+    char: 0,
+    int8_t: 1, i8: 1,
+    uint8_t: 2, u8: 2,
+    int16_t: 3, i16: 3,
+    uint16_t: 4, u16: 4,
+    int32_t: 5, i32: 5, int: 5,
+    uint32_t: 6, u32: 6,
+    int64_t: 7, i64: 7, isize: 7,
+    uint64_t: 8, u64: 8, usize: 8,
+    double: 9, f64: 9,
+    float: 10, f32: 10,
+    bool: 11,
+    ptr: 12, pointer: 12, 'void*': 12, 'char*': 12,
+    void: 13,
+    cstring: 14,
+    i64_fast: 15,
+    u64_fast: 16,
+    function: 17, fn: 17, callback: 17,
+    napi_env: 18,
+    napi_value: 19,
+    buffer: 20,
+  };
+  Object.freeze(FFIType);
+  const NAMES = new Map(Object.entries(FFIType));
+  const CODES = new Set(Object.values(FFIType));
+
+  function typeCode(type, where) {
+    if (type === undefined) return FFIType.void;
+    let code;
+    if (typeof type === 'number') code = CODES.has(type) ? type : undefined;
+    else if (typeof type === 'string') code = NAMES.get(type);
+    if (code === undefined) {
+      throw new TypeError(`${where}: unknown FFI type ${typeof type === 'string' ? JSON.stringify(type) : String(type)}`);
+    }
+    if (code === FFIType.napi_env || code === FFIType.napi_value) {
+      throw new TypeError(`${where}: napi_env and napi_value are cc() types, which xmas:ffi does not have`);
+    }
+    return code;
+  }
+
+  function signatureOf(name, declaration) {
+    if (declaration === null || typeof declaration !== 'object') {
+      throw new TypeError(`${name}: a symbol is declared as { args, returns }`);
+    }
+    const args = declaration.args === undefined ? [] : declaration.args;
+    if (!Array.isArray(args)) throw new TypeError(`${name}: args must be an array of FFI types`);
+    return {
+      args: args.map((type, index) => typeCode(type, `${name} argument ${index}`)),
+      returns: typeCode(declaration.returns, `${name} return type`),
+    };
+  }
+
+  function library(id, declarations, address) {
+    if (declarations === null || typeof declarations !== 'object') {
+      __ffi_close(id);
+      throw new TypeError('symbols must be an object of { name: { args, returns } }');
+    }
+    const symbols = {};
+    try {
+      for (const name of Object.keys(declarations)) {
+        const declaration = declarations[name];
+        const { args, returns } = signatureOf(name, declaration);
+        symbols[name] = __ffi_bind(id, address(name, declaration), name, args, returns);
+      }
+    } catch (error) {
+      __ffi_close(id);
+      throw error;
+    }
+    let open = true;
+    return {
+      symbols,
+      close() {
+        if (!open) return;
+        open = false;
+        __ffi_close(id);
+      },
+    };
+  }
+
+  function dlopen(path, symbols) {
+    if (path instanceof URL) path = path.pathname;
+    if (path !== null && path !== undefined && typeof path !== 'string') {
+      throw new TypeError('dlopen: path must be a string');
+    }
+    const id = __ffi_open(path);
+    if (typeof id === 'string') throw new Error(id);
+    // Bun looks a symbol up by its key; a declared `ptr` is linkSymbols's, not dlopen's.
+    return library(id, symbols, (name) => __ffi_symbol(id, name));
+  }
+
+  function linkSymbols(symbols) {
+    const id = __ffi_link();
+    return library(id, symbols, (name, declaration) => {
+      if (declaration.ptr === undefined || declaration.ptr === null) {
+        throw new TypeError(`${name}: linkSymbols needs a ptr for every symbol`);
+      }
+      return declaration.ptr;
+    });
+  }
+
+  function CFunction(declaration) {
+    const { symbols, close } = linkSymbols({ fn: declaration });
+    const fn = symbols.fn;
+    fn.close = close;
+    return fn;
+  }
+
+  class JSCallback {
+    #id;
+    #ptr;
+    constructor(callback, definition) {
+      if (typeof callback !== 'function') throw new TypeError('JSCallback needs a function');
+      definition = definition ?? {};
+      if (definition.threadsafe) {
+        throw new TypeError(
+          'threadsafe JSCallbacks are not supported by xmas:ffi: a callback runs only on the JS thread, during an FFI call (see docs/ffi.md)',
+        );
+      }
+      const { args, returns } = signatureOf('JSCallback', definition);
+      const [id, address] = __ffi_callback(callback, args, returns);
+      this.#id = id;
+      this.#ptr = address;
+    }
+    get ptr() {
+      return this.#ptr;
+    }
+    get threadsafe() {
+      return false;
+    }
+    close() {
+      if (this.#ptr === null) return;
+      __ffi_callback_close(this.#id);
+      this.#ptr = null;
+    }
+    [Symbol.dispose]() {
+      this.close();
+    }
+  }
+
+  function ptr(view, byteOffset) {
+    const base = __ffi_ptr(view);
+    if (byteOffset === undefined) return base;
+    if (typeof byteOffset !== 'number' || !Number.isInteger(byteOffset)) {
+      throw new TypeError('ptr: byteOffset must be an integer');
+    }
+    return base + byteOffset;
+  }
+
+  function toArrayBuffer(pointer, byteOffset, byteLength, context, deallocator) {
+    return __ffi_to_array_buffer(pointer, byteOffset, byteLength, context, deallocator);
+  }
+
+  function toBuffer(pointer, byteOffset, byteLength, context, deallocator) {
+    return Buffer.from(toArrayBuffer(pointer, byteOffset, byteLength, context, deallocator));
+  }
+
+  class CString extends String {
+    constructor(pointer, byteOffset, byteLength) {
+      const offset = byteOffset ?? 0;
+      const length = byteLength ?? __ffi_strlen(pointer, offset);
+      super(__ffi_cstring(pointer, offset, length));
+      this.ptr = pointer;
+      this.byteOffset = offset;
+      this.byteLength = length;
+    }
+  }
+
+  const read = {};
+  for (const [name, code] of [
+    ['i8', FFIType.i8], ['u8', FFIType.u8],
+    ['i16', FFIType.i16], ['u16', FFIType.u16],
+    ['i32', FFIType.i32], ['u32', FFIType.u32],
+    ['i64', FFIType.i64], ['u64', FFIType.u64],
+    ['f32', FFIType.f32], ['f64', FFIType.f64],
+    ['ptr', FFIType.ptr], ['intptr', FFIType.i64_fast],
+  ]) {
+    read[name] = (pointer, byteOffset) => __ffi_read(code, pointer, byteOffset);
+  }
+  Object.freeze(read);
+
+  const platform = __ffi_platform;
+  const suffix = platform === 'win32' ? 'dll' : platform === 'darwin' ? 'dylib' : 'so';
+
+  const ffi = {
+    dlopen,
+    linkSymbols,
+    CFunction,
+    FFIType,
+    JSCallback,
+    CString,
+    ptr,
+    toArrayBuffer,
+    toBuffer,
+    read,
+    suffix,
+  };
+  globalThis.__ffi_module = { ...ffi, default: ffi };
+})();

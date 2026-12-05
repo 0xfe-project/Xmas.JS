@@ -44,6 +44,25 @@ pub fn resolve_require(referrer: &str, specifier: &str) -> Result<String, String
     resolve_as(referrer, specifier, Mode::Require)
 }
 
+/// What to say about a builtin this build of xmas was compiled without. A builtin the build has is
+/// in the module table and never reaches the resolver, so only the missing ones are named here.
+fn missing_builtin(specifier: &str) -> Option<String> {
+    match specifier {
+        "xmas:ffi" => Some(
+            "'xmas:ffi' is not in this build of xmas: FFI ships only in the libc build \
+             (the xmas-libc-<version>-<target> release assets, or cargo build --features libc); \
+             see docs/ffi.md"
+                .to_string(),
+        ),
+        "bun:ffi" => Some(
+            "'bun:ffi' is not a module xmas ships: its FFI is 'xmas:ffi', with the same API, \
+             in the libc build of xmas (see docs/ffi.md)"
+                .to_string(),
+        ),
+        _ => None,
+    }
+}
+
 fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, String> {
     if specifier.is_empty() {
         return Err(format!("an empty specifier, imported by {referrer}"));
@@ -54,6 +73,11 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
         return Err(format!(
             "'node:{rest}' is not a module this runtime ships (see docs/modules.md), imported by {referrer}"
         ));
+    }
+
+    // A module only some builds have: say which build has it rather than looking for a package.
+    if let Some(message) = missing_builtin(specifier) {
+        return Err(format!("{message}, imported by {referrer}"));
     }
 
     if let Some(url) = remote(specifier) {
@@ -327,10 +351,11 @@ fn index(dir: &Path) -> Option<String> {
 }
 
 fn canonical(path: &Path) -> Option<String> {
-    let absolute = std::fs::canonicalize(path).ok()?;
+    let absolute = crate::paths::canonicalize(path).ok()?;
     // A specifier reaches JavaScript as a string, where a backslash is an escape: windows paths are
-    // spelled with forward slashes everywhere above this layer.
-    Some(absolute.to_string_lossy().replace('\\', "/"))
+    // spelled with forward slashes everywhere above this layer, and without the `\\?\` prefix
+    // canonicalize puts on them (see crate::paths).
+    Some(crate::paths::specifier(&absolute))
 }
 
 /// What a target in `exports` or `imports` comes to once its conditions are chosen.

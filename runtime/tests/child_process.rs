@@ -15,6 +15,16 @@ fn run(h: &mut Harness, flag: &str) {
     panic!("timed out waiting for {flag}");
 }
 
+/// Two commands as one line of the platform's shell, which exec runs as Node does: `;` separates
+/// them in sh, `&` in cmd.exe.
+fn shell_line(first: &str, second: &str) -> String {
+    if cfg!(windows) {
+        format!("{first}& {second}")
+    } else {
+        format!("{first}; {second}")
+    }
+}
+
 fn harness() -> Harness {
     let mut h = Harness::with_modules();
     h.module(
@@ -89,10 +99,12 @@ fn spawn_hands_the_output_back_as_a_stream() {
 #[test]
 fn exec_collects_the_output_and_calls_back() {
     let mut h = harness();
+    h.eval(&format!("globalThis.command = {:?};", shell_line("printf one", "printf two 1>&2")))
+        .expect("command");
     h.eval(
         r#"(async () => {
             await new Promise((done) => {
-                exec('printf one; printf two 1>&2', { encoding: 'utf8' }, (error, stdout, stderr) => {
+                exec(command, { encoding: 'utf8' }, (error, stdout, stderr) => {
                     globalThis.result = (error === null ? 'ok' : error.message) + '/' + stdout + '/' + stderr;
                     done();
                 });
@@ -158,9 +170,11 @@ fn exec_sync_returns_the_output() {
 #[test]
 fn exec_sync_throws_with_the_status_and_the_output() {
     let mut h = harness();
+    h.eval(&format!("globalThis.command = {:?};", shell_line("printf left", "exit 5")))
+        .expect("command");
     h.eval(
         r#"try {
-               execSync('printf left; exit 5', { encoding: 'utf8' });
+               execSync(command, { encoding: 'utf8' });
                globalThis.result = 'no throw';
            } catch (error) {
                globalThis.result = error.status + '/' + error.stdout;

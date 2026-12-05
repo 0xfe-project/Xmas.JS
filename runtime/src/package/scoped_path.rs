@@ -12,7 +12,7 @@ fn do_scoped_resolve<R: AsRef<Path>, U: AsRef<Path>>(
     root: R,
     unsafe_path: U,
 ) -> Result<(PathBuf, PathBuf)> {
-    let root = root.as_ref().canonicalize()?;
+    let root = crate::paths::canonicalize(root)?;
 
     let mut nlinks = 0u32;
     let mut curr_path = unsafe_path.as_ref().to_path_buf();
