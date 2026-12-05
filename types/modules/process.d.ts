@@ -146,7 +146,7 @@ declare module "node:process" {
         arch: Architecture;
         /** The OS process id. */
         pid: number;
-        /** Always 0: a realm has no parent process a script can reach. */
+        /** The OS id of the process that started this one. */
         ppid: number;
         /** The Xmas.JS version, `"v"`-prefixed (not a Node version). */
         version: string;
@@ -225,7 +225,7 @@ declare module "node:process" {
     export const arch: Process["arch"];
     /** `process.pid`. */
     export const pid: Process["pid"];
-    /** `process.ppid` (always 0). */
+    /** `process.ppid`. */
     export const ppid: Process["ppid"];
     /** `process.version`. */
     export const version: Process["version"];

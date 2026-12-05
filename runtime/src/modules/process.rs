@@ -301,6 +301,52 @@ fn text(body: &str) -> Result<Value, RuntimeError> {
     Ok(Value::String(body))
 }
 
+/// The id of the process that started this one, as Node's process.ppid reports it. Read once,
+/// with the rest of the meta: a reparented process keeps the number it started with, which is
+/// what a script comparing it against its launcher wants.
+#[cfg(unix)]
+fn parent_pid() -> u32 {
+    std::os::unix::process::parent_id()
+}
+
+/// Windows keeps the parent's id in the process list, not behind a call of its own: walk a
+/// Toolhelp snapshot to this process's entry. 0 when the snapshot cannot be taken.
+#[cfg(windows)]
+fn parent_pid() -> u32 {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let me = std::process::id();
+    // SAFETY: the snapshot handle is checked before use and closed once; the entry is a plain
+    // struct whose dwSize is set as the API requires before the first call.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return 0;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut parent = 0;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            if entry.th32ProcessID == me {
+                parent = entry.th32ParentProcessID;
+                break;
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+        parent
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn parent_pid() -> u32 {
+    0
+}
+
 /// What does not change: paths, ids, versions and the environment snapshot.
 fn meta(env: &Env) -> String {
     let args = env.args();
@@ -317,9 +363,7 @@ fn meta(env: &Env) -> String {
     out.push_str(",\"arch\":");
     out.push_str(&quote(node_arch()));
     out.push_str(&format!(",\"pid\":{}", std::process::id()));
-    // No parent process to name: a realm is not a child of anything a script
-    // can reach.
-    out.push_str(",\"ppid\":0");
+    out.push_str(&format!(",\"ppid\":{}", parent_pid()));
     out.push_str(",\"version\":");
     out.push_str(&quote(concat!("v", env!("CARGO_PKG_VERSION"))));
     out.push_str(",\"argv\":[");

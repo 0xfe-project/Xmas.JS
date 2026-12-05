@@ -936,6 +936,11 @@ fn process_exposes_the_run() {
     assert_eq!(h.expect_text("process.platform"), platform);
     assert_eq!(h.expect_text("String(process.pid > 0)"), "true");
     assert_eq!(h.expect_text("String(process.pid === process.pid)"), "true");
+    // The parent is the process that started this one, as the OS reports it, not 0.
+    let ppid: u32 = h.expect_text("String(process.ppid)").parse().expect("an integer ppid");
+    assert!(ppid > 0);
+    #[cfg(unix)]
+    assert_eq!(ppid, std::os::unix::process::parent_id());
     assert_eq!(h.expect_text("typeof process.version"), "string");
     assert_eq!(h.expect_text("typeof process.cwd()"), "string");
     assert_eq!(h.expect_text("String(process.uptime() >= 0)"), "true");

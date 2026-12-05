@@ -56,6 +56,9 @@ pub enum Stdout {
 /// One running command.
 pub struct Running {
     child: Arc<Mutex<Child>>,
+    /// The operating system's id for the child: the pid fork gave it on unix, the process id
+    /// CreateProcess gave it on windows. Read once at start, so it stays readable after the exit.
+    pub pid: u32,
     /// The child leads a process group of its own (on windows: is a shell whose tree `kill` ends),
     /// so `kill` can reach what it started.
     group: bool,
@@ -148,6 +151,8 @@ impl Running {
 
 /// Everything a command said, for the calls that have to wait rather than listen.
 pub struct Captured {
+    /// The child's operating-system id, as [`Running::pid`].
+    pub pid: u32,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub status: String,
@@ -191,6 +196,7 @@ fn launch(
     // On windows there are no process groups; `group` there means `kill` takes the whole tree.
     let group = group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_)));
     let mut child = start(recipe, cwd, env, stdin, stdout_where, group)?;
+    let pid = child.id();
 
     let (stdout_tx, stdout) = smol::channel::bounded(BACKLOG);
     let (stderr_tx, stderr) = smol::channel::bounded(BACKLOG);
@@ -218,6 +224,7 @@ fn launch(
 
     Ok(Running {
         child,
+        pid,
         group,
         stdout,
         stderr,
@@ -236,6 +243,7 @@ pub fn capture(
     input: Option<&[u8]>,
 ) -> Result<Captured, String> {
     let mut child = start(recipe, cwd, env, Stdin::Pipe, Stdout::Pipe, false)?;
+    let pid = child.id();
 
     let writing = child.stdin.take().map(|pipe| {
         let input = input.unwrap_or_default().to_vec();
@@ -273,6 +281,7 @@ pub fn capture(
     }
 
     Ok(Captured {
+        pid,
         stdout,
         stderr,
         status: describe(status, 0),

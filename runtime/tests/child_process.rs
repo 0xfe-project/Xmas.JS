@@ -397,3 +397,106 @@ fn env_values_become_strings_and_undefined_ones_are_left_out() {
     );
     assert_eq!(out, "B=true,N=1");
 }
+
+/// Whether the operating system lists `pid` as a live process: `ps -p` on unix, `tasklist` on
+/// windows. This is the cross-check that the number spawn hands back is the real one.
+fn os_lists(pid: u32) -> bool {
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .expect("tasklist");
+        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    } else {
+        std::process::Command::new("ps")
+            .args(["-p", &pid.to_string()])
+            .output()
+            .expect("ps")
+            .status
+            .success()
+    }
+}
+
+#[test]
+fn spawn_sets_the_real_pid_of_a_child_that_is_still_running() {
+    let mut h = harness();
+    // Read on the line after spawn(), as a caller that hands it to a job object does.
+    let (program, args) = if cfg!(windows) {
+        ("ping", "['-n', '30', '127.0.0.1']")
+    } else {
+        ("sleep", "['30']")
+    };
+    h.eval(&format!(
+        "globalThis.child = spawn('{program}', {args}); globalThis.pid = child.pid;"
+    ))
+    .expect("eval");
+    assert_eq!(h.expect_text("typeof globalThis.pid"), "number");
+    let pid: u32 = h.expect_text("String(globalThis.pid)").parse().expect("an integer pid");
+    assert!(pid > 0);
+    assert!(os_lists(pid), "the OS does not list pid {pid}");
+    // Still the same number on the object, and it is the process kill() reaches.
+    h.eval(
+        r#"child.on('exit', () => { globalThis.done = 'yes'; });
+           globalThis.same = child.pid === globalThis.pid;
+           child.kill('SIGKILL');"#,
+    )
+    .expect("eval");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(globalThis.same)"), "true");
+    assert!(!os_lists(pid), "pid {pid} outlived its kill");
+}
+
+#[test]
+fn spawn_sets_the_real_pid_of_a_child_that_exits_at_once() {
+    let mut h = harness();
+    let line = if cfg!(windows) {
+        "spawn('cmd', ['/c', 'exit 0'])"
+    } else {
+        "spawn('true', [])"
+    };
+    h.eval(&format!(
+        r#"(async () => {{
+            const child = {line};
+            globalThis.pid = child.pid;
+            await new Promise((done) => child.on('close', done));
+            globalThis.after = child.pid;
+            globalThis.done = 'yes';
+        }})()"#
+    ))
+    .expect("eval");
+    run(&mut h, "done");
+    let pid: u32 = h.expect_text("String(globalThis.pid)").parse().expect("an integer pid");
+    assert!(pid > 0);
+    assert_ne!(pid, std::process::id());
+    assert_eq!(h.expect_text("String(globalThis.after)"), pid.to_string());
+}
+
+#[test]
+fn a_failed_spawn_has_no_pid() {
+    let mut h = harness();
+    h.eval(
+        r#"const child = spawn('no-such-command-xmas-681', []);
+           globalThis.pid = String(child.pid);
+           child.on('error', () => { globalThis.done = 'yes'; });"#,
+    )
+    .expect("eval");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("globalThis.pid"), "undefined");
+}
+
+#[test]
+fn spawn_sync_reports_the_pid_its_child_ran_as() {
+    let mut h = harness();
+    let line = if cfg!(windows) {
+        "spawnSync('cmd', ['/c', 'exit 0'])"
+    } else {
+        "spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8' })"
+    };
+    h.eval(&format!("globalThis.r = {line};")).expect("eval");
+    let pid: u32 = h.expect_text("String(r.pid)").parse().expect("an integer pid");
+    assert!(pid > 0);
+    if !cfg!(windows) {
+        // The shell prints its own pid: the same number spawnSync reports.
+        assert_eq!(h.expect_text("String(r.stdout).trim()"), pid.to_string());
+    }
+}
