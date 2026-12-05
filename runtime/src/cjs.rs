@@ -20,10 +20,14 @@
 //! `__filename` or `__dirname` without declaring it, or is called `.cjs`. A module that calls a free
 //! `require` gets just that function (as in LLRT), with no shell and no `module` or `exports`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{
     Argument, AssignmentExpression, AssignmentTarget, BindingPatternKind, CallExpression, Expression,
-    IdentifierReference, ObjectPropertyKind, PropertyKey, VariableDeclarator,
+    IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind, ModuleExportName,
+    ObjectExpression, ObjectPropertyKind, Program, Statement, VariableDeclarator,
 };
 use oxc::ast_visit::{Visit, walk};
 use oxc::parser::{ParseOptions, Parser};
@@ -34,10 +38,16 @@ const NAMES: [&str; 5] = ["require", "module", "exports", "__filename", "__dirna
 
 /// Names a CommonJS file can be imported by, beyond `default`.
 ///
-/// Read off the source: `exports.name = ...`, `exports['name'] = ...`, and the keys of an object
-/// literal assigned to `module.exports`. That is a scan, not an analysis -- a name added by a loop
-/// or a computed key is not found, and a name that is written and then deleted is still offered.
-/// Node's own interop has the same shape of answer for the same reason.
+/// Read off the source, the way node's cjs-module-lexer reads it: `exports.name = ...`,
+/// `module.exports.name = ...`, `exports['name'] = ...`, `Object.defineProperty(exports, 'name', ..)`,
+/// the keys of an object literal assigned to `module.exports` or handed to `Object.assign(exports,
+/// ..)`, and -- followed into the other file -- `module.exports = require('x')`, in every branch of an
+/// `if`, a `?:` or a `||`, so react's `NODE_ENV` switch between two builds offers the names of both.
+///
+/// That is a scan, not an analysis, and some files cannot be read this way: `module.exports =
+/// build()`, `exports[name] = ...`. Such a file is *opaque*, and an `import { x }` of it is turned
+/// into a read of `x` off `module.exports` after the file has run (see `interop`), rather than a
+/// link error for a name that will be there.
 fn is_export_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with("__") && name != "default"
 }
@@ -53,12 +63,150 @@ struct Scan {
     /// Every `name("literal")` call, by callee name. The ones whose callee is in `created` are the
     /// files a createRequire'd require may ask for.
     calls: Vec<(String, String)>,
+    /// `const x = require("s")` (or `_interopRequireWildcard(require("s"))`): the local and the file.
+    bound: Vec<(String, String)>,
+    /// Locals whose names this file hands on (`module.exports = x`), settled against `bound` once the
+    /// whole file has been read.
+    handed: Vec<String>,
+    /// Something is exported that the scan cannot name.
+    opaque: bool,
+}
+
+/// `require("s")`, or one interop helper around it: `__toESM(require("s"))`,
+/// `_interopRequireWildcard(require("s"))`.
+fn required(expr: &Expression) -> Option<String> {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return None;
+    };
+    if call.callee.is_specific_id("require") {
+        return match call.arguments.first() {
+            Some(Argument::StringLiteral(text)) if call.arguments.len() == 1 => Some(text.value.to_string()),
+            _ => None,
+        };
+    }
+    if matches!(call.callee.get_inner_expression(), Expression::Identifier(_))
+        && let Some(argument) = call.arguments.first()
+        && let Some(inner) = argument.as_expression()
+        && let Expression::CallExpression(inner_call) = inner.get_inner_expression()
+        && inner_call.callee.is_specific_id("require")
+    {
+        return required(inner);
+    }
+    None
+}
+
+/// `exports`, or `module.exports`.
+fn is_exports(expr: &Expression) -> bool {
+    expr.is_specific_id("exports") || expr.is_specific_member_access("module", "exports")
+}
+
+/// Whether `node` mentions `exports` anywhere: the test for a Babel re-export loop.
+fn mentions_exports(visit: impl FnOnce(&mut Mentions)) -> bool {
+    let mut mentions = Mentions::default();
+    visit(&mut mentions);
+    mentions.0
+}
+
+#[derive(Default)]
+struct Mentions(bool);
+
+impl<'a> Visit<'a> for Mentions {
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if it.name == "exports" {
+            self.0 = true;
+        }
+    }
 }
 
 impl Scan {
     fn export(&mut self, name: &str) {
         if is_export_name(name) && !self.exports.iter().any(|seen| seen == name) {
             self.exports.push(name.to_owned());
+        }
+    }
+
+    fn reexport(&mut self, spec: String) {
+        if !self.reexports.contains(&spec) {
+            self.reexports.push(spec);
+        }
+    }
+
+    fn keys(&mut self, object: &ObjectExpression) {
+        for property in &object.properties {
+            match property {
+                ObjectPropertyKind::ObjectProperty(property) => match property.key.static_name() {
+                    Some(name) => self.export(&name),
+                    None => self.opaque = true,
+                },
+                ObjectPropertyKind::SpreadProperty(spread) => self.source(&spread.argument),
+            }
+        }
+    }
+
+    /// `expr` is what `module.exports` becomes, or is merged into it: its names are this file's.
+    fn source(&mut self, expr: &Expression) {
+        if let Some(spec) = required(expr) {
+            self.reexport(spec);
+            return;
+        }
+        match expr.get_inner_expression() {
+            // react's index.js: one build or the other, whichever NODE_ENV picks. Both are read.
+            Expression::ConditionalExpression(choice) => {
+                self.source(&choice.consequent);
+                self.source(&choice.alternate);
+            }
+            Expression::LogicalExpression(either) => {
+                self.source(&either.left);
+                self.source(&either.right);
+            }
+            Expression::SequenceExpression(sequence) => {
+                if let Some(last) = sequence.expressions.last() {
+                    self.source(last);
+                }
+            }
+            Expression::ObjectExpression(object) => self.keys(object),
+            Expression::Identifier(local) => {
+                if local.name != "exports" && !self.handed.iter().any(|seen| seen == local.name.as_str()) {
+                    self.handed.push(local.name.to_string());
+                }
+            }
+            Expression::CallExpression(call) if call.callee.is_specific_member_access("Object", "assign") => {
+                for argument in &call.arguments {
+                    match argument.as_expression() {
+                        Some(argument) => self.source(argument),
+                        None => self.opaque = true,
+                    }
+                }
+            }
+            // esbuild's `module.exports = __toCommonJS(src_exports)`: the names come from its
+            // `__export(src_exports, { .. })`, which is read where it is called.
+            Expression::CallExpression(call) if call.callee.is_specific_id("__toCommonJS") => {}
+            // A function or a class has no names of its own: what it carries is assigned as
+            // `module.exports.name = ..`, which is read where it is written.
+            Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::ClassExpression(_)
+            | Expression::StringLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::TemplateLiteral(_)
+            | Expression::ArrayExpression(_) => {}
+            _ => self.opaque = true,
+        }
+    }
+
+    /// What was left to settle once the whole file is read: a handed-on local that is a required
+    /// file is that file's names; any other local is something the scan cannot name.
+    fn settle(&mut self) {
+        for local in std::mem::take(&mut self.handed) {
+            match self.bound.iter().find(|(name, _)| *name == local) {
+                Some((_, spec)) => {
+                    let spec = spec.clone();
+                    self.reexport(spec);
+                }
+                None => self.opaque = true,
+            }
         }
     }
 }
@@ -77,6 +225,12 @@ impl<'a> Visit<'a> for Scan {
                 self.created.push(id.name.to_string());
             }
         }
+        if let BindingPatternKind::BindingIdentifier(id) = &it.id.kind
+            && let Some(init) = &it.init
+            && let Some(spec) = required(init)
+        {
+            self.bound.push((id.name.to_string(), spec));
+        }
         walk::walk_variable_declarator(self, it);
     }
 
@@ -94,15 +248,60 @@ impl<'a> Visit<'a> for Scan {
             Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
             _ => None,
         };
+        let argument = |index: usize| call.arguments.get(index).and_then(|argument| argument.as_expression());
         if matches!(helper, Some("__export" | "__exportStar"))
-            && let Some(Argument::CallExpression(inner)) = call.arguments.first()
-            && matches!(&inner.callee, Expression::Identifier(callee) if callee.name == "require")
-            && let Some(Argument::StringLiteral(text)) = inner.arguments.first()
+            && let Some(first) = argument(0)
+            && let Some(spec) = required(first)
         {
-            let spec = text.value.to_string();
-            if !self.reexports.contains(&spec) {
-                self.reexports.push(spec);
+            self.reexport(spec);
+        }
+        // esbuild: `__export(target, { name: () => name, .. })` and `__reExport(target, require("x"))`.
+        if helper == Some("__export")
+            && let Some(Expression::ObjectExpression(object)) = argument(1)
+        {
+            self.keys(object);
+        }
+        if helper == Some("__reExport")
+            && let Some(second) = argument(1)
+        {
+            self.source(second);
+        }
+        // `Object.defineProperty(exports, "name", { get() { .. } })`: TypeScript's and Babel's getters.
+        if call.callee.is_specific_member_access("Object", "defineProperty")
+            && argument(0).is_some_and(is_exports)
+        {
+            match argument(1).map(Expression::get_inner_expression) {
+                Some(Expression::StringLiteral(name)) => self.export(&name.value),
+                _ => self.opaque = true,
             }
+        }
+        if call.callee.is_specific_member_access("Object", "defineProperties")
+            && argument(0).is_some_and(is_exports)
+        {
+            match argument(1).map(Expression::get_inner_expression) {
+                Some(Expression::ObjectExpression(object)) => self.keys(object),
+                _ => self.opaque = true,
+            }
+        }
+        // `Object.assign(exports, require("./x"), { a })`: everything after the target lands on it.
+        if call.callee.is_specific_member_access("Object", "assign") && argument(0).is_some_and(is_exports) {
+            for argument in call.arguments.iter().skip(1) {
+                match argument.as_expression() {
+                    Some(argument) => self.source(argument),
+                    None => self.opaque = true,
+                }
+            }
+        }
+        // Babel's re-export: `Object.keys(_x).forEach(function (key) { .. exports[key] = _x[key] .. })`.
+        if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
+            && member.property.name == "forEach"
+            && let Expression::CallExpression(keys) = member.object.get_inner_expression()
+            && keys.callee.is_specific_member_access("Object", "keys")
+            && let Some(source) = keys.arguments.first().and_then(|argument| argument.as_expression())
+            && let Some(callback) = argument(0)
+            && mentions_exports(|mentions| mentions.visit_expression(callback))
+        {
+            self.source(source);
         }
         if let Expression::Identifier(callee) = &call.callee
             && call.arguments.len() == 1
@@ -121,68 +320,253 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_assignment_expression(&mut self, assign: &AssignmentExpression<'a>) {
-        if let AssignmentTarget::StaticMemberExpression(member) = &assign.left {
-            let on = match &member.object {
-                Expression::Identifier(identifier) => Some(identifier.name.as_str()),
-                _ => None,
-            };
-            let field = member.property.name.as_str();
-            if on == Some("exports") {
-                self.export(field);
-            }
-            // `module.exports = { a, b }`: the keys are the names the file offers.
-            if on == Some("module")
-                && field == "exports"
-                && let Expression::ObjectExpression(object) = &assign.right
-            {
-                for property in &object.properties {
-                    match property {
-                        ObjectPropertyKind::ObjectProperty(property) if !property.computed => {
-                            match &property.key {
-                                PropertyKey::StaticIdentifier(key) => self.export(&key.name),
-                                PropertyKey::StringLiteral(key) => self.export(&key.value),
-                                _ => {}
-                            }
-                        }
-                        ObjectPropertyKind::SpreadProperty(_) => {}
-                        _ => {}
-                    }
+        match &assign.left {
+            AssignmentTarget::StaticMemberExpression(member) => {
+                if is_exports(&member.object) {
+                    self.export(member.property.name.as_str());
+                }
+                // `module.exports = ..`: whatever it is, its names are the file's.
+                if member.object.is_specific_id("module") && member.property.name == "exports" {
+                    self.source(&assign.right);
                 }
             }
+            AssignmentTarget::ComputedMemberExpression(member) if is_exports(&member.object) => {
+                match member.static_property_name() {
+                    Some(name) => self.export(name.as_str()),
+                    // `exports[key] = ..`: a name the scan cannot know.
+                    None => self.opaque = true,
+                }
+            }
+            _ => {}
         }
         walk::walk_assignment_expression(self, assign);
     }
 }
 
-/// The export names of a CommonJS file that another one re-exports, followed through its own
-/// re-exports a few levels deep.
-fn reexported_names(path: &str, depth: usize) -> Vec<String> {
-    if depth > 4 || !(path.ends_with(".js") || path.ends_with(".cjs")) {
-        return Vec::new();
+/// What a CommonJS file offers to an `import`: the names the scan found, its own and those of the
+/// files it hands on, and whether there is more to it than that.
+#[derive(Clone, Default)]
+pub struct Shape {
+    pub names: Vec<String>,
+    pub opaque: bool,
+}
+
+/// Which of the five names `program` uses without declaring them itself.
+fn unresolved_names(program: &Program) -> Vec<&'static str> {
+    let semantic = SemanticBuilder::new().build(program).semantic;
+    let scoping = semantic.scoping();
+    NAMES
+        .into_iter()
+        .filter(|name| scoping.root_unresolved_references().keys().any(|key| **key == **name))
+        .collect()
+}
+
+/// A file's shape, with the modification time it was read at.
+type Read = (Option<std::time::SystemTime>, Option<Shape>);
+
+thread_local! {
+    /// Shapes already read, by path.
+    static SHAPES: RefCell<HashMap<String, Read>> =
+        RefCell::new(HashMap::new());
+}
+
+/// The shape of the file at `path` when it is one [`wrap`] turns into a CommonJS shell; `None` for a
+/// module, a script that is neither, or a file that cannot be read.
+pub fn shape(path: &str) -> Option<Shape> {
+    shape_of(path, &mut Vec::new())
+}
+
+fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
+    if !(path.ends_with(".js") || path.ends_with(".cjs")) {
+        return None;
     }
-    let Ok(code) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, &code, SourceType::unambiguous())
-        .with_options(ParseOptions {
-            parse_regular_expression: false,
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    if parsed.panicked || !parsed.errors.is_empty() || parsed.module_record.has_module_syntax {
-        return Vec::new();
+    let modified = std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    if let Some(cached) = SHAPES.with(|shapes| {
+        shapes
+            .borrow()
+            .get(path)
+            .filter(|(at, _)| *at == modified)
+            .map(|(_, shape)| shape.clone())
+    }) {
+        return cached;
     }
-    let mut scan = Scan::default();
-    scan.visit_program(&parsed.program);
-    let mut names = scan.exports.clone();
+    // A cycle of files handing each other on: the names come from the first visit, and the one
+    // that comes back round adds nothing.
+    if seen.iter().any(|visited| visited == path) || seen.len() > 16 {
+        return Some(Shape::default());
+    }
+    seen.push(path.to_owned());
+    let shape = std::fs::read_to_string(path).ok().and_then(|code| {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &code, SourceType::unambiguous())
+            .with_options(ParseOptions {
+                parse_regular_expression: false,
+                allow_return_outside_function: true,
+                ..ParseOptions::default()
+            })
+            .parse();
+        if parsed.panicked || !parsed.errors.is_empty() || parsed.module_record.has_module_syntax {
+            return None;
+        }
+        if !path.ends_with(".cjs") && unresolved_names(&parsed.program).is_empty() {
+            return None;
+        }
+        let mut scan = Scan::default();
+        scan.visit_program(&parsed.program);
+        scan.settle();
+        Some(followed(path, scan, seen))
+    });
+    seen.pop();
+    SHAPES.with(|shapes| shapes.borrow_mut().insert(path.to_owned(), (modified, shape.clone())));
+    shape
+}
+
+/// The names of a scanned file, with those of the files it hands on added: a file handed on that is
+/// not CommonJS, or not found, leaves the file opaque.
+fn followed(path: &str, scan: Scan, seen: &mut Vec<String>) -> Shape {
+    let mut shape = Shape { names: scan.exports, opaque: scan.opaque };
     for spec in &scan.reexports {
-        if let Ok(target) = crate::resolve::resolve_require(path, spec) {
-            names.extend(reexported_names(&target, depth + 1));
+        let target = crate::resolve::resolve_require(path, spec).ok();
+        match target.and_then(|target| shape_of(&target, seen)) {
+            Some(inner) => {
+                shape.opaque |= inner.opaque;
+                for name in inner.names {
+                    if !shape.names.contains(&name) {
+                        shape.names.push(name);
+                    }
+                }
+            }
+            None => shape.opaque = true,
         }
     }
-    names
+    shape
+}
+
+/// An ES module's imports of CommonJS files the scan cannot read to the end, turned into reads off
+/// `module.exports` after it has run.
+///
+/// `import { x } from './opaque.cjs'` is linked before any CommonJS runs, so a name the scan did
+/// not find is not an export, and the link fails -- for a name that will be there. For such a
+/// file (see `Shape::opaque`) the import becomes the default import, which is `module.exports`,
+/// and each name a `const` read off it at the top of the module: by then the file has run, as it
+/// has for any import. `import * as ns` becomes an object of the same names plus `default`.
+/// A file the scan reads completely keeps real imports, and a name it does not have stays a link
+/// error, as in node.
+///
+/// `keep` says which specifiers are modules the engine already knows: those are left alone.
+fn interop(path: &str, code: &str, program: &Program, keep: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut edits: Vec<(u32, u32, String)> = Vec::new();
+    let mut prelude = String::new();
+    let mut count = 0;
+    let opaque = |spec: &str| -> bool {
+        if keep(spec) || crate::resolve::is_remote(spec) || spec.starts_with("node:") {
+            return false;
+        }
+        crate::resolve::resolve(path, spec)
+            .ok()
+            .and_then(|target| shape(&target))
+            .is_some_and(|shape| shape.opaque)
+    };
+    for statement in &program.body {
+        match statement {
+            Statement::ImportDeclaration(import) => {
+                if import.import_kind == ImportOrExportKind::Type || import.phase.is_some() {
+                    continue;
+                }
+                let Some(specifiers) = &import.specifiers else { continue };
+                if specifiers.is_empty()
+                    || specifiers
+                        .iter()
+                        .all(|specifier| matches!(specifier, ImportDeclarationSpecifier::ImportDefaultSpecifier(_)))
+                    || !opaque(&import.source.value)
+                {
+                    continue;
+                }
+                let local = format!("__xcjs{count}");
+                count += 1;
+                for specifier in specifiers {
+                    match specifier {
+                        ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                            if named.import_kind == ImportOrExportKind::Type {
+                                continue;
+                            }
+                            let imported = named.imported.name();
+                            let read = if imported == "default" {
+                                local.clone()
+                            } else {
+                                format!("{local}[{}]", quote(&imported))
+                            };
+                            prelude.push_str(&format!("const {}={read};", named.local.name));
+                        }
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
+                            prelude.push_str(&format!("const {}={local};", default.local.name));
+                        }
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
+                            prelude.push_str(&format!(
+                                "const {}=Object.freeze(Object.assign(Object.create(null,{{[Symbol.toStringTag]:{{value:'Module'}}}}),{local},{{default:{local}}}));",
+                                namespace.local.name
+                            ));
+                        }
+                    }
+                }
+                let span = import.span;
+                edits.push((span.start, span.end, format!("import {local} from {};", quote(&import.source.value))));
+            }
+            Statement::ExportNamedDeclaration(export) => {
+                let Some(source) = &export.source else { continue };
+                if export.export_kind == ImportOrExportKind::Type
+                    || export.specifiers.is_empty()
+                    || !opaque(&source.value)
+                {
+                    continue;
+                }
+                let local = format!("__xcjs{count}");
+                count += 1;
+                let mut names = Vec::new();
+                for (index, specifier) in export.specifiers.iter().enumerate() {
+                    if specifier.export_kind == ImportOrExportKind::Type {
+                        continue;
+                    }
+                    let imported = specifier.local.name();
+                    let read = if imported == "default" {
+                        local.clone()
+                    } else {
+                        format!("{local}[{}]", quote(&imported))
+                    };
+                    prelude.push_str(&format!("const {local}_{index}={read};"));
+                    let exported = match &specifier.exported {
+                        ModuleExportName::StringLiteral(text) => quote(&text.value),
+                        other => export_name(&other.name()),
+                    };
+                    names.push(format!("{local}_{index} as {exported}"));
+                }
+                edits.push((
+                    export.span.start,
+                    export.span.end,
+                    format!("import {local} from {};export {{{}}};", quote(&source.value), names.join(",")),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(code.len() + prelude.len() + 64);
+    // The reads go first: imports are hoisted, so by the first statement every imported file has
+    // run. A hashbang has to stay the first line.
+    let start = if code.starts_with("#!") { code.find('\n').map_or(code.len(), |end| end + 1) } else { 0 };
+    out.push_str(&code[..start]);
+    out.push_str(&prelude);
+    out.push('\n');
+    let mut at = start;
+    for (from, to, text) in edits {
+        out.push_str(&code[at..from as usize]);
+        out.push_str(&text);
+        at = to as usize;
+    }
+    out.push_str(&code[at..]);
+    Some(out)
 }
 
 /// The imports behind a `require` that `createRequire` made, and the statement that hands them to it.
@@ -230,6 +614,15 @@ fn created_requires(path: &str, scan: &Scan, keep: &dyn Fn(&str) -> bool) -> Str
     imports
 }
 
+/// A name as it can stand after `as` in an export clause: itself when it is an identifier, a string
+/// otherwise (`Object.defineProperty(exports, "a-b", ..)`).
+fn export_name(name: &str) -> String {
+    let mut chars = name.chars();
+    let identifier = chars.next().is_some_and(|c| c == '_' || c == '$' || c.is_alphabetic())
+        && chars.all(|c| c == '_' || c == '$' || c.is_alphanumeric());
+    if identifier { name.to_owned() } else { quote(name) }
+}
+
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
 }
@@ -249,7 +642,12 @@ pub fn wrap(
     optional: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     let cjs_name = path.ends_with(".cjs");
-    if !cjs_name && !NAMES.iter().any(|name| code.contains(name)) && !code.contains("createRequire") {
+    if !cjs_name
+        && !NAMES.iter().any(|name| code.contains(name))
+        && !code.contains("createRequire")
+        && !code.contains("import")
+        && !code.contains("export")
+    {
         return None;
     }
     let allocator = Allocator::default();
@@ -264,20 +662,11 @@ pub fn wrap(
         return None;
     }
     let is_module = parsed.module_record.has_module_syntax;
-    // Which of the five names the file uses without declaring them itself.
-    let unresolved: Vec<&str> = {
-        let semantic = SemanticBuilder::new().build(&parsed.program).semantic;
-        let scoping = semantic.scoping();
-        NAMES
-            .into_iter()
-            .filter(|name| {
-                scoping
-                    .root_unresolved_references()
-                    .keys()
-                    .any(|key| **key == **name)
-            })
-            .collect()
-    };
+    // An import of a CommonJS file whose names the scan cannot all read becomes a read off its
+    // module.exports, so a name the file does have is found.
+    let rewritten = if is_module { interop(path, code, &parsed.program, keep) } else { None };
+    let code = rewritten.as_deref().unwrap_or(code);
+    let unresolved = unresolved_names(&parsed.program);
     let wants_require = unresolved.contains(&"require");
     let is_cjs = !is_module && (cjs_name || !unresolved.is_empty());
     let mut scan = Scan::default();
@@ -286,15 +675,14 @@ pub fn wrap(
     if !is_cjs && !(is_module && wants_require) {
         // A module that only builds its own require with createRequire: it needs no shell, just
         // the files that require asks for, loaded before it runs.
-        return (!created.is_empty()).then(|| format!("{created}{code}"));
-    }
-    for spec in scan.reexports.clone() {
-        if let Ok(target) = crate::resolve::resolve_require(path, &spec) {
-            for name in reexported_names(&target, 0) {
-                scan.export(&name);
-            }
+        if created.is_empty() {
+            return rewritten;
         }
+        return Some(format!("{created}{code}"));
     }
+    scan.settle();
+    // The names of the files this one hands on are its names too: `module.exports = require(..)`.
+    let names = followed(path, Scan { exports: scan.exports.clone(), reexports: scan.reexports.clone(), ..Scan::default() }, &mut vec![path.to_owned()]).names;
 
     let mut shell = created;
     let mut table = Vec::new();
@@ -365,7 +753,7 @@ pub fn wrap(
     // of a CommonJS file finds something. The names are read before any of them exist, so they
     // have to be collected in a way that does not fail: \`export let x = e.x\` does, which is why
     // these go through a local first.
-    if !scan.exports.is_empty() {
+    if !names.is_empty() {
         shell.push_str("const __exports=module.exports;\n");
         // The name a CommonJS file exports is not a name this shell may declare. `export const
         // String = __exports.String` puts a module-scoped String in scope for the rest of the
@@ -374,15 +762,15 @@ pub fn wrap(
         // linkedom's cjs/shared/utils.js exports exactly that name, and requiring it failed with
         // "String is not initialized". Numbered locals exported as aliases declare nothing in the
         // module's scope, so no name a CommonJS file happens to export can shadow a global again.
-        for (index, name) in scan.exports.iter().enumerate() {
+        for (index, name) in names.iter().enumerate() {
             shell.push_str(&format!("const __e{index}=__exports[{}];\n", quote(name)));
         }
-        for (index, name) in scan.exports.iter().enumerate() {
+        for (index, name) in names.iter().enumerate() {
             // `export default module.exports` below is the default this shell already gives.
             if name == "default" {
                 continue;
             }
-            shell.push_str(&format!("export {{__e{index} as {name}}};\n"));
+            shell.push_str(&format!("export {{__e{index} as {}}};\n", export_name(name)));
         }
     }
     shell.push_str("export default module.exports;\n");
