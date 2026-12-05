@@ -291,7 +291,10 @@
       }
       if (arg.length > 1 && arg[0] === '-') {
         const body = arg.slice(1);
-        const definition = options[body];
+        // -x is the option whose `short` is x; an option named x itself answers too.
+        const name = Object.keys(options).find((key) => options[key] && options[key].short === body) ||
+          (options[body] ? body : undefined);
+        const definition = name === undefined ? undefined : options[name];
         if (!definition) {
           if (strict) throw new TypeError('Unknown option ' + arg);
           unknown.push(body);
@@ -302,13 +305,24 @@
           index += 1;
           value = args[index];
         }
-        values[body] = value;
+        if (definition.multiple) {
+          if (!values[name]) values[name] = [];
+          values[name].push(value);
+        } else {
+          values[name] = value;
+        }
         continue;
       }
       positionals.push(arg);
     }
     if (!allowPositionals && positionals.length > 0) {
       throw new TypeError('Unexpected argument ' + positionals[0]);
+    }
+    // An option that was not given takes its `default`, as in Node; one that has none stays absent.
+    for (const name of Object.keys(options)) {
+      const definition = options[name];
+      if (!definition || definition.default === undefined || values[name] !== undefined) continue;
+      values[name] = Array.isArray(definition.default) ? definition.default.slice() : definition.default;
     }
     return { values, positionals };
   };

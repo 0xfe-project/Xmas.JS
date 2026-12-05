@@ -170,11 +170,11 @@ declare module "node:util" {
     export interface ParseArgsOptionConfig {
         /** Defaults to `"boolean"`, or `"string"` when `multiple` is set. */
         type?: "string" | "boolean";
-        /** Collect every occurrence into an array. Long (`--name`) options only. */
+        /** Collect every occurrence into an array. */
         multiple?: boolean;
-        /** Not supported: `-x` only matches an option literally named `x`. */
+        /** One character: `-x` sets this option. */
         short?: string;
-        /** Not supported: missing options are simply absent from `values`. */
+        /** The value of an option that was not given (an array is copied); without one it is absent. */
         default?: string | boolean | string[] | boolean[];
     }
 
@@ -194,9 +194,10 @@ declare module "node:util" {
     }
 
     /**
-     * A small Node-compatible argument parser: `--name`, `--name=value`, `--name value`, `-x`, `-x value`,
-     * and `--` ending options. Short-option grouping (`-abc`), `short` aliases, defaults and tokens
-     * are not implemented; values are not narrowed per option in the result type.
+     * A small Node-compatible argument parser: `--name`, `--name=value`, `--name value`, `-x`, `-x value`
+     * (`x` an option's `short`, or its name), `--` ending options, and each option's `default` for one
+     * that was not given. Short-option grouping (`-abc`) and tokens are not implemented; values are not
+     * narrowed per option in the result type.
      */
     export function parseArgs(config?: ParseArgsConfig): {
         values: Record<string, string | boolean | (string | boolean)[] | undefined>;
