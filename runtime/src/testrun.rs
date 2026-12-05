@@ -14,11 +14,15 @@ pub struct Options {
     pub timeout_ms: u64,
     pub bail: bool,
     pub name_pattern: Option<String>,
+    /// Modules loaded into every file's realm before the file itself, in order (`--preload`, as in
+    /// `bun test`): a fixture, a global hook, a polyfill. `run` takes relative paths from its root;
+    /// `run_file` from the current directory.
+    pub preload: Vec<PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { timeout_ms: 5000, bail: false, name_pattern: None }
+        Options { timeout_ms: 5000, bail: false, name_pattern: None, preload: Vec::new() }
     }
 }
 
@@ -94,39 +98,16 @@ pub fn run_file(path: &Path, options: &Options, host: Host) -> FileResult {
 }
 
 fn try_run(path: &Path, options: &Options, host: Host) -> Result<FileResult, String> {
-    let absolute = std::fs::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let absolute = crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut driver = crate::entry::realm(host, "")?;
     crate::modules::testing::install(&mut driver)?;
     driver.eval("__xmas_test_globals()")?;
-    crate::entry::evaluate_file(&mut driver, &absolute)?;
-    // evaluate_file turns the loop once. A file with a top-level await -- a realm evaluated at the
-    // top, a fixture read from disk -- is still part-way through its body then, and the tests it
-    // declares after the await do not exist yet: starting the run here would run none of them, and
-    // leave the rest of the body running under a run that has already reported.
-    //
-    // Bounded by the per-test timeout: no test is running yet to carry one, and a top-level await on
-    // something that never comes while an interval keeps the loop busy would otherwise hold the run
-    // for good.
-    let loading = std::time::Instant::now() + std::time::Duration::from_millis(options.timeout_ms);
-    let loaded = turn_until(&mut driver, |driver| {
-        if entry_loaded(driver)? {
-            return Ok(true);
-        }
-        if std::time::Instant::now() >= loading {
-            return Err(format!(
-                "{}: the file did not finish loading within {}ms: its top-level await is still waiting",
-                path.display(),
-                options.timeout_ms
-            ));
-        }
-        Ok(false)
-    })?;
-    if !loaded {
-        return Err(format!(
-            "{}: the file never finished loading: its top-level await never settled",
-            path.display()
-        ));
+    for preload in &options.preload {
+        let preload = std::fs::canonicalize(preload)
+            .map_err(|error| format!("--preload {}: {error}", preload.display()))?;
+        load(&mut driver, &preload, options)?;
     }
+    load(&mut driver, &absolute, options)?;
     let settings = serde_json::json!({
         "timeout": options.timeout_ms,
         "bail": options.bail,
@@ -157,6 +138,44 @@ fn try_run(path: &Path, options: &Options, host: Host) -> Result<FileResult, Str
     })
 }
 
+/// Evaluate one module into the file's realm and wait for its body to finish, top-level await
+/// included: the test file itself, or a module `--preload` names ahead of it.
+fn load(driver: &mut crate::driver::Driver, path: &Path, options: &Options) -> Result<(), String> {
+    // Each module run here sets it once its own evaluation has settled; a preload's must not read
+    // as the next module's.
+    driver.eval("globalThis.__xmas_entry = undefined")?;
+    crate::entry::evaluate_file(driver, path)?;
+    // evaluate_file turns the loop once. A file with a top-level await -- a realm evaluated at the
+    // top, a fixture read from disk -- is still part-way through its body then, and the tests it
+    // declares after the await do not exist yet: starting the run here would run none of them, and
+    // leave the rest of the body running under a run that has already reported.
+    //
+    // Bounded by the per-test timeout: no test is running yet to carry one, and a top-level await on
+    // something that never comes while an interval keeps the loop busy would otherwise hold the run
+    // for good.
+    let loading = std::time::Instant::now() + std::time::Duration::from_millis(options.timeout_ms);
+    let loaded = turn_until(driver, |driver| {
+        if entry_loaded(driver)? {
+            return Ok(true);
+        }
+        if std::time::Instant::now() >= loading {
+            return Err(format!(
+                "{}: the file did not finish loading within {}ms: its top-level await is still waiting",
+                path.display(),
+                options.timeout_ms
+            ));
+        }
+        Ok(false)
+    })?;
+    if !loaded {
+        return Err(format!(
+            "{}: the file never finished loading: its top-level await never settled",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Find and run the tests under root, printing a report. True when nothing failed.
 pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
     let files = find_tests(root, filters);
@@ -164,6 +183,17 @@ pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
         eprintln!("xmas test: no test files found");
         return false;
     }
+    // Taken from root once: a test file that changes directory must not move the next one's preload.
+    let mut options = options.clone();
+    for preload in &mut options.preload {
+        let path = root.join(&*preload);
+        if !path.is_file() {
+            eprintln!("xmas test: --preload {}: no such file", preload.display());
+            return false;
+        }
+        *preload = path;
+    }
+    let options = &options;
     let started = Instant::now();
     let mut total = FileResult::default();
     let mut broken = 0u64;

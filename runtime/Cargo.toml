@@ -17,6 +17,14 @@ image-module = ["dep:image"]
 # xmas compile: bundle via rolldown (needs tokio runtime at build time, not runtime).
 compile = ["dep:rolldown", "dep:tokio"]
 rolldown = ["dep:rolldown"]
+# xmas:ffi -- bun:ffi-shaped foreign function interface: dlopen a shared library, call its symbols,
+# wrap JS functions as C function pointers. libffi does the calls (its C and assembly are compiled
+# from source by libffi-sys: a C compiler at build time, nothing at run time); libloading opens the
+# library. Not in the default build: see docs/ffi.md.
+ffi = ["dep:libffi", "dep:libloading"]
+# The "libc" build of xmas, the one with FFI. For now that is all it is: the existing uses of the
+# libc crate below are unconditional and are not touched by this feature.
+libc = ["ffi"]
 
 [dependencies]
 rusqlite = { version = "0.37", optional = true, default-features = false, features = ["bundled"] }
@@ -112,6 +120,8 @@ which = "8.0.0"
 owo-colors = "4.2.3"
 tokio = { version = "1", optional = true, features = ["rt-multi-thread"] }
 rolldown = { version = "1.3.2", optional = true }
+libffi = { version = "5.3", optional = true }
+libloading = { version = "0.9", optional = true }
 
 # Cloning a package directory into node_modules in one call. See `package::plan::place_dir`.
 [target.'cfg(unix)'.dependencies]
@@ -122,4 +132,6 @@ libc = "0.2"
 junction = "1.3.0"
 # process.on('SIGINT' | 'SIGBREAK'): Ctrl+C and Ctrl+Break arrive through a console control
 # handler. The crate is already in the tree through the IO stack.
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console"] }
+# process.ppid: the parent's id is read from a Toolhelp process snapshot. process.kill opens the
+# target with OpenProcess to check or end it.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }

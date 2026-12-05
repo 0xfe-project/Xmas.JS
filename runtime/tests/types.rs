@@ -131,6 +131,13 @@ struct Types {
 /// The opt-in entry: its globals exist only in a realm `xmas test` built.
 const TEST_GLOBALS_FILE: &str = "test-globals.d.ts";
 
+/// Modules types/ declares that this build of the runtime does not have: they exist only in builds
+/// with a cargo feature this one was compiled without (xmas:ffi is the libc build's).
+const NOT_IN_THIS_BUILD: &[&str] = &[
+    #[cfg(not(feature = "ffi"))]
+    "xmas:ffi",
+];
+
 fn types_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../types")
 }
@@ -427,6 +434,10 @@ fn types_declare_what_the_runtime_has() {
         ));
     }
     for invented in theirs.difference(&ours) {
+        // types/ describes every build; a module this build was compiled without is still declared.
+        if NOT_IN_THIS_BUILD.contains(&invented.as_str()) {
+            continue;
+        }
         problems.push(format!(
             "module {invented:?} is declared in types/ but the runtime does not define it"
         ));

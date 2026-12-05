@@ -56,6 +56,7 @@
 /// <reference path="./modules/shell.d.ts" />
 /// <reference path="./modules/sqlite.d.ts" />
 /// <reference path="./modules/image.d.ts" />
+/// <reference path="./modules/ffi.d.ts" />
 /// <reference path="./modules/realm.d.ts" />
 /// <reference path="./modules/semver.d.ts" />
 /// <reference path="./modules/test.d.ts" />

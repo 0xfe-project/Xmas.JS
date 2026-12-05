@@ -132,7 +132,7 @@ fn value(name: &str, url: &str) -> Option<String> {
         let directory = directory.trim_end_matches('/').to_owned();
         (directory, file)
     } else {
-        let path = url.strip_prefix("file://")?;
+        let path = crate::paths::path_of_file_url(url)?;
         let directory = match path.rsplit_once('/') {
             Some((directory, _)) => directory,
             None => return None,
@@ -149,7 +149,7 @@ fn value(name: &str, url: &str) -> Option<String> {
                 // so beats handing back an empty string that looks like a real one.
                 url.to_owned()
             } else {
-                url.strip_prefix("file://")?.to_owned()
+                crate::paths::path_of_file_url(url)?.into_owned()
             }
         }
         "dir" | "dirname" => directory,
@@ -241,11 +241,18 @@ pub fn url_of(path: &str) -> String {
     if crate::resolve::is_remote(path) {
         return path.to_owned();
     }
-    if path.starts_with('/') {
+    // Windows: a verbatim prefix (`\\?\`, `//?/`) is not part of the file's name, and backslashes
+    // are slashes in a URL.
+    let path = crate::paths::strip_verbatim(path).replace('\\', "/");
+    if let Some(share) = path.strip_prefix("//") {
+        // A UNC path names its server as the URL's host: `//server/share/x` is
+        // `file://server/share/x`.
+        format!("file://{share}")
+    } else if path.starts_with('/') {
         format!("file://{path}")
     } else {
-        // Windows: `C:\\a\\b` becomes `file:///C:/a/b`.
-        format!("file:///{}", path.replace('\\', "/"))
+        // A drive path, `C:/a/b`, becomes `file:///C:/a/b`.
+        format!("file:///{path}")
     }
 }
 
@@ -317,6 +324,22 @@ pub fn rewrite(source: &str, path: &str, context: &Context) -> Result<Option<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_of_a_windows_path() {
+        assert_eq!(url_of("D:/a/eta/x.test.ts"), "file:///D:/a/eta/x.test.ts");
+        assert_eq!(url_of(r"D:\a\eta\x.test.ts"), "file:///D:/a/eta/x.test.ts");
+        assert_eq!(url_of("//?/D:/a/eta/x.test.ts"), "file:///D:/a/eta/x.test.ts");
+        assert_eq!(url_of(r"\\?\D:\a\eta\x.test.ts"), "file:///D:/a/eta/x.test.ts");
+        assert_eq!(url_of(r"\\?\UNC\server\share\x.ts"), "file://server/share/x.ts");
+        assert_eq!(url_of("//server/share/x.ts"), "file://server/share/x.ts");
+    }
+
+    #[test]
+    fn url_of_a_posix_path() {
+        assert_eq!(url_of("/a/b/c.ts"), "file:///a/b/c.ts");
+        assert_eq!(url_of("https://example.com/x.ts"), "https://example.com/x.ts");
+    }
 
     #[test]
     fn url_is_the_file_itself() {

@@ -117,7 +117,6 @@
   if (process.release === undefined) process.release = { name: 'xmas' };
   if (process.emitWarning === undefined) process.emitWarning = (warning) => { if (globalThis.console) console.error('Warning:', warning && warning.message ? warning.message : warning); };
   if (process.umask === undefined) process.umask = () => 0o22;
-  if (process.kill === undefined) process.kill = () => { throw new Error('process.kill is not supported'); };
   process.env = env;
   process.platform = meta.platform;
   process.arch = meta.arch;
@@ -168,6 +167,35 @@
   // with nobody listening still ends the process. Listening does not keep the loop alive.
   const signals = JSON.parse(__process_signals());
   const watching = new Set();
+  // process.kill(pid, signal): any process by pid, as Node does. Signal 0 sends nothing and only
+  // asks whether the process is there: it throws ESRCH when it is not, EPERM when it is but belongs
+  // to someone else.
+  const errnos = { ESRCH: -3, EPERM: -1, EINVAL: -22, ENOSYS: -38, EIO: -5 };
+  process.kill = (pid, signal) => {
+    if (typeof pid !== 'number' || pid !== (pid | 0)) {
+      const error = new TypeError('The "pid" argument must be of type number. Received ' + (typeof pid === 'number' ? pid : typeof pid));
+      error.code = 'ERR_INVALID_ARG_TYPE';
+      throw error;
+    }
+    let number;
+    if (signal === undefined) number = signals.SIGTERM;
+    else if (typeof signal === 'number' && signal === (signal | 0)) number = signal;
+    else if (typeof signal === 'string' && isSignal(signal)) number = signals[signal];
+    else {
+      const error = new TypeError('Unknown signal: ' + String(signal));
+      error.code = 'ERR_UNKNOWN_SIGNAL';
+      throw error;
+    }
+    const reason = __process_kill(pid, number);
+    if (reason) {
+      const error = new Error('kill ' + reason);
+      error.errno = errnos[reason];
+      error.code = reason;
+      error.syscall = 'kill';
+      throw error;
+    }
+    return true;
+  };
   const base = EE.prototype;
   const isSignal = (name) => typeof name === 'string' && Object.prototype.hasOwnProperty.call(signals, name);
   const startWatching = (name) => {

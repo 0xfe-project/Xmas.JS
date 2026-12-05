@@ -21,7 +21,7 @@ fn finds_test_files_by_name_and_skips_node_modules() {
     ]);
     let names: Vec<String> = find_tests(&dir, &[])
         .iter()
-        .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().into_owned())
+        .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"))
         .collect();
     assert_eq!(names, ["a.test.ts", "c.spec.tsx", "sub/b_test.js"]);
     assert_eq!(find_tests(&dir, &["sub".into()]).len(), 1);
@@ -401,4 +401,32 @@ fn slicing_arrays_past_65536_elements_keeps_every_element() {
     let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
     assert!(r.error.is_none(), "{:?}", r.error);
     assert_eq!((r.pass, r.fail), (6, 0));
+}
+
+#[test]
+fn preload_modules_run_first_in_the_same_realm_and_in_order() {
+    let dir = tree(&[
+        ("setup/one.ts", "globalThis.order = ['one']; await Promise.resolve(); globalThis.fixture = { ready: true };"),
+        ("setup/two.js", "globalThis.order.push('two');"),
+        ("a.test.ts", "
+            test('the preloads ran before this file', () => {
+              expect((globalThis as any).order).toEqual(['one', 'two']);
+              expect((globalThis as any).fixture).toEqual({ ready: true });
+            });
+        "),
+    ]);
+    let options = Options {
+        preload: vec![dir.join("setup/one.ts"), dir.join("setup/two.js")],
+        ..Options::default()
+    };
+    let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[test]
+fn a_missing_preload_is_the_files_error() {
+    let dir = tree(&[("a.test.ts", "test('x', () => {});")]);
+    let options = Options { preload: vec![dir.join("nope.ts")], ..Options::default() };
+    let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
+    assert!(r.error.as_deref().unwrap_or("").contains("--preload"), "{:?}", r.error);
 }

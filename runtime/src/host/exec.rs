@@ -10,6 +10,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,8 +56,11 @@ pub enum Stdout {
 /// One running command.
 pub struct Running {
     child: Arc<Mutex<Child>>,
-    /// The child leads a process group of its own (unix only), so `kill` can reach what it started.
-    #[cfg_attr(not(unix), allow(dead_code))]
+    /// The operating system's id for the child: the pid fork gave it on unix, the process id
+    /// CreateProcess gave it on windows. Read once at start, so it stays readable after the exit.
+    pub pid: u32,
+    /// The child leads a process group of its own (on windows: is a shell whose tree `kill` ends),
+    /// so `kill` can reach what it started.
     group: bool,
     pub stdout: smol::channel::Receiver<Vec<u8>>,
     pub stderr: smol::channel::Receiver<Vec<u8>>,
@@ -65,6 +69,10 @@ pub struct Running {
     pub stdin: Option<smol::channel::Sender<Vec<u8>>>,
     /// One JSON message: `{"code":0,"signal":null}`, sent once the child is gone.
     pub status: smol::channel::Receiver<String>,
+    /// The signal [`Running::signal`] ended the child with, 0 for none. Windows has no signals to
+    /// read back off the exit status, so the status reports this one instead, as libuv does.
+    #[cfg_attr(unix, allow(dead_code))]
+    signaled: Arc<AtomicI32>,
 }
 
 impl Running {
@@ -90,7 +98,13 @@ impl Running {
         }
         #[cfg(not(unix))]
         {
-            let _ = number;
+            if number == 0 {
+                return Ok(());
+            }
+            // The watcher needs this lock to see the child go, so the exit it reports is this one.
+            if child.try_wait().map_err(|error| error.to_string())?.is_none() {
+                self.signaled.store(number, Ordering::SeqCst);
+            }
             child.kill().map_err(|error| error.to_string())
         }
     }
@@ -120,12 +134,25 @@ impl Running {
             }
             return Ok(());
         }
+        // The same on windows: TerminateProcess on cmd.exe leaves the command it started running,
+        // holding the pipes open, so the tree goes.
+        #[cfg(windows)]
+        if self.group && child.try_wait().map_err(|error| error.to_string())?.is_none() {
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         child.kill().map_err(|error| error.to_string())
     }
 }
 
 /// Everything a command said, for the calls that have to wait rather than listen.
 pub struct Captured {
+    /// The child's operating-system id, as [`Running::pid`].
+    pub pid: u32,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub status: String,
@@ -166,8 +193,10 @@ fn launch(
     stdout_where: Stdout,
     group: bool,
 ) -> Result<Running, String> {
-    let group = group && cfg!(unix);
+    // On windows there are no process groups; `group` there means `kill` takes the whole tree.
+    let group = group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_)));
     let mut child = start(recipe, cwd, env, stdin, stdout_where, group)?;
+    let pid = child.id();
 
     let (stdout_tx, stdout) = smol::channel::bounded(BACKLOG);
     let (stderr_tx, stderr) = smol::channel::bounded(BACKLOG);
@@ -190,15 +219,18 @@ fn launch(
     let stdin = child.stdin.take().map(feed);
 
     let child = Arc::new(Mutex::new(child));
-    watch(Arc::clone(&child), status_tx);
+    let signaled = Arc::new(AtomicI32::new(0));
+    watch(Arc::clone(&child), Arc::clone(&signaled), status_tx);
 
     Ok(Running {
         child,
+        pid,
         group,
         stdout,
         stderr,
         stdin,
         status,
+        signaled,
     })
 }
 
@@ -211,6 +243,7 @@ pub fn capture(
     input: Option<&[u8]>,
 ) -> Result<Captured, String> {
     let mut child = start(recipe, cwd, env, Stdin::Pipe, Stdout::Pipe, false)?;
+    let pid = child.id();
 
     let writing = child.stdin.take().map(|pipe| {
         let input = input.unwrap_or_default().to_vec();
@@ -248,9 +281,10 @@ pub fn capture(
     }
 
     Ok(Captured {
+        pid,
         stdout,
         stderr,
-        status: describe(status),
+        status: describe(status, 0),
     })
 }
 
@@ -357,10 +391,14 @@ fn describe_recipe(recipe: &Recipe<'_>) -> String {
 
 /// The platform's shell, one line of it.
 fn shell(command: &str) -> Command {
+    // What Node runs: `cmd.exe /d /s /c "<command>"`, the line handed over as written. Through
+    // `arg` it would be quoted for the C runtime's argv rules, which cmd.exe does not follow: every
+    // `"` inside came out as `\"`, and a quoted value no longer was one.
     #[cfg(windows)]
     let shell = {
-        let mut shell = Command::new("cmd");
-        shell.arg("/C").arg(command);
+        use std::os::windows::process::CommandExt;
+        let mut shell = Command::new("cmd.exe");
+        shell.raw_arg(format!("/d /s /c \"{command}\""));
         shell
     };
     #[cfg(not(windows))]
@@ -410,7 +448,7 @@ fn feed(mut pipe: std::process::ChildStdin) -> smol::channel::Sender<Vec<u8>> {
 }
 
 /// Poll the child until it is gone, then say how it went.
-fn watch(child: Arc<Mutex<Child>>, into: smol::channel::Sender<String>) {
+fn watch(child: Arc<Mutex<Child>>, signaled: Arc<AtomicI32>, into: smol::channel::Sender<String>) {
     std::thread::spawn(move || loop {
         let status = {
             let mut child = match child.lock() {
@@ -427,13 +465,21 @@ fn watch(child: Arc<Mutex<Child>>, into: smol::channel::Sender<String>) {
                 Err(_) => return,
             }
         };
-        let _ = into.send_blocking(describe(status));
+        let _ = into.send_blocking(describe(status, signaled.load(Ordering::SeqCst)));
         return;
     });
 }
 
 /// How the child ended, as JSON, because that is what crosses the pending channel as text.
-fn describe(status: std::process::ExitStatus) -> String {
+///
+/// `signaled` is the signal [`Running::signal`] sent, 0 for none; only windows reads it.
+fn describe(status: std::process::ExitStatus, signaled: i32) -> String {
+    #[cfg(not(unix))]
+    if signaled != 0 {
+        return format!("{{\"code\":null,\"signal\":{signaled}}}");
+    }
+    #[cfg(unix)]
+    let _ = signaled;
     let code = match status.code() {
         Some(code) => code.to_string(),
         None => "null".to_string(),

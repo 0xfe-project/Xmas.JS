@@ -62,10 +62,29 @@ fn signal_number(text: &str) -> Option<i32> {
     })
 }
 
+/// Windows has no signals, but Node still takes the names it lists in `os.constants.signals` there
+/// (each of them ends the child) and refuses any other.
 #[cfg(not(unix))]
 fn signal_number(text: &str) -> Option<i32> {
-    if text.is_empty() { return Some(15); }
-    Some(text.parse::<i32>().unwrap_or(9))
+    if text.is_empty() {
+        return Some(15);
+    }
+    if let Ok(number) = text.parse::<i32>() {
+        return Some(number);
+    }
+    let upper = text.to_uppercase();
+    let name = upper.strip_prefix("SIG").unwrap_or(&upper);
+    Some(match name {
+        "HUP" => 1,
+        "INT" => 2,
+        "ILL" => 4,
+        "FPE" => 8,
+        "KILL" => 9,
+        "SEGV" => 11,
+        "TERM" => 15,
+        "ABRT" => 22,
+        _ => return None,
+    })
 }
 
 #[derive(Default)]
@@ -126,8 +145,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match exec::spawn_with_stdout(recipe, cwd, &env, stdin, stdout) {
                         Ok(running) => {
+                            // The pid goes back as the call's answer: Node's `child.pid` is set by
+                            // the time spawn() returns, and callers use it on the next line.
+                            let pid = running.pid;
                             state.children.borrow_mut().insert(id as u64, running);
-                            Ok(Value::Undefined)
+                            Ok(Value::Float(f64::from(pid)))
                         }
                         Err(message) => Err(throw(scope, &message)),
                     }
@@ -341,7 +363,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         ));
                     }
                     let report = format!(
-                        "{{\"stdout\":\"{}\",\"stderr\":\"{}\",\"status\":{}}}",
+                        "{{\"pid\":{},\"stdout\":\"{}\",\"stderr\":\"{}\",\"status\":{}}}",
+                        captured.pid,
                         base64_encode(&captured.stdout),
                         base64_encode(&captured.stderr),
                         captured.status

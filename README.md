@@ -92,6 +92,13 @@ we love web standard, sadly Deno passed away this year.
 🪦 R.I.P. DENO
 
 
+### FFI (libc build)
+
+`xmas:ffi` is `bun:ffi`'s API over libffi: `dlopen`, `JSCallback`, `ptr`, `toArrayBuffer`, `CString`,
+`read`. It is in the **libc build** only (`xmas-libc-*` release assets, `cargo build --features libc`,
+`xmas --version` says `(libc)`); the default build leaves it, and libffi's C, out. See
+[runtime/docs/ffi.md](runtime/docs/ffi.md).
+
 ---
 
 ## Install

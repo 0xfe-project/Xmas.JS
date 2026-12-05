@@ -64,4 +64,6 @@ which is what they are for.
   the three that are implemented.
 - **No `detached`, no `input` option, no `uid`/`gid`.** Same reason as the signal one: they are
   process attributes that need the platform's own API.
-- **`pid` is always -1.** The id the caller sees is this runtime's, not the operating system's.
+- **`pid` is the operating system's.** It is set by the time `spawn()` returns (fork's pid on
+  unix, CreateProcess's process id on windows), as in Node; a failed spawn leaves it undefined.
+  `spawnSync` reports the pid its child ran as. `process.kill(child.pid, 0)` checks the child is alive.

@@ -14,9 +14,16 @@ use clap::{CommandFactory, Parser, Subcommand};
 use compact_str::CompactString;
 use xmas_runtime::package::{self, commands, Options};
 
+/// What `xmas --version` prints after the name: the libc build (the one with xmas:ffi) says so, so a
+/// binary tells which of the two release variants it is.
+#[cfg(feature = "libc")]
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (libc)");
+#[cfg(not(feature = "libc"))]
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Xmas.JS - A Modern System Scripting Runtime for the JavaScript Era
 #[derive(Parser)]
-#[command(name = "xmas", author, version, about, long_about = None)]
+#[command(name = "xmas", author, version = VERSION, about, long_about = None)]
 #[command(propagate_version = true)]
 struct Cli {
     /// Print verbose logs
@@ -136,6 +143,10 @@ enum Commands {
         /// Only run tests whose full name matches this regular expression
         #[arg(short = 't', long)]
         test_name_pattern: Option<String>,
+
+        /// Load this module before each test file, in the same realm (repeatable)
+        #[arg(long, value_name = "FILE")]
+        preload: Vec<PathBuf>,
     },
 
 /// Compile a module into a standalone executable
@@ -228,11 +239,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        Commands::Test { filters, timeout, bail, test_name_pattern } => {
+        Commands::Test { filters, timeout, bail, test_name_pattern, preload } => {
             let options = xmas_runtime::testrun::Options {
                 timeout_ms: timeout,
                 bail,
                 name_pattern: test_name_pattern,
+                preload,
             };
             let root = std::env::current_dir()?;
             if xmas_runtime::testrun::run(&root, &filters, &options) {

@@ -29,6 +29,13 @@ concurrency:
 # needs `working-directory: Xmas.JS`, without which it saves nothing. Each job has its own
 # cache-generation, because the generated key names only OS, arch and rustc: without it the test
 # and targets jobs on ubuntu would write and restore the same entry.
+#
+# Every Cargo command goes through mbx, never plain `cargo`, and mbx itself is pinned (`version`).
+# Since mbx 2.0, freshly compiled libraries, proc macros and build-script outputs in target/ are hard
+# links into mbx's read-only store on CI; mbx unlinks them before it recompiles, plain Cargo does not,
+# so a plain `cargo` step after an mbx step in the same target/ fails with `output file ... is not
+# writeable` as soon as it rebuilds one of them (it rebuilds libsqlite3-sys every time). Unpinned,
+# the action installs whatever mbx is latest, which is how 2.0 arrived here between two runs.
 jobs:
   test:
     name: test / ${{ matrix.os }}
@@ -36,30 +43,76 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Check out this repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: Xmas.JS
       - name: Check out the engine next door
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: 0xfe-project/quickjs-oxide
           path: quickjs-oxide
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
           cache: false
       - name: Set up mbx
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         with:
+          version: 2.0.0
           working-directory: Xmas.JS
           cache-generation: test-v1
       - name: Test
         working-directory: Xmas.JS
-        run: mbx test --workspace
+        run: mbx test --workspace --no-fail-fast
+
+  # The libc build (--features libc) is the one with xmas:ffi, and its tests call the platform's own
+  # C library, so they run on all three OSes: windows is where libffi is compiled with cl and ml64
+  # instead of configure and make, and where the C library is msvcrt. Only the FFI tests and the
+  # types check change with the feature; everything else is the default build's, tested above.
+  test-libc:
+    name: test libc / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v7
+        with:
+          path: Xmas.JS
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - name: Set up mbx
+        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        with:
+          version: 2.0.0
+          working-directory: Xmas.JS
+          cache-generation: test-libc-v1
+      - name: Test xmas:ffi
+        working-directory: Xmas.JS
+        shell: bash
+        run: mbx test -p xmas-runtime --features libc --test ffi --test types
+      - name: The libc build says so
+        working-directory: Xmas.JS
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Built by mbx, then run directly, so nothing but the program's own output is captured.
+          mbx build -q --features libc
+          version=$(target/debug/xmas --version)
+          echo "$version"
+          case "$version" in
+            *"(libc)") ;;
+            *) echo "::error::--version of the libc build does not say (libc): $version"; exit 1 ;;
+          esac
 
   targets:
     name: every target compiles / ${{ matrix.target }}
@@ -76,16 +129,16 @@ jobs:
             target: x86_64-pc-windows-msvc
     steps:
       - name: Check out this repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: Xmas.JS
       - name: Check out the engine next door
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           repository: 0xfe-project/quickjs-oxide
           path: quickjs-oxide
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           toolchain: stable
           target: ${{ matrix.target }}
@@ -94,6 +147,7 @@ jobs:
       - name: Set up mbx
         uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
         with:
+          version: 2.0.0
           working-directory: Xmas.JS
           cache-generation: targets-v1
       - name: Check ${{ matrix.target }}
@@ -105,4 +159,9 @@ jobs:
       - name: Clippy ${{ matrix.target }}
         working-directory: Xmas.JS
         shell: bash
-        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+        run: mbx clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+      # The libc build: xmas:ffi and its tests exist only with the feature.
+      - name: Clippy ${{ matrix.target }} (libc)
+        working-directory: Xmas.JS
+        shell: bash
+        run: mbx clippy --workspace --all-targets --target ${{ matrix.target }} --features xmas/libc -- -D warnings

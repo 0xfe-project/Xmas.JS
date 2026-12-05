@@ -1,0 +1,319 @@
+//! xmas:ffi, end to end against the C library every OS already has loaded.
+//!
+//! With the `ffi` feature (the libc build) the module is called for real: strlen, abs, qsort with
+//! a JSCallback comparator, the 64-bit integer rules, raw memory through ptr/toArrayBuffer/read,
+//! and the errors that must be TypeErrors instead of crashes. Without it, importing the module must
+//! say which build has it.
+
+use xmas_runtime::testkit::{Harness, text_of};
+
+/// Runs `body` as the body of a function in a module that imported xmas:ffi as `ffi` (and every
+/// export by name), and returns what it returned, as text.
+#[cfg(feature = "ffi")]
+fn run(h: &mut Harness, name: &str, body: &str) -> Result<String, String> {
+    let source = format!(
+        "import * as ffi from 'xmas:ffi';\n\
+         const {{ dlopen, linkSymbols, CFunction, FFIType, JSCallback, CString, ptr, toArrayBuffer, toBuffer, read, suffix }} = ffi;\n\
+         export const result = String((() => {{ {body} }})());\n"
+    );
+    let namespace = h.module(name, &source)?;
+    let value = h.property(&namespace, "result")?;
+    Ok(text_of(&value).unwrap_or_default())
+}
+
+#[cfg(not(feature = "ffi"))]
+#[test]
+fn without_the_feature_importing_says_which_build_has_it() {
+    let mut h = Harness::with_modules();
+    let namespace = h
+        .module(
+            "no-ffi.mjs",
+            "export const result = await import('xmas:ffi').then(
+               () => 'imported',
+               (error) => String(error && error.message || error));
+             export const bun = await import('bun:ffi').then(
+               () => 'imported',
+               (error) => String(error && error.message || error));",
+        )
+        .expect("the probe module runs");
+    let error = text_of(&h.property(&namespace, "result").unwrap()).unwrap();
+    assert!(error.contains("'xmas:ffi' is not in this build of xmas"), "{error}");
+    assert!(error.contains("libc build"), "{error}");
+    assert!(error.contains("docs/ffi.md"), "{error}");
+    let bun = text_of(&h.property(&namespace, "bun").unwrap()).unwrap();
+    assert!(bun.contains("'xmas:ffi'"), "{bun}");
+}
+
+#[cfg(feature = "ffi")]
+mod enabled {
+    use super::*;
+
+    /// The C library, as each OS names it.
+    const LIBC: &str = if cfg!(target_os = "linux") {
+        "libc.so.6"
+    } else if cfg!(target_os = "macos") {
+        "/usr/lib/libSystem.B.dylib"
+    } else {
+        // ucrtbase, not msvcrt: the legacy msvcrt.dll has no C99 strtof/strtoll/strtoull/llabs.
+        "ucrtbase.dll"
+    };
+
+    fn libc_run(name: &str, body: &str) -> String {
+        let mut h = Harness::with_modules();
+        let body = format!("const LIBC = {LIBC:?};\n{body}");
+        run(&mut h, name, &body).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    #[test]
+    fn strlen_and_abs() {
+        let out = libc_run(
+            "strlen.mjs",
+            "const lib = dlopen(LIBC, {
+               strlen: { args: ['cstring'], returns: 'usize' },
+               abs: { args: [FFIType.int], returns: FFIType.i32 },
+             });
+             const fromString = lib.symbols.strlen('hello');
+             const fromBuffer = lib.symbols.strlen(new TextEncoder().encode('four\\0tail'));
+             const negative = lib.symbols.abs(-42);
+             lib.close();
+             return JSON.stringify([typeof fromString, String(fromString), String(fromBuffer), negative]);",
+        );
+        assert_eq!(out, r#"["bigint","5","4",42]"#);
+    }
+
+    #[test]
+    fn suffix_names_the_platform() {
+        let out = libc_run("suffix.mjs", "return suffix;");
+        let expected = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        assert_eq!(out, expected);
+    }
+
+    #[test]
+    fn qsort_calls_back_into_js() {
+        let out = libc_run(
+            "qsort.mjs",
+            "const { symbols: { qsort }, close } = dlopen(LIBC, {
+               qsort: { args: ['ptr', 'usize', 'usize', 'function'], returns: 'void' },
+             });
+             let calls = 0;
+             const compare = new JSCallback((a, b) => {
+               calls++;
+               return read.i32(a) - read.i32(b);
+             }, { args: ['ptr', 'ptr'], returns: 'i32' });
+             const numbers = new Int32Array([5, -3, 99, 0, 12, 7, -40]);
+             const returned = qsort(numbers, numbers.length, 4, compare);
+             close();
+             compare.close();
+             return JSON.stringify([Array.from(numbers), returned === undefined, calls > 0, compare.ptr]);",
+        );
+        assert_eq!(out, r#"[[-40,-3,0,5,7,12,99],true,true,null]"#);
+    }
+
+    #[test]
+    fn a_callback_that_throws_makes_the_call_throw() {
+        let out = libc_run(
+            "qsort-throws.mjs",
+            "const { symbols: { qsort } } = dlopen(LIBC, {
+               qsort: { args: ['ptr', 'usize', 'usize', 'callback'], returns: 'void' },
+             });
+             let calls = 0;
+             const compare = new JSCallback(() => { calls++; throw new RangeError('no thanks'); },
+               { args: ['ptr', 'ptr'], returns: 'int' });
+             const numbers = new Int32Array([3, 2, 1, 0]);
+             try {
+               qsort(numbers, 4, 4, compare.ptr);
+               return 'did not throw';
+             } catch (error) {
+               return `${error.name}: ${error.message} after ${calls} call(s)`;
+             }",
+        );
+        assert_eq!(out, "RangeError: no thanks after 1 call(s)");
+    }
+
+    #[test]
+    fn link_symbols_and_cfunction_bind_a_pointer() {
+        // A JSCallback's pointer is a C function like any other: binding it and calling it is a
+        // C call that calls back into JS.
+        let out = libc_run(
+            "link.mjs",
+            "const twice = new JSCallback((x) => x * 2, { args: ['i32'], returns: 'i32' });
+             const lib = linkSymbols({ twice: { args: ['i32'], returns: 'i32', ptr: twice.ptr } });
+             const viaLink = lib.symbols.twice(21);
+             const fn = CFunction({ args: ['i32'], returns: 'i32', ptr: BigInt(twice.ptr) });
+             const viaCFunction = fn(50);
+             lib.close();
+             let closed;
+             try { lib.symbols.twice(1); } catch (error) { closed = error.message; }
+             return JSON.stringify([viaLink, viaCFunction, closed]);",
+        );
+        assert_eq!(
+            out,
+            r#"[42,100,"twice: the library this symbol came from is closed"]"#
+        );
+    }
+
+    #[test]
+    fn pointers_array_buffers_and_reads() {
+        let out = libc_run(
+            "memory.mjs",
+            "const { symbols: { malloc, free, memset, strcpy } } = dlopen(LIBC, {
+               malloc: { args: ['usize'], returns: 'ptr' },
+               free: { args: ['ptr'], returns: 'void' },
+               memset: { args: ['ptr', 'i32', 'usize'], returns: 'ptr' },
+               strcpy: { args: ['ptr', 'cstring'], returns: 'cstring' },
+             });
+             const block = malloc(16);
+             memset(block, 0x41, 16);
+             const view = new Uint8Array(toArrayBuffer(block, 0, 16));
+             const before = view[15];
+             view[0] = 0x7a;
+             view[3] = 0;
+             const written = read.u8(block, 0);
+             const text = new CString(block);
+             const sized = new CString(block, 1, 2);
+             // A write through C shows in the ArrayBuffer: same bytes, not a copy.
+             const copied = strcpy(block, 'xmas');
+             const after = String.fromCharCode(...new Uint8Array(toArrayBuffer(block, 0, 4)));
+             const nulTerminated = toArrayBuffer(block).byteLength;
+             const buffer = toBuffer(block, 1, 3).toString('latin1');
+             // ptr() of a view starts where the view starts, and memset writes into JS memory.
+             const mine = new Uint8Array(8);
+             const sub = mine.subarray(2);
+             memset(sub, 7, 3);
+             const offsetPtr = ptr(sub) - ptr(mine);
+             const dv = new DataView(mine.buffer, 4);
+             const viaDataView = ptr(dv) - ptr(mine);
+             memset(ptr(mine, 6), 9, 2);
+             const nullPtr = malloc(0) === null || true;
+             free(block);
+             return JSON.stringify([before, written, String(text), text.byteLength, String(sized),
+               copied, after, nulTerminated, buffer, Array.from(mine), offsetPtr, viaDataView,
+               typeof block, nullPtr]);",
+        );
+        assert_eq!(
+            out,
+            r#"[65,122,"zAA",3,"AA","xmas","xmas",4,"mas",[0,0,7,7,7,0,9,9],2,4,"number",true]"#
+        );
+    }
+
+    #[test]
+    fn sixty_four_bit_values() {
+        let out = libc_run(
+            "int64-values.mjs",
+            "const lib = dlopen(LIBC, {
+               strtoull: { args: ['cstring', 'ptr', 'i32'], returns: 'u64' },
+               strtoll: { args: ['cstring', 'ptr', 'i32'], returns: 'i64' },
+               llabs: { args: ['i64'], returns: 'i64_fast' },
+             });
+             const max = lib.symbols.strtoull('18446744073709551615', null, 10);
+             const small = lib.symbols.strtoll('-42', null, 10);
+             const fastSmall = lib.symbols.llabs(-7);
+             const fastBigNumberIn = lib.symbols.llabs(-9007199254740993n);
+             const fromBigIntArg = lib.symbols.llabs(-5n);
+             return JSON.stringify([String(max), typeof max, String(small), typeof small,
+               fastSmall, typeof fastSmall, String(fastBigNumberIn), typeof fastBigNumberIn,
+               fromBigIntArg]);",
+        );
+        assert_eq!(
+            out,
+            r#"["18446744073709551615","bigint","-42","bigint",7,"number","9007199254740993","bigint",5]"#
+        );
+    }
+
+    #[test]
+    fn mistakes_js_can_see_are_type_errors() {
+        let out = libc_run(
+            "mistakes.mjs",
+            "const { symbols: { abs, strlen } } = dlopen(LIBC, {
+               abs: { args: ['i32'], returns: 'i32' },
+               strlen: { args: ['ptr'], returns: 'usize' },
+             });
+             const caught = [];
+             const attempt = (f) => { try { f(); caught.push('no error'); } catch (e) { caught.push(`${e.name}: ${e.message}`); } };
+             attempt(() => abs());
+             attempt(() => abs(1, 2));
+             attempt(() => abs('12'));
+             attempt(() => abs(1n));
+             attempt(() => strlen('not a pointer'));
+             attempt(() => strlen(-1));
+             attempt(() => strlen(1.5));
+             attempt(() => dlopen(LIBC, { abs: { args: ['int128'], returns: 'i32' } }));
+             attempt(() => dlopen(LIBC, { abs: { args: ['napi_env'], returns: 'i32' } }));
+             attempt(() => new JSCallback(() => 0, { args: [], returns: 'i32', threadsafe: true }));
+             const closed = new JSCallback(() => 0, { args: [], returns: 'i32' });
+             closed.close();
+             attempt(() => linkSymbols({ f: { args: [], returns: 'i32', ptr: closed.ptr } }));
+             attempt(() => toArrayBuffer(null, 0, 4));
+             return caught.join('\\n');",
+        );
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 12, "{out}");
+        assert_eq!(lines[0], "TypeError: abs expects 1 argument(s), got 0");
+        assert_eq!(lines[1], "TypeError: abs expects 1 argument(s), got 2");
+        assert_eq!(lines[2], "TypeError: argument 0 (i32) must be a number, got a string");
+        assert_eq!(lines[3], "TypeError: argument 0 (i32) must be a number, got a BigInt");
+        assert!(lines[4].starts_with("TypeError: argument 0 (ptr) must be a pointer"), "{out}");
+        assert!(lines[5].starts_with("TypeError: argument 0 (ptr) must be a pointer"), "{out}");
+        assert!(lines[6].starts_with("TypeError: argument 0 (ptr) must be a pointer"), "{out}");
+        assert_eq!(lines[7], "TypeError: abs argument 0: unknown FFI type \"int128\"");
+        assert!(lines[8].starts_with("TypeError: abs argument 0: napi_env"), "{out}");
+        assert!(lines[9].starts_with("TypeError: threadsafe JSCallbacks are not supported"), "{out}");
+        assert_eq!(lines[10], "TypeError: f: linkSymbols needs a ptr for every symbol");
+        assert_eq!(lines[11], "TypeError: toArrayBuffer's ptr must be a non-null pointer");
+    }
+
+    #[test]
+    fn close_stops_every_symbol_and_errors_are_plain() {
+        let out = libc_run(
+            "close.mjs",
+            "const lib = dlopen(LIBC, { abs: { args: ['i32'], returns: 'i32' } });
+             const abs = lib.symbols.abs;
+             const before = abs(-1);
+             lib.close();
+             lib.close();
+             const caught = [];
+             try { abs(-1); } catch (e) { caught.push(`${e.name}: ${e.message}`); }
+             try { dlopen('/no/such/library.' + suffix, {}); } catch (e) { caught.push(e.name); }
+             try { dlopen(LIBC, { no_such_symbol_in_libc: { args: [], returns: 'void' } }); } catch (e) { caught.push(`${e.name}: ${e.message.split(':')[0]}`); }
+             return JSON.stringify([before, ...caught]);",
+        );
+        assert_eq!(
+            out,
+            r#"[1,"Error: abs: the library this symbol came from is closed","Error","Error: symbol \"no_such_symbol_in_libc\" not found"]"#
+        );
+    }
+
+    #[test]
+    fn floats_and_small_integers() {
+        let out = libc_run(
+            "floats.mjs",
+            "const lib = dlopen(LIBC, {
+               strtod: { args: ['cstring', 'ptr'], returns: 'f64' },
+               strtof: { args: ['cstring', 'ptr'], returns: 'f32' },
+               toupper: { args: ['i32'], returns: 'u8' },
+               isdigit: { args: ['i32'], returns: 'i32' },
+             });
+             const pass = new JSCallback((d, f, c, b, u) => d + f + c + (b ? 1 : 0) + u,
+               { args: ['f64', 'f32', 'i8', 'bool', 'u16'], returns: 'f64' });
+             const call = CFunction({ args: ['f64', 'f32', 'i8', 'bool', 'u16'], returns: 'f64', ptr: pass.ptr });
+             return JSON.stringify([lib.symbols.strtod('2.5', null), lib.symbols.strtof('0.25', null),
+               lib.symbols.toupper(97), lib.symbols.isdigit(55) !== 0, lib.symbols.isdigit(65) !== 0,
+               call(1.5, 0.5, -3, true, 65535)]);",
+        );
+        assert_eq!(out, "[2.5,0.25,65,true,false,65535]");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn kernel32() {
+        let out = libc_run(
+            "kernel32.mjs",
+            "const { symbols } = dlopen('kernel32.dll', {
+               GetCurrentProcessId: { args: [], returns: 'u32' },
+               lstrlenA: { args: ['cstring'], returns: 'i32' },
+             });
+             return JSON.stringify([symbols.GetCurrentProcessId() > 0, symbols.lstrlenA('kernel32')]);",
+        );
+        assert_eq!(out, "[true,8]");
+    }
+}

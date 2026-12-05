@@ -4,11 +4,16 @@ mod common;
 
 use common::tree;
 use xmas_runtime::host::Host;
+use xmas_runtime::host::console::Console;
 use xmas_runtime::testrun::{run_file, Options};
 
 fn run(files: &[(&str, &str)], entry: &str) -> xmas_runtime::testrun::FileResult {
     let dir = tree(files);
-    run_file(&dir.join(entry), &Options::default(), Host::capture())
+    let console = Console::capture();
+    let result = run_file(&dir.join(entry), &Options::default(), Host::with_console(console.clone()));
+    // What the run reported, failures included: the harness shows it for a test that fails.
+    print!("{}", console.take());
+    result
 }
 
 #[test]
@@ -212,7 +217,9 @@ fn path_win32_follows_windows_rules() {
           expect(win32.resolve('C:\\\\a', '..', 'b')).toBe('C:\\\\b');
           expect(win32.parse('\\\\\\\\nas\\\\share\\\\proj').root).toBe('\\\\\\\\nas\\\\share\\\\');
           expect(win32.basename('C:\\\\a\\\\b.txt', '.txt')).toBe('b');
-          expect(path.sep).toBe('/');
+          // The default is the platform's own, as in Node.
+          expect(path.sep).toBe(process.platform === 'win32' ? '\\\\' : '/');
+          expect(path.posix.sep).toBe('/');
         });
     ")], "a.test.ts");
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
@@ -267,7 +274,8 @@ fn fs_descriptors_stats_and_links_are_real() {
           expect(s.isDirectory()).toBe(true);
           for (const k of ['dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'size', 'blksize', 'blocks', 'atimeMs', 'mtimeMs', 'ctimeMs', 'birthtimeMs']) expect(typeof s[k]).toBe('number');
           expect(s.mtime instanceof Date).toBe(true);
-          expect(s.ino).toBeGreaterThan(0);
+          // Windows has a file index, but std does not hand it out yet: ino is 0 there, as in Deno.
+          if (process.platform !== 'win32') expect(s.ino).toBeGreaterThan(0);
           expect(constants.O_CREAT).toBeGreaterThan(0);
         });
         test('Dirent and FileHandle', async () => {
@@ -565,4 +573,39 @@ fn receive_message_on_port_takes_the_waiting_message_synchronously() {
         });
     ")], "a.test.ts");
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[test]
+fn process_kill_with_signal_0_tells_whether_a_pid_is_alive() {
+    let r = run(&[("a.test.ts", "
+        import { spawn } from 'node:child_process';
+        import { kill } from 'node:process';
+        const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+        test('this process exists', () => {
+          expect(process.kill(process.pid, 0)).toBe(true);
+          expect(kill).toBe(process.kill);
+          expect(alive(process.pid)).toBe(true);
+        });
+        test('a pid nobody has throws ESRCH', () => {
+          let error: any;
+          try { process.kill(2147483646, 0); } catch (e) { error = e; }
+          expect(error.code).toBe('ESRCH');
+          expect(error.syscall).toBe('kill');
+          expect(alive(2147483646)).toBe(false);
+        });
+        test('a child is alive until it is killed by pid and reaped', async () => {
+          const child = spawn('sleep', ['30']);
+          await new Promise((resolve) => child.on('spawn', resolve));
+          expect(alive(child.pid!)).toBe(true);
+          const closed = new Promise((resolve) => child.on('close', resolve));
+          expect(process.kill(child.pid!, 'SIGTERM')).toBe(true);
+          await closed;
+          expect(alive(child.pid!)).toBe(false);
+        });
+        test('bad arguments throw TypeErrors', () => {
+          expect(() => process.kill('1' as any, 0)).toThrow(TypeError);
+          expect(() => process.kill(process.pid, 'SIGNOPE' as any)).toThrow(TypeError);
+        });
+    ")], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (4, 0), "{:?}", r.error);
 }
