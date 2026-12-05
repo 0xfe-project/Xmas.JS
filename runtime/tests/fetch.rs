@@ -226,11 +226,26 @@ fn fetch_aborts_a_request_that_is_still_waiting() {
     // A server that accepts and never answers.
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
+    // The abort may land before the client has connected (a slow runner), and then nothing ever
+    // arrives: wait for a connection only so long, or joining this thread would hang the test.
+    listener.set_nonblocking(true).expect("nonblocking");
     let server = std::thread::spawn(move || {
-        let (mut socket, _) = listener.accept().expect("accept");
-        let mut buffer = [0u8; 1024];
-        let _ = socket.read(&mut buffer);
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut socket, _)) => {
+                    socket.set_nonblocking(false).expect("blocking");
+                    let mut buffer = [0u8; 1024];
+                    let _ = socket.read(&mut buffer);
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    return;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        }
     });
 
     let mut h = Harness::with_modules();
