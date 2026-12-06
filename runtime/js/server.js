@@ -23,7 +23,7 @@
   // called Bun-style, fetch(request, server, ctx). Bun's serve options have no env, so an app that
   // gives one is asking for the Workers shape, and the server object is still what serve() returns.
   function site() {
-    return { handler: null, env: null, websocket: null, socketData: new Map(), server: null };
+    return { handler: null, env: null, websocket: null, socketData: new Map(), sockets: new Set(), server: null };
   }
 
   // Servers serve() bound on its own, by the id the native side knows them by.
@@ -309,6 +309,7 @@
   // handlers can read and write raw.data where the handlers expect it.
   function makeRawSocket(on, socket, id) {
     const socketData = on.socketData;
+    on.sockets.add(socket);
     const raw = {
       get data() {
         return socketData.get(id);
@@ -329,10 +330,11 @@
       if (handlers === null || typeof handlers.message !== 'function') return;
       handlers.message(raw, event.data);
     });
-    socket.addEventListener('close', () => {
+    socket.addEventListener('close', (event) => {
+      on.sockets.delete(socket);
       const handlers = on.websocket;
       if (handlers !== null && typeof handlers.close === 'function') {
-        handlers.close(raw);
+        handlers.close(raw, event.code, event.reason);
       }
       socketData.delete(id);
     });
@@ -379,6 +381,11 @@
   const hosted = site();
   hosted.server = serverFor(hosted);
   hosted.server.stop = function (closeActiveConnections) {
+    if (closeActiveConnections === true) {
+      for (const socket of Array.from(hosted.sockets)) {
+        socket.close(1001, 'Server shutting down');
+      }
+    }
     __serve_stop();
   };
   Object.defineProperty(hosted.server, 'port', {
@@ -415,9 +422,12 @@
     server.port = bound;
     server.hostname = host;
     server.url = typeof URL === 'function' ? new URL(href) : href;
-    // Resolves once the listener is closed and the port can be bound again. Connections already
-    // open are not cut: they finish what they are doing (closeActiveConnections is not honoured).
     server.stop = function (closeActiveConnections) {
+      if (closeActiveConnections === true) {
+        for (const socket of Array.from(on.sockets)) {
+          socket.close(1001, 'Server shutting down');
+        }
+      }
       if (stopping === null) {
         stopping = __serve_close(id).then(() => {
           sites.delete(id);

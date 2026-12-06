@@ -231,6 +231,15 @@ impl State {
         (id, accept)
     }
 
+    /// Register an outbound client socket and return its id, realm handle, and frame-loop pipes.
+    pub fn open_client_ws(&self) -> (u64, Rc<Ws>, Pipes) {
+        let id = self.next_ws.get();
+        self.next_ws.set(id + 1);
+        let (ws, pipes) = Ws::new(String::new());
+        self.ws.borrow_mut().insert(id, Rc::clone(&ws));
+        (id, ws, pipes)
+    }
+
     /// The socket and its frame-loop ends for this handshake, once the connection has upgraded.
     pub fn take_ws(&self, key: &str) -> Option<(Rc<Ws>, Pipes)> {
         let id = self.ws_keys.borrow_mut().remove(key)?;

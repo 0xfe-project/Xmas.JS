@@ -395,12 +395,12 @@ impl Driver {
             // Only a ref'd timer keeps the loop alive; an unref'd one still fires on time while
             // something else does, so every wait below also ends at the next deadline.
             let deadline = self.host.timers.next_deadline();
-            if self.host.timers.has_ref() {
+            if self.host.bridge.has_work() {
+                // A listed socket or WS client is not idle: wait for its next event, a timer, or host work.
+                future::or(self.host.bridge.wait(&self.host.pending), until(deadline)).await;
+            } else if self.host.timers.has_ref() {
                 // A signal or a finished host job is not kept waiting for the timer.
                 future::or(until(deadline), self.host.pending.wait()).await;
-            } else if self.host.bridge.has_work() {
-                // A listed socket is not idle: wait for its next byte, or for host work to land.
-                future::or(self.host.bridge.wait(&self.host.pending), until(deadline)).await;
             } else if self.host.pending.outstanding() > 0 {
                 // No timers, no sockets, but host work is still in flight: wait for it to report back.
                 future::or(self.host.pending.wait(), until(deadline)).await;
@@ -422,7 +422,12 @@ impl Driver {
                 continue;
             }
             let deadline = self.host.timers.next_deadline();
-            if self.host.timers.has_ref() {
+            if self.host.bridge.has_work() {
+                smol::block_on(future::or(
+                    self.host.bridge.wait(&self.host.pending),
+                    until(deadline),
+                ));
+            } else if self.host.timers.has_ref() {
                 if let Some(when) = deadline {
                     let wait = when.saturating_duration_since(Instant::now());
                     if wait > Duration::ZERO {
@@ -436,11 +441,6 @@ impl Driver {
                         ));
                     }
                 }
-            } else if self.host.bridge.has_work() {
-                smol::block_on(future::or(
-                    self.host.bridge.wait(&self.host.pending),
-                    until(deadline),
-                ));
             } else if self.host.pending.outstanding() > 0 {
                 match deadline {
                     None => self.host.pending.wait_blocking(),
@@ -485,24 +485,20 @@ impl Driver {
                 continue;
             }
 
-            let (deadline, pending) = {
+            let (deadline, pending, bridge, has_bridge) = {
                 let driver = realm.borrow();
-                (driver.host.timers.next_deadline(), driver.host.pending.clone())
+                (
+                    driver.host.timers.next_deadline(),
+                    driver.host.pending.clone(),
+                    driver.host.bridge.clone(),
+                    driver.host.bridge.has_work(),
+                )
             };
-            future::or(
-                async move {
-                    match deadline {
-                        Some(when) => {
-                            let wait = when.saturating_duration_since(Instant::now());
-                            smol::Timer::after(wait).await;
-                        }
-                        // No timer to wait for: only a notify or a settled job can wake us.
-                        None => smol::future::pending::<()>().await,
-                    }
-                },
-                async move { pending.wait().await },
-            )
-            .await;
+            if has_bridge {
+                future::or(bridge.wait(&pending), until(deadline)).await;
+            } else {
+                future::or(until(deadline), async move { pending.wait().await }).await;
+            }
         }
     }
 

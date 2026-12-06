@@ -153,8 +153,10 @@ function registerServer(): Server {
         },
     });
 }
-// @ts-expect-error: there is no WebSocket client constructor
-new WebSocket("wss://example.com");
+const clientSocket: WebSocket = new WebSocket("wss://example.com");
+const clientReadyState: 0 | 1 | 2 | 3 = clientSocket.readyState;
+const openState: 1 = WebSocket.OPEN;
+void [clientReadyState, openState];
 
 // ---- sockets
 async function useSockets() {

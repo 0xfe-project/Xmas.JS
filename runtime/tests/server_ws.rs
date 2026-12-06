@@ -306,3 +306,173 @@ fn a_request_that_is_not_an_upgrade_is_still_http() {
     assert!(text.starts_with("HTTP/1.1 200"), "{text}");
     assert!(text.ends_with("still http"), "{text}");
 }
+
+fn run_client_script(script: &str) -> String {
+    let mut harness = xmas_runtime::testkit::Harness::with_modules();
+    let promise = harness
+        .eval(script)
+        .unwrap_or_else(|e| panic!("eval failed: {e}"));
+    smol::block_on(harness.settle(promise)).expect("script settled");
+    harness.expect_text("globalThis.__result")
+}
+
+#[test]
+fn client_websocket_echo_headers_subprotocol_and_close_reason() {
+    const SERVER_SCRIPT: &str = r#"
+import { serve } from 'xmas:server';
+import { upgradeWebSocket } from 'xmas:websocket';
+serve(function (request) {
+  if (request.url.endsWith('/seen')) {
+    return new Response(request.headers.get('x-client-token') || '');
+  }
+  const { socket, response } = upgradeWebSocket(request);
+  const token = request.headers.get('x-client-token') || '';
+  const proto = request.headers.get('sec-websocket-protocol') || '';
+  if (proto) response.headers.set('sec-websocket-protocol', proto.split(',')[0].trim());
+  socket.onmessage = function (event) {
+    if (typeof event.data === 'string') {
+      if (event.data === 'close-me') {
+        socket.close(4001, 'bye utf8 \u2713');
+      } else {
+        socket.send(token + '|' + event.data);
+      }
+    } else {
+      socket.send(event.data);
+    }
+  };
+  return response;
+});
+"#;
+    let server = start(SERVER_SCRIPT);
+    let url = format!("ws://{}/ws", server.addr());
+    let script = format!(
+        r#"
+(async () => {{
+  const events = [];
+  const seenBinary = [];
+  if (WebSocket.CONNECTING !== 0 || WebSocket.OPEN !== 1 || WebSocket.CLOSING !== 2 || WebSocket.CLOSED !== 3) {{
+    throw new Error('missing static WebSocket state constants');
+  }}
+  await new Promise((resolve, reject) => {{
+    const ws = new WebSocket({url:?}, {{
+      protocols: ['chat', 'superchat'],
+      headers: {{ 'x-client-token': 'secret-42' }},
+    }});
+    ws.onopen = () => {{
+      events.push('open:' + ws.readyState + ':' + ws.protocol);
+      ws.send('hello');
+      ws.send(new Uint8Array([9, 8, 7]));
+    }};
+    ws.onmessage = (event) => {{
+      if (typeof event.data === 'string') {{
+        events.push('text:' + event.data);
+        ws.send('close-me');
+      }} else {{
+        seenBinary.push(...new Uint8Array(event.data));
+      }}
+    }};
+    ws.onerror = (event) => reject(new Error('unexpected error: ' + event.message));
+    ws.onclose = (event) => {{
+      events.push('close:' + event.code + ':' + event.reason + ':' + event.wasClean + ':' + ws.readyState);
+      resolve();
+    }};
+  }});
+  globalThis.__result = JSON.stringify({{ events, seenBinary }});
+}})();
+"#
+    );
+    let result = run_client_script(&script);
+    assert_eq!(
+        result,
+        r#"{"events":["open:1:chat","text:secret-42|hello","close:4001:bye utf8 ✓:true:3"],"seenBinary":[9,8,7]}"#,
+    );
+}
+
+#[test]
+fn in_process_server_and_client_websocket_with_refd_timer_and_stop_true() {
+    let script = r#"
+(async () => {
+  const { serve } = await import('xmas:server');
+  const received = [];
+  let serverClosed = false;
+  let resolveServerClosed;
+  const serverClosedPromise = new Promise((resolve) => {
+    resolveServerClosed = resolve;
+  });
+  const server = serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    fetch(req, srv) {
+      if (srv.upgrade(req, { data: { role: 'client' } })) return undefined;
+      return new Response('ok');
+    },
+    websocket: {
+      message(ws, msg) {
+        received.push(String(msg));
+        ws.send('pong:' + msg);
+      },
+      close() {
+        serverClosed = true;
+        resolveServerClosed();
+      },
+    },
+  });
+  // Keep a ref'd timer active: driver must still service bridge I/O without waiting for the timer.
+  const keepAlive = setInterval(() => {}, 2000);
+  try {
+    const client = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+    const closedPromise = new Promise((resolve) => {
+      client.onclose = (event) => resolve(event);
+    });
+    const pong = await new Promise((resolve, reject) => {
+      client.onopen = () => client.send('ping');
+      client.onmessage = (event) => resolve(event.data);
+      client.onerror = (event) => reject(new Error(event.message));
+    });
+    await server.stop(true);
+    const [closeEvent] = await Promise.all([closedPromise, serverClosedPromise]);
+    globalThis.__result = JSON.stringify({
+      pong,
+      received,
+      serverClosed,
+      closeCode: closeEvent.code,
+    });
+  } finally {
+    clearInterval(keepAlive);
+  }
+})();
+"#;
+    let result = run_client_script(script);
+    assert_eq!(
+        result,
+        r#"{"pong":"pong:ping","received":["ping"],"serverClosed":true,"closeCode":1001}"#,
+    );
+}
+
+#[test]
+fn client_websocket_refused_upgrade_emits_error_and_unclean_close() {
+    const PLAIN_HTTP: &str = r#"
+import { serve } from 'xmas:server';
+serve(() => new Response('nope', { status: 404 }));
+"#;
+    let server = start(PLAIN_HTTP);
+    let url = format!("ws://{}/missing", server.addr());
+    let script = format!(
+        r#"
+(async () => {{
+  const seen = [];
+  await new Promise((resolve) => {{
+    const ws = new WebSocket({url:?});
+    ws.onerror = (event) => seen.push('error:' + Boolean(event.message));
+    ws.onclose = (event) => {{
+      seen.push('close:' + event.code + ':' + event.wasClean + ':' + ws.readyState);
+      resolve();
+    }};
+  }});
+  globalThis.__result = JSON.stringify(seen);
+}})();
+"#
+    );
+    let result = run_client_script(&script);
+    assert_eq!(result, r#"["error:true","close:1006:false:3"]"#);
+}
