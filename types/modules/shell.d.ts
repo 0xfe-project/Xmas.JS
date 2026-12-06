@@ -57,6 +57,8 @@ declare module "xmas:shell" {
         preferLocal?: boolean;
         /** Default standard input for every command of this preset. */
         input?: ProcessInput;
+        /** Abort signal that terminates the running command when aborted. */
+        signal?: AbortSignal;
         /** How interpolated values are quoted. Default: {@link quote}. */
         quote?: (value: unknown) => string;
         /**
@@ -73,39 +75,40 @@ declare module "xmas:shell" {
         readonly text: string;
     }
 
-    /**
-     * `$`: a tagged template that runs one shell line, and a preset at the same time.
-     *
-     * Interpolated values are quoted for the shell (each becomes one word; arrays are `String()`ed,
-     * not split into words); a `ProcessOutput` contributes its stdout minus the trailing newline.
-     */
-    export interface Shell {
-        /** Run the line. Nothing starts until the returned ProcessPromise is awaited or `.then`ed. */
-        (pieces: TemplateStringsArray, ...values: unknown[]): ProcessPromise;
-        /** A new `$` with these settings over this one's; this one is unchanged. */
-        (options: Options): Shell;
         /**
-         * The same line, run to its end before this returns. Blocks the realm thread (timers, servers
-         * and other tasks stop for the length of the command). `timeout` is not applied.
+         * `$`: a tagged template that runs one shell line, and a preset at the same time.
+         *
+         * Interpolated values are quoted for the shell (each array item is quoted individually and
+         * joined with spaces); a `ProcessOutput` contributes its stdout minus the trailing newline.
          */
-        sync(pieces: TemplateStringsArray, ...values: unknown[]): ProcessOutput;
-        /** Put `value` into the line unquoted. */
-        raw(value: unknown): RawValue;
+        export interface Shell {
+            /** Run the line. Nothing starts until the returned ProcessPromise is awaited or `.then`ed. */
+            (pieces: TemplateStringsArray, ...values: unknown[]): ProcessPromise;
+            /** A new `$` with these settings over this one's; this one is unchanged. */
+            (options: Options): Shell;
+            /**
+             * The same line, run to its end before this returns. Blocks the realm thread (timers, servers
+             * and other tasks stop for the length of the command). `timeout` is not applied.
+             */
+            sync(pieces: TemplateStringsArray, ...values: unknown[]): ProcessOutput;
+            /** Put `value` into the line unquoted. */
+            raw(value: unknown): RawValue;
 
-        cwd: string | null;
-        env: Record<string, string | undefined>;
-        verbose: boolean;
-        quiet: boolean;
-        nothrow: boolean;
-        /** Milliseconds; see {@link Options.timeout}. */
-        timeout: number | undefined;
-        prefix: string;
-        postfix: string;
-        preferLocal: boolean;
-        /** Accepted and ignored. */
-        halt: boolean;
-        input: ProcessInput | undefined;
-        quote: (value: unknown) => string;
+            cwd: string | null;
+            env: Record<string, string | undefined>;
+            verbose: boolean;
+            quiet: boolean;
+            nothrow: boolean;
+            /** Milliseconds; see {@link Options.timeout}. */
+            timeout: number | undefined;
+            prefix: string;
+            postfix: string;
+            preferLocal: boolean;
+            /** Accepted and ignored. */
+            halt: boolean;
+            input: ProcessInput | undefined;
+            signal: AbortSignal | undefined;
+            quote: (value: unknown) => string;
         /** Recorded only: the platform shell runs every line regardless. */
         shell: string;
 
@@ -135,6 +138,12 @@ declare module "xmas:shell" {
         readonly message: string;
         /** stdout. */
         toString(): string;
+        /** Split stdout into lines (dropping a trailing empty line after a final delimiter). */
+        lines(delimiter?: string): string[];
+        /** Parse stdout as JSON. */
+        json<T = unknown>(): T;
+        /** Decode stdout using the given encoding (defaults to stdout as UTF-8). */
+        text(encoding?: BufferEncoding): string;
     }
 
     /** Thrown (rejected with) when a command exits non-zero, is killed, or times out. */

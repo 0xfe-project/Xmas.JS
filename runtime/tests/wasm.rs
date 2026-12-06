@@ -446,6 +446,19 @@ fn instantiate_of_a_module_alone_gives_the_instance() {
     assert_eq!(settled(&source), "resolved:true");
 }
 
+#[test]
+fn instantiate_of_a_module_with_imports_gives_the_instance() {
+    let source = script(
+        "(function () {
+            var m = new WebAssembly.Module(new Uint8Array(BYTES));
+            return WebAssembly.instantiate(m, {})
+                .then(function (i) { return i instanceof WebAssembly.Instance && i.exports.add(2, 3) === 5; });
+        })()",
+        ADD,
+    );
+    assert_eq!(settled(&source), "resolved:true");
+}
+
 /// A module with one immutable i32 global exported as `c`.
 const CONST: &str = "[0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,0x06,0x06,0x01,0x7f,0x00,0x41,0x2a,0x0b,0x07,0x05,0x01,0x01,0x63,0x03,0x00]";
 

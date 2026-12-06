@@ -654,7 +654,7 @@
       const body =
         this._chunks.length === 0 ? undefined : this._chunks.length === 1 ? this._chunks[0] : concat(this._chunks);
       try {
-        const init = { method: this.method, headers, body };
+        const init = { method: this.method, headers, body, redirect: 'manual' };
         const tls = tlsWire(this._options);
         const answer =
           tls === undefined ? await globalThis.fetch(url, init) : await globalThis.__fetch_tls(url, init, tls);
@@ -694,7 +694,7 @@
   }
 
   // The TLS options of an https request, in the shape __fetch_tls takes: NUL-joined ca, insecure,
-  // cert, key. undefined when there are none, so the request uses the shared client and its pool.
+  // cert, key, servername. undefined when there are none, so the request uses the shared client and its pool.
   // An agent's options count as well, the way Node reads them, under the request's own.
   function tlsWire(options) {
     if (options.protocol !== 'https:') return undefined;
@@ -706,8 +706,10 @@
     const insecure = pick('rejectUnauthorized') === false;
     const cert = pemText(pick('cert'), 'cert');
     const key = pemText(pick('key'), 'key');
-    if (ca === undefined && !insecure && cert === undefined && key === undefined) return undefined;
-    return [ca ?? '', insecure ? '1' : '', cert ?? '', key ?? ''].join(SEP);
+    const rawSni = pick('servername');
+    const servername = typeof rawSni === 'string' && rawSni !== '' ? rawSni : undefined;
+    if (ca === undefined && !insecure && cert === undefined && key === undefined && servername === undefined) return undefined;
+    return [ca ?? '', insecure ? '1' : '', cert ?? '', key ?? '', servername ?? ''].join(SEP);
   }
 
   function concat(chunks) {

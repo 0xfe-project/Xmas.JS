@@ -792,3 +792,63 @@ fn prefer_local_puts_node_modules_bin_on_the_inherited_path() {
     run(&mut h, "done");
     assert_eq!(h.expect_text("String(globalThis.result)"), "ok");
 }
+
+#[test]
+fn process_output_helpers_and_array_interpolation() {
+    let mut h = harness();
+    h.eval(
+        r#"(async () => {
+            const args = ['a', 'b c'];
+            const echoed = await $`printf '%s\n' ${args}`;
+            const jsoned = await $`printf '{"k":1}'`;
+            globalThis.result = JSON.stringify({
+                lines: echoed.lines(),
+                json: jsoned.json(),
+                text: jsoned.text('utf8'),
+            });
+            globalThis.done = 'yes';
+        })()"#,
+    )
+    .expect("eval");
+    run(&mut h, "done");
+    assert_eq!(
+        h.expect_text("String(globalThis.result)"),
+        r#"{"lines":["a","b c"],"json":{"k":1},"text":"{\"k\":1}"}"#
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn abort_signal_and_timeout_with_background_descendant() {
+    let mut h = harness();
+    let dir = std::env::temp_dir().join(format!("xmas-exec-bg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bg_pid_file = dir.join("bg.pid");
+    let pid_path = bg_pid_file.to_string_lossy().into_owned();
+    h.eval(&format!(
+        r#"(async () => {{
+            const ac = new AbortController();
+            setTimeout(() => ac.abort(new Error('stopped')), 30);
+            let abortMsg = '';
+            try {{
+                await $({{ signal: ac.signal }})`sleep 10`;
+            }} catch (e) {{
+                abortMsg = e.message;
+            }}
+            const out = await $`sh -c 'sleep 30 & echo $! > "{pid_path}"; echo ok'`.timeout('150ms');
+            globalThis.result = JSON.stringify({{ abortMsg, out: out.stdout.trim() }});
+            globalThis.done = 'yes';
+        }})()"#
+    ))
+    .expect("eval");
+    run(&mut h, "done");
+    assert_eq!(
+        h.expect_text("String(globalThis.result)"),
+        r#"{"abortMsg":"stopped","out":"ok"}"#
+    );
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let bg_pid: i32 = std::fs::read_to_string(&bg_pid_file).unwrap().trim().parse().unwrap();
+    let alive = unsafe { libc::kill(bg_pid, 0) } == 0;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!alive, "background descendant {bg_pid} should have been killed");
+}

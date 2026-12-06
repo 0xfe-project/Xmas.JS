@@ -229,7 +229,9 @@
             socket._remoteEnd();
             return;
           }
-          socket.push(chunk);
+          if (socket.push(chunk) && !socket._gone && !socket._eof) {
+            socket._pump();
+          }
         }, (error) => {
           socket._pulling = false;
           if (socket._gone) return;

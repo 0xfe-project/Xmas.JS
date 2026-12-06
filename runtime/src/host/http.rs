@@ -15,12 +15,55 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustls::ClientConfig as TlsClient;
 use rustls::RootCertStore;
-use trillium_client::ResponseBody;
-use trillium_client::{Client, Method};
+use trillium_client::{Client, ConnExt, Connector, KnownHeaderName, Method, ResponseBody, Url};
 use trillium_rustls::RustlsConfig;
 use trillium_smol::ClientConfig as TcpClient;
 
 use crate::host::tls::{self, ClientOptions};
+
+/// A TCP connector that dials `dial_host` while letting `RustlsConfig` verify TLS against the
+/// URL's SNI host name.
+#[derive(Clone, Debug)]
+struct PinnedTcp {
+    inner: TcpClient,
+    dial_host: String,
+}
+
+impl Connector for PinnedTcp {
+    type Runtime = <TcpClient as Connector>::Runtime;
+    type Transport = <TcpClient as Connector>::Transport;
+    type Udp = <TcpClient as Connector>::Udp;
+
+    fn runtime(&self) -> Self::Runtime {
+        self.inner.runtime()
+    }
+
+    fn resolve(
+        &self,
+        host: &str,
+        port: u16,
+    ) -> impl std::future::Future<Output = std::io::Result<Vec<std::net::SocketAddr>>> + Send {
+        self.inner.resolve(host, port)
+    }
+
+    fn connect(
+        &self,
+        url: &Url,
+    ) -> impl std::future::Future<Output = std::io::Result<Self::Transport>> + Send {
+        let dial_host = self.dial_host.clone();
+        let inner = self.inner;
+        let mut target = url.clone();
+        async move {
+            target.set_host(Some(&dial_host)).map_err(|error| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("invalid dial host {dial_host:?}: {error}"),
+                )
+            })?;
+            inner.connect(&target).await
+        }
+    }
+}
 
 /// How many redirects fetch follows before giving up, the same limit the web platform sets.
 const MAX_REDIRECTS: usize = 20;
@@ -137,8 +180,23 @@ fn tls() -> Arc<TlsClient> {
     )
 }
 
+fn base_tls(options: &ClientOptions) -> Result<Arc<TlsClient>, String> {
+    if options.ca.is_none() && !options.insecure && options.cert.is_none() && options.key.is_none() {
+        Ok(tls())
+    } else {
+        tls::client_config(options)
+    }
+}
+
 fn client(options: &ClientOptions) -> Result<Client, String> {
-    if options.is_default() {
+    let key = ClientOptions {
+        ca: options.ca.clone(),
+        insecure: options.insecure,
+        cert: options.cert.clone(),
+        key: options.key.clone(),
+        servername: None,
+    };
+    if key.is_default() {
         return Ok(CLIENT.with(|slot| {
             slot.borrow_mut()
                 .get_or_insert_with(|| {
@@ -150,15 +208,25 @@ fn client(options: &ClientOptions) -> Result<Client, String> {
                 .clone()
         }));
     }
-    if let Some(client) = CUSTOM.with(|clients| clients.borrow().get(options).cloned()) {
+    if let Some(client) = CUSTOM.with(|clients| clients.borrow().get(&key).cloned()) {
         return Ok(client);
     }
     let client = Client::new(RustlsConfig::new(
-        tls::client_config(options)?,
+        tls::client_config(&key)?,
         TcpClient::default().with_nodelay(true),
     ));
-    CUSTOM.with(|clients| clients.borrow_mut().insert(options.clone(), client.clone()));
+    CUSTOM.with(|clients| clients.borrow_mut().insert(key, client.clone()));
     Ok(client)
+}
+
+fn pinned_client(options: &ClientOptions, dial_host: String) -> Result<Client, String> {
+    Ok(Client::new(RustlsConfig::new(
+        base_tls(options)?,
+        PinnedTcp {
+            inner: TcpClient::default().with_nodelay(true),
+            dial_host,
+        },
+    )))
 }
 
 /// How `send` reacts when an endpoint returns a 3xx redirect status.
@@ -205,7 +273,42 @@ pub async fn send(
             url::Url::parse(&url).map_err(|error| format!("Failed to parse URL: {error}"))?;
         let method_value =
             Method::try_from(method.as_str()).map_err(|_| format!("Invalid method {method}"))?;
-        let mut conn = client(&request.tls)?.build_conn(method_value, parsed.clone());
+        let (connect_url, active_client, original_host_header) =
+            if let Some(sni) = request.tls.servername.as_deref()
+                && parsed.scheme() == "https"
+                && parsed.host_str() != Some(sni)
+            {
+                let dial_host = parsed
+                    .host_str()
+                    .ok_or_else(|| format!("Failed to parse URL: missing host in {url}"))?
+                    .to_string();
+                let mut sni_url = parsed.clone();
+                sni_url
+                    .set_host(Some(sni))
+                    .map_err(|error| format!("Invalid servername {sni:?}: {error}"))?;
+                let original_host = if headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+                {
+                    None
+                } else {
+                    Some(match parsed.port() {
+                        Some(port) => format!("{dial_host}:{port}"),
+                        None => dial_host.clone(),
+                    })
+                };
+                (
+                    sni_url,
+                    pinned_client(&request.tls, dial_host)?,
+                    original_host,
+                )
+            } else {
+                (parsed.clone(), client(&request.tls)?, None)
+            };
+        let mut conn = active_client.build_conn(method_value, connect_url);
+        if let Some(host_value) = original_host_header {
+            conn = conn.with_request_header("host", host_value);
+        }
         for (name, value) in &headers {
             conn = conn.with_request_header(name.clone(), value.clone());
         }
@@ -258,6 +361,12 @@ pub async fn send(
                     continue;
                 }
             }
+        }
+
+        let content_length = conn.response_headers().content_length();
+        if content_length.is_none() || content_length.is_some_and(|len| len > 64 * 1024) {
+            ConnExt::response_headers_mut(&mut conn)
+                .insert(KnownHeaderName::Connection, "close");
         }
 
         let encoding = Encoding::of(&response_headers);

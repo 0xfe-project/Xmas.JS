@@ -188,3 +188,26 @@ fn sqlite_busy_code_surfaces() {
     let value = h.property(&ns, "out").unwrap();
     assert_eq!(text_of(&value).unwrap(), "SQLITE_BUSY");
 }
+
+#[test]
+fn extended_constraint_code_and_rebuilt_table_columns() {
+    let mut h = Harness::with_modules();
+    let out = run(
+        &mut h,
+        "const db = new Database(':memory:');
+         db.exec('CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT UNIQUE)');
+         db.run('INSERT INTO t VALUES (1, ?)', 'dup');
+         let code = '';
+         try { db.run('INSERT INTO t VALUES (2, ?)', 'dup'); } catch (e) { code = e.code ?? ''; }
+         // Force a prepared query on t, then rebuild t with an extra column and re-run same SQL.
+         const sel = 'SELECT * FROM t';
+         const first = Object.keys(db.query(sel).get() || {});
+         db.exec('DROP TABLE t; CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b INT); INSERT INTO t VALUES (1, \"x\", 42);');
+         const second = Object.keys(db.query(sel).get() || {});
+         return JSON.stringify({ code, first, second });",
+    );
+    assert_eq!(
+        out,
+        r#"{"code":"SQLITE_CONSTRAINT_UNIQUE","first":["id","a"],"second":["id","a","b"]}"#
+    );
+}

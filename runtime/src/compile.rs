@@ -67,7 +67,7 @@ fn has_scheme(path: &str) -> bool {
 
 fn source_type(kind: Kind) -> SourceType {
     match kind {
-        Kind::Js => SourceType::unambiguous(),
+        Kind::Js => SourceType::mjs(),
         Kind::Ts => SourceType::ts(),
         Kind::Tsx => SourceType::tsx(),
         Kind::Jsx => SourceType::jsx(),

@@ -1140,8 +1140,68 @@ fn abort_timeout_streams_net_lookup_crypto_perf_worker_globals_and_stack() {
           for await (const chunk of c2) kept.push(chunk);
           expect(kept).toEqual(['x', 'y']);
         });
+
+        test('Buffer.fill honors offset and end', () => {
+          const buf = Buffer.from([1, 2, 3, 4, 5]);
+          buf.fill(0xff, 2, 4);
+          expect(Array.from(buf)).toEqual([1, 2, 255, 255, 5]);
+          const txt = Buffer.alloc(6, 0x2d);
+          txt.fill('ab', 1, 5);
+          expect(txt.toString('utf8')).toBe('-abab-');
+        });
+
+        test('util.parseArgs quotes unknown options and unexpected positionals', async () => {
+          const { parseArgs } = await import('node:util');
+          expect(() => parseArgs({ args: ['--nope'], options: {} })).toThrow("Unknown option '--nope'");
+          expect(() => parseArgs({ args: ['extra'], allowPositionals: false })).toThrow("Unexpected argument 'extra'");
+        });
+
+        test('net.Socket emits close when empty peer ends, and when resumed after data', async () => {
+          const emptySrv = net.createServer((s) => s.end());
+          await new Promise<void>((r) => emptySrv.listen(0, '127.0.0.1', () => r()));
+          const emptyPort = (emptySrv.address() as net.AddressInfo).port;
+          const emptySock = net.connect(emptyPort, '127.0.0.1');
+          await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error('empty socket close timeout')), 2000);
+            emptySock.on('close', () => { clearTimeout(t); resolve(); });
+          });
+          emptySrv.close();
+
+          const dataSrv = net.createServer((s) => s.end('bye'));
+          await new Promise<void>((r) => dataSrv.listen(0, '127.0.0.1', () => r()));
+          const dataPort = (dataSrv.address() as net.AddressInfo).port;
+          const dataSock = net.connect(dataPort, '127.0.0.1');
+          dataSock.resume();
+          await new Promise<void>((resolve, reject) => {
+            const t = setTimeout(() => reject(new Error('resumed socket close timeout')), 2000);
+            dataSock.on('close', () => { clearTimeout(t); resolve(); });
+          });
+          dataSrv.close();
+        });
     "##)], "a.test.ts");
-    assert_eq!((r.pass, r.fail), (6, 0), "{:?}", r.error);
+    assert_eq!((r.pass, r.fail), (9, 0), "{:?}", r.error);
+}
+
+#[test]
+fn unhandled_rejection_listener_and_error_cause_render() {
+    let dir = tree(&[(
+        "reject.ts",
+        r#"
+        import process from 'node:process';
+        setTimeout(() => process.exit(0), 5000);
+        const onRej = (reason: unknown) => {
+          console.error('CAUGHT:' + String((reason as Error)?.message));
+          process.off('unhandledRejection', onRej);
+          void Promise.reject(reason);
+        };
+        process.on('unhandledRejection', onRej);
+        void Promise.reject(new Error('nobody waited', { cause: new Error('the real reason') }));
+        "#,
+    )]);
+    let err = xmas_runtime::entry::run_file_with_preloads_exit(&dir.join("reject.ts"), &[], None)
+        .expect_err("re-rejected promise must fail");
+    assert!(err.contains("nobody waited"), "{err}");
+    assert!(err.contains("Caused by: Error: the real reason"), "{err}");
 }
 
 

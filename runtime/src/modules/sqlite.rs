@@ -85,7 +85,7 @@ fn out_value(value: ValueRef<'_>) -> Json {
 }
 
 fn run(conn: &Connection, sql: &str, params: &Json) -> Result<Json, String> {
-    let mut stmt = conn.prepare_cached(sql).map_err(|error| error.to_string())?;
+    let mut stmt = conn.prepare(sql).map_err(|error| sqlite_message(&error))?;
     let bound: Vec<Sql> = match params {
         Json::Array(items) => items.iter().map(bind_value).collect::<Result<_, _>>()?,
         Json::Object(named) => {
@@ -110,16 +110,16 @@ fn run(conn: &Connection, sql: &str, params: &Json) -> Result<Json, String> {
     let mut rows = Vec::new();
     if columns.is_empty() {
         stmt.execute(params_from_iter(bound))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| sqlite_message(&error))?;
     } else {
         let mut cursor = stmt
             .query(params_from_iter(bound))
-            .map_err(|error| error.to_string())?;
-        while let Some(row) = cursor.next().map_err(|error| error.to_string())? {
+            .map_err(|error| sqlite_message(&error))?;
+        while let Some(row) = cursor.next().map_err(|error| sqlite_message(&error))? {
             let mut cells = Vec::with_capacity(columns.len());
             for index in 0..columns.len() {
                 cells.push(out_value(
-                    row.get_ref(index).map_err(|error| error.to_string())?,
+                    row.get_ref(index).map_err(|error| sqlite_message(&error))?,
                 ));
             }
             rows.push(Json::Array(cells));
@@ -140,9 +140,72 @@ fn run(conn: &Connection, sql: &str, params: &Json) -> Result<Json, String> {
 /// Format a rusqlite error as "SQLITE_CODE: message" so the JS SQLiteError
 /// constructor can extract the code via regex.
 fn sqlite_message(error: &rusqlite::Error) -> String {
-    use rusqlite::ErrorCode;
+    use rusqlite::{ErrorCode, ffi};
     if let rusqlite::Error::SqliteFailure(e, ref msg) = *error {
-        let code = match e.code {
+        let extended = match e.extended_code {
+            ffi::SQLITE_BUSY_RECOVERY => Some("SQLITE_BUSY_RECOVERY"),
+            ffi::SQLITE_BUSY_SNAPSHOT => Some("SQLITE_BUSY_SNAPSHOT"),
+            ffi::SQLITE_BUSY_TIMEOUT => Some("SQLITE_BUSY_TIMEOUT"),
+            ffi::SQLITE_CANTOPEN_NOTEMPDIR => Some("SQLITE_CANTOPEN_NOTEMPDIR"),
+            ffi::SQLITE_CANTOPEN_ISDIR => Some("SQLITE_CANTOPEN_ISDIR"),
+            ffi::SQLITE_CANTOPEN_FULLPATH => Some("SQLITE_CANTOPEN_FULLPATH"),
+            ffi::SQLITE_CANTOPEN_CONVPATH => Some("SQLITE_CANTOPEN_CONVPATH"),
+            ffi::SQLITE_CANTOPEN_SYMLINK => Some("SQLITE_CANTOPEN_SYMLINK"),
+            ffi::SQLITE_CONSTRAINT_CHECK => Some("SQLITE_CONSTRAINT_CHECK"),
+            ffi::SQLITE_CONSTRAINT_COMMITHOOK => Some("SQLITE_CONSTRAINT_COMMITHOOK"),
+            ffi::SQLITE_CONSTRAINT_FOREIGNKEY => Some("SQLITE_CONSTRAINT_FOREIGNKEY"),
+            ffi::SQLITE_CONSTRAINT_FUNCTION => Some("SQLITE_CONSTRAINT_FUNCTION"),
+            ffi::SQLITE_CONSTRAINT_NOTNULL => Some("SQLITE_CONSTRAINT_NOTNULL"),
+            ffi::SQLITE_CONSTRAINT_PRIMARYKEY => Some("SQLITE_CONSTRAINT_PRIMARYKEY"),
+            ffi::SQLITE_CONSTRAINT_TRIGGER => Some("SQLITE_CONSTRAINT_TRIGGER"),
+            ffi::SQLITE_CONSTRAINT_UNIQUE => Some("SQLITE_CONSTRAINT_UNIQUE"),
+            ffi::SQLITE_CONSTRAINT_VTAB => Some("SQLITE_CONSTRAINT_VTAB"),
+            ffi::SQLITE_CONSTRAINT_ROWID => Some("SQLITE_CONSTRAINT_ROWID"),
+            ffi::SQLITE_CONSTRAINT_PINNED => Some("SQLITE_CONSTRAINT_PINNED"),
+            ffi::SQLITE_CONSTRAINT_DATATYPE => Some("SQLITE_CONSTRAINT_DATATYPE"),
+            ffi::SQLITE_CORRUPT_VTAB => Some("SQLITE_CORRUPT_VTAB"),
+            ffi::SQLITE_CORRUPT_SEQUENCE => Some("SQLITE_CORRUPT_SEQUENCE"),
+            ffi::SQLITE_CORRUPT_INDEX => Some("SQLITE_CORRUPT_INDEX"),
+            ffi::SQLITE_IOERR_READ => Some("SQLITE_IOERR_READ"),
+            ffi::SQLITE_IOERR_SHORT_READ => Some("SQLITE_IOERR_SHORT_READ"),
+            ffi::SQLITE_IOERR_WRITE => Some("SQLITE_IOERR_WRITE"),
+            ffi::SQLITE_IOERR_FSYNC => Some("SQLITE_IOERR_FSYNC"),
+            ffi::SQLITE_IOERR_DIR_FSYNC => Some("SQLITE_IOERR_DIR_FSYNC"),
+            ffi::SQLITE_IOERR_TRUNCATE => Some("SQLITE_IOERR_TRUNCATE"),
+            ffi::SQLITE_IOERR_FSTAT => Some("SQLITE_IOERR_FSTAT"),
+            ffi::SQLITE_IOERR_UNLOCK => Some("SQLITE_IOERR_UNLOCK"),
+            ffi::SQLITE_IOERR_RDLOCK => Some("SQLITE_IOERR_RDLOCK"),
+            ffi::SQLITE_IOERR_DELETE => Some("SQLITE_IOERR_DELETE"),
+            ffi::SQLITE_IOERR_BLOCKED => Some("SQLITE_IOERR_BLOCKED"),
+            ffi::SQLITE_IOERR_NOMEM => Some("SQLITE_IOERR_NOMEM"),
+            ffi::SQLITE_IOERR_ACCESS => Some("SQLITE_IOERR_ACCESS"),
+            ffi::SQLITE_IOERR_CHECKRESERVEDLOCK => Some("SQLITE_IOERR_CHECKRESERVEDLOCK"),
+            ffi::SQLITE_IOERR_LOCK => Some("SQLITE_IOERR_LOCK"),
+            ffi::SQLITE_IOERR_CLOSE => Some("SQLITE_IOERR_CLOSE"),
+            ffi::SQLITE_IOERR_DIR_CLOSE => Some("SQLITE_IOERR_DIR_CLOSE"),
+            ffi::SQLITE_IOERR_SHMOPEN => Some("SQLITE_IOERR_SHMOPEN"),
+            ffi::SQLITE_IOERR_SHMSIZE => Some("SQLITE_IOERR_SHMSIZE"),
+            ffi::SQLITE_IOERR_SHMLOCK => Some("SQLITE_IOERR_SHMLOCK"),
+            ffi::SQLITE_IOERR_SHMMAP => Some("SQLITE_IOERR_SHMMAP"),
+            ffi::SQLITE_IOERR_SEEK => Some("SQLITE_IOERR_SEEK"),
+            ffi::SQLITE_IOERR_DELETE_NOENT => Some("SQLITE_IOERR_DELETE_NOENT"),
+            ffi::SQLITE_IOERR_MMAP => Some("SQLITE_IOERR_MMAP"),
+            ffi::SQLITE_IOERR_GETTEMPPATH => Some("SQLITE_IOERR_GETTEMPPATH"),
+            ffi::SQLITE_IOERR_CONVPATH => Some("SQLITE_IOERR_CONVPATH"),
+            ffi::SQLITE_READONLY_RECOVERY => Some("SQLITE_READONLY_RECOVERY"),
+            ffi::SQLITE_READONLY_CANTLOCK => Some("SQLITE_READONLY_CANTLOCK"),
+            ffi::SQLITE_READONLY_ROLLBACK => Some("SQLITE_READONLY_ROLLBACK"),
+            ffi::SQLITE_READONLY_DBMOVED => Some("SQLITE_READONLY_DBMOVED"),
+            ffi::SQLITE_READONLY_CANTINIT => Some("SQLITE_READONLY_CANTINIT"),
+            ffi::SQLITE_READONLY_DIRECTORY => Some("SQLITE_READONLY_DIRECTORY"),
+            ffi::SQLITE_LOCKED_SHAREDCACHE => Some("SQLITE_LOCKED_SHAREDCACHE"),
+            ffi::SQLITE_LOCKED_VTAB => Some("SQLITE_LOCKED_VTAB"),
+            ffi::SQLITE_NOTICE_RECOVER_WAL => Some("SQLITE_NOTICE_RECOVER_WAL"),
+            ffi::SQLITE_NOTICE_RECOVER_ROLLBACK => Some("SQLITE_NOTICE_RECOVER_ROLLBACK"),
+            ffi::SQLITE_WARNING_AUTOINDEX => Some("SQLITE_WARNING_AUTOINDEX"),
+            _ => None,
+        };
+        let code = extended.unwrap_or(match e.code {
             ErrorCode::InternalMalfunction               => "SQLITE_INTERNAL",
             ErrorCode::PermissionDenied                  => "SQLITE_PERM",
             ErrorCode::OperationAborted                  => "SQLITE_ABORT",
@@ -167,7 +230,7 @@ fn sqlite_message(error: &rusqlite::Error) -> String {
             ErrorCode::ParameterOutOfRange               => "SQLITE_RANGE",
             ErrorCode::NotADatabase                      => "SQLITE_NOTADB",
             _                                            => "SQLITE_ERROR",
-        };
+        });
         let detail = msg.as_deref().unwrap_or("unknown error");
         format!("{code}: {detail}")
     } else {

@@ -232,10 +232,19 @@ impl Driver {
     }
 
     fn render_exception(&mut self, value: &Value) -> String {
+        self.render_exception_chain(value, 0)
+    }
+
+    fn render_exception_chain(&mut self, value: &Value, depth: usize) -> String {
         use quickjs_oxide::engine::api::core::{JsString, PropertyKey};
         let Value::Object(object) = value else {
             return match value {
                 Value::String(text) => text.to_utf8_lossy(),
+                Value::Int(int) => int.to_string(),
+                Value::Float(float) => float.to_string(),
+                Value::Bool(flag) => flag.to_string(),
+                Value::Null => "null".to_string(),
+                Value::Undefined => "undefined".to_string(),
                 other => format!("{other:?}"),
             };
         };
@@ -255,12 +264,69 @@ impl Driver {
         };
         // The engine's stack carries the frames and not the message, so the message is what has to
         // come first; a stack that already says it is left alone.
-        match read(&mut self.context, "stack") {
+        let mut rendered = match read(&mut self.context, "stack") {
             Some(stack) if stack.contains(&message) && !message.is_empty() => stack,
             Some(stack) if stack.is_empty() => head,
             Some(stack) => format!("{head}\n{stack}"),
             None => head,
+        };
+        if depth < 8
+            && let Ok(cause_key) = JsString::try_from_utf8("cause")
+        {
+            let key = PropertyKey::from_js_string(cause_key);
+            if let Ok(cause) = self.context.get_property(object, &key)
+                && !matches!(cause, Value::Undefined)
+            {
+                let cause_text = self.render_exception_chain(&cause, depth + 1);
+                rendered.push_str("\nCaused by: ");
+                rendered.push_str(&cause_text);
+            }
         }
+        rendered
+    }
+
+    /// Take pending unhandled rejections and hand each to `process.emit('unhandledRejection', ...)`
+    /// if a listener is registered. Returns `(unhandled, dispatched)` where `unhandled` contains
+    /// rendered strings for rejections without a listener and `dispatched` is true if any listener ran.
+    pub fn dispatch_rejections(&mut self) -> Result<(Vec<String>, bool), String> {
+        let rejections = self
+            .runtime
+            .take_unhandled_rejections()
+            .map_err(|error| format!("{error}"))?;
+        if rejections.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        let callable = self
+            .context
+            .eval("globalThis.__process_unhandled_rejection")
+            .ok()
+            .and_then(|value| match value {
+                Value::Object(object) => self.context.as_callable(&object).ok().flatten(),
+                _ => None,
+            });
+        let mut unhandled = Vec::new();
+        let mut dispatched = false;
+        for (promise, reason) in rejections {
+            let handled = if let Some(callable) = &callable {
+                match self
+                    .context
+                    .call(callable, Value::Undefined, &[reason.clone(), Value::Object(promise)])
+                {
+                    Ok(Value::Bool(true)) => {
+                        dispatched = true;
+                        true
+                    }
+                    Ok(_) => false,
+                    Err(error) => return Err(self.render(error)),
+                }
+            } else {
+                false
+            };
+            if !handled {
+                unhandled.push(self.render_exception(&reason));
+            }
+        }
+        Ok((unhandled, dispatched))
     }
 
     /// The unhandled rejections recorded since the last call, rendered as messages.

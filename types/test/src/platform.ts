@@ -189,11 +189,12 @@ async function useWasm(bytes: Uint8Array) {
     const add = instance.exports.add as (a: number, b: number) => number;
     const mod = await Wasm.compile(bytes);
     const inst: WebAssembly.Instance = await wasmDefault.instantiate(mod);
+    const instWithImports: WebAssembly.Instance = await wasmDefault.instantiate(mod, {});
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
     const old: number = memory.grow(1);
     // @ts-expect-error: imports must be functions
     new WebAssembly.Instance(mod, { env: { memory } });
-    return [valid, add(1, 2), inst, old];
+    return [valid, add(1, 2), inst, instWithImports, old];
 }
 
 // ---- temporal

@@ -697,3 +697,34 @@ fn wasm_with_vector_locals_runs_inside_a_realm() {
         "value:[7,0,0,0]"
     );
 }
+
+#[test]
+fn parses_accepts_top_level_await_in_js() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    assert_eq!(
+        run(&mut h, "return String(globalThis.__r.parses('export default (await Promise.resolve(1));', { identifier: 'eval.js' }));"),
+        "true"
+    );
+}
+
+#[test]
+fn dynamic_import_linker_error_is_caught_inside_try_catch() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    assert_eq!(
+        settled(
+            &mut h,
+            r#"globalThis.__r.evaluate(
+                'let msg = ""; try { await import("mcp:needs-login"); } catch (e) { msg = e.message; } export default msg;',
+                {
+                    identifier: 'app.ts',
+                    linker(spec) {
+                        if (spec === 'mcp:needs-login') throw new Error('sign-in required');
+                    },
+                }
+            )"#,
+        ),
+        r#"value:"sign-in required""#
+    );
+}

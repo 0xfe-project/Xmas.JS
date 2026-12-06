@@ -54,6 +54,7 @@
 /// <reference path="./modules/tls.d.ts" />
 /// <reference path="./modules/worker_threads.d.ts" />
 /// <reference path="./modules/shell.d.ts" />
+/// <reference path="./modules/pty.d.ts" />
 /// <reference path="./modules/sqlite.d.ts" />
 /// <reference path="./modules/image.d.ts" />
 /// <reference path="./modules/ffi.d.ts" />

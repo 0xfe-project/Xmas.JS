@@ -168,14 +168,22 @@ impl Running {
             .map_err(|_| "the child's lock is poisoned".to_string())?;
         #[cfg(unix)]
         if self.group {
-            // Once reaped, the pid (and so the group id) may belong to someone else: leave it be,
-            // as `Child::kill` does for a child that has already exited.
-            if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+            // Once the child is reaped its own pid may be reused UNLESS an inherited stdout/stderr
+            // pipe from this launch is still open (meaning at least one descendant in `group`
+            // still holds it and the kernel cannot reuse this pgid as a PID in another session, or
+            // wait: sending SIGKILL to `-group` only while a pipe stays open ends orphaned
+            // grandchildren such as `sleep 30 &` after `sh` exited!).
+            let exited = child.try_wait().map_err(|error| error.to_string())?.is_some();
+            if exited && self.stdout.is_closed() && self.stderr.is_closed() {
                 return Ok(());
             }
             let group = child.id() as libc::pid_t;
             if unsafe { libc::kill(-group, libc::SIGKILL) } < 0 {
-                return Err(std::io::Error::last_os_error().to_string());
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::ESRCH) {
+                    return Ok(());
+                }
+                return Err(error.to_string());
             }
             return Ok(());
         }

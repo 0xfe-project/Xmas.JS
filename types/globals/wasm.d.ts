@@ -147,13 +147,8 @@ declare namespace WebAssembly {
 
     /** Given bytes: compiles and instantiates. */
     function instantiate(bytes: ArrayBuffer | ArrayBufferView, importObject?: Imports): Promise<WebAssemblyInstantiatedSource>;
-    /** Given a Module and no import object: resolves with the Instance. */
-    function instantiate(moduleObject: Module): Promise<Instance>;
-    /**
-     * Given a Module and an import object: resolves with `{ module, instance }` (unlike the spec,
-     * which resolves with the Instance).
-     */
-    function instantiate(moduleObject: Module, importObject: Imports | undefined): Promise<WebAssemblyInstantiatedSource>;
+    /** Given a Module: resolves with the Instance. */
+    function instantiate(moduleObject: Module, importObject?: Imports): Promise<Instance>;
 
     /** `compileStreaming`, then instantiate. */
     function instantiateStreaming(

@@ -366,10 +366,10 @@
   });
 
   // The spec has both a constructor and this: instantiate() is the promise-shaped one, and it also
-  // takes bytes, which it compiles first. Handed a Module and nothing else it resolves with the
-  // Instance; in every other shape it resolves with { module, instance }.
+  // takes bytes, which it compiles first. Handed a Module it always resolves with the Instance;
+  // handed bytes it resolves with { module, instance }.
   function instantiate(source, importObject) {
-    const bare = source instanceof Module && arguments.length < 2;
+    const bare = source instanceof Module;
     let module;
     try {
       module = source instanceof Module ? source : new Module(source);

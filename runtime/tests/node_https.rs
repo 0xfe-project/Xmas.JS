@@ -296,3 +296,29 @@ listening(server).then((port) => console.log("PORT " + port));
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+
+#[test]
+fn servername_pins_ip_and_verifies_certificate_against_sni() {
+    let seen = reported(
+        r#"
+const server = https.createServer({ key: TLS.serverKey, cert: TLS.serverCert }, (request, response) => {
+  response.end(request.headers.host || "");
+});
+(async () => {
+  const port = await listening(server);
+  const ok = await ask({ hostname: "127.0.0.1", port, path: "/", servername: "localhost", ca: TLS.ca });
+  const customHost = await ask({
+    hostname: "127.0.0.1", port, path: "/", servername: "localhost", ca: TLS.ca, headers: { host: "custom.test" },
+  });
+  const wrongSni = await ask({ hostname: "127.0.0.1", port, path: "/", servername: "wrong.example", ca: TLS.ca });
+  report({ port, ok, customHost, wrongSni });
+})();
+"#,
+    );
+    let port = seen["port"].as_u64().expect("port");
+    assert_eq!(seen["ok"]["status"], 200, "{seen}");
+    assert_eq!(seen["ok"]["body"], format!("127.0.0.1:{port}"), "{seen}");
+    assert_eq!(seen["customHost"]["status"], 200, "{seen}");
+    assert_eq!(seen["customHost"]["body"], "custom.test", "{seen}");
+    assert!(seen["wrongSni"]["error"].is_string(), "{seen}");
+}

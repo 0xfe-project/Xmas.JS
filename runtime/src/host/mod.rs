@@ -14,6 +14,7 @@ pub mod http;
 pub mod modules;
 pub mod net;
 pub mod pending;
+pub mod pty;
 pub mod server;
 pub mod signal;
 pub mod timer;
