@@ -99,34 +99,49 @@ pub struct Running {
 impl Running {
     /// Send a chosen signal. On unix this is kill(2) on the child's pid; windows has no signals, so
     /// every one of them ends the process, as Node does there.
-    pub fn signal(&self, number: i32) -> Result<(), String> {
-        // Only the windows arm calls `kill`, which needs `&mut`; unix reads the pid.
-        #[cfg_attr(unix, allow(unused_mut))]
+    ///
+    /// Returns `Ok(true)` if the signal was delivered, or `Ok(false)` if the child has already
+    /// exited.
+    pub fn signal(&self, number: i32) -> Result<bool, String> {
         let mut child = self
             .child
             .lock()
             .map_err(|_| "the child's lock is poisoned".to_string())?;
+        if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+            return Ok(false);
+        }
         #[cfg(unix)]
         {
-            if number == 0 {
-                return Ok(());
-            }
             let pid = child.id() as libc::pid_t;
             if unsafe { libc::kill(pid, number) } < 0 {
-                return Err(std::io::Error::last_os_error().to_string());
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::ESRCH) {
+                    return Ok(false);
+                }
+                return Err(error.to_string());
             }
-            Ok(())
+            Ok(true)
         }
         #[cfg(not(unix))]
         {
             if number == 0 {
-                return Ok(());
+                return Ok(true);
             }
-            // The watcher needs this lock to see the child go, so the exit it reports is this one.
-            if child.try_wait().map_err(|error| error.to_string())?.is_none() {
-                self.signaled.store(number, Ordering::SeqCst);
+            match child.kill() {
+                Ok(()) => {
+                    // The watcher needs this lock to see the child go, so the exit it reports is
+                    // this one.
+                    self.signaled.store(number, Ordering::SeqCst);
+                    Ok(true)
+                }
+                Err(error) => {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        Ok(false)
+                    } else {
+                        Err(error.to_string())
+                    }
+                }
             }
-            child.kill().map_err(|error| error.to_string())
         }
     }
 

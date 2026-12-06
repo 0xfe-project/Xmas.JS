@@ -259,6 +259,38 @@ fn an_unknown_signal_is_refused_and_a_known_one_is_sent() {
 }
 
 #[test]
+fn killing_an_exited_child_returns_false_without_throwing() {
+    let mut h = harness();
+    let line = if cfg!(windows) {
+        "spawn('cmd', ['/c', 'exit 0'])"
+    } else {
+        "spawn('true', [])"
+    };
+    h.eval(&format!(
+        r#"(async () => {{
+            const child = {line};
+            await new Promise((done) => child.on('close', done));
+            globalThis.first = child.kill();
+            globalThis.second = child.kill('SIGTERM');
+            globalThis.killedFlag = child.killed;
+            try {{
+                child.kill('SIGNOPE');
+                globalThis.bad = 'no throw';
+            }} catch (error) {{
+                globalThis.bad = 'threw';
+            }}
+            globalThis.done = 'yes';
+        }})();"#
+    ))
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(globalThis.first)"), "false");
+    assert_eq!(h.expect_text("String(globalThis.second)"), "false");
+    assert_eq!(h.expect_text("String(globalThis.killedFlag)"), "false");
+    assert_eq!(h.expect_text("String(globalThis.bad)"), "threw");
+}
+
+#[test]
 fn max_buffer_stops_a_command_that_says_too_much() {
     let mut h = harness();
     h.eval(

@@ -150,6 +150,9 @@ function registerServer(): Server {
             message(ws, message) {
                 ws.send(typeof message === "string" ? message : new Uint8Array(message));
             },
+            close(ws, code: number, reason: string) {
+                void [ws.data, code, reason];
+            },
         },
     });
 }

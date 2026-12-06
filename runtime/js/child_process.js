@@ -57,7 +57,7 @@
     kill(signal) {
       if (this._id === 0) return false;
       const sent = __cp_kill(this._id, signal === undefined ? '' : String(signal));
-      this.killed = true;
+      if (sent) this.killed = true;
       return sent;
     }
   }
