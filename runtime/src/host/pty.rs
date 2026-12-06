@@ -475,6 +475,7 @@ mod imp {
     const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
     const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
     const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+    const STARTF_USESTDHANDLES: u32 = 0x0000_0100;
     const INFINITE: u32 = 0xFFFF_FFFF;
     const ERROR_BROKEN_PIPE: i32 = 109;
     const ERROR_NO_DATA: i32 = 232;
@@ -763,7 +764,7 @@ mod imp {
                 deduped.push((k.as_str(), v.as_str()));
             }
         }
-        deduped.sort_by(|(a, _), (b, _)| a.to_ascii_uppercase().cmp(&b.to_ascii_uppercase()));
+        deduped.sort_by_key(|(a, _)| a.to_ascii_uppercase());
         let mut block = Vec::new();
         for (k, v) in deduped {
             block.extend(k.encode_utf16());
@@ -846,9 +847,6 @@ mod imp {
                     &mut hpc,
                 )
             };
-            // Always close parent-side child ends once ConPTY duplicates them so out_read observes EOF.
-            drop(in_read);
-            drop(out_write);
             if hr < 0 {
                 return Err(format!("CreatePseudoConsole failed: 0x{:08x}", hr as u32));
             }
@@ -863,7 +861,7 @@ mod imp {
                 }
             };
 
-            let mut si = StartupInfoExW {
+            let si = StartupInfoExW {
                 startup_info: StartupInfoW {
                     cb: std::mem::size_of::<StartupInfoExW>() as u32,
                     lp_reserved: std::ptr::null_mut(),
@@ -876,7 +874,8 @@ mod imp {
                     dw_x_count_chars: 0,
                     dw_y_count_chars: 0,
                     dw_fill_attribute: 0,
-                    dw_flags: 0,
+                    // Clear standard handle inheritance on the ConPTY startup block so ConPTY binds stdio cleanly.
+                    dw_flags: STARTF_USESTDHANDLES,
                     w_show_window: 0,
                     cb_reserved2: 0,
                     lp_reserved2: std::ptr::null_mut(),
@@ -906,11 +905,14 @@ mod imp {
                     EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
                     env_block.as_ptr().cast(),
                     cwd_wide.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
-                    &mut si,
+                    &si,
                     &mut pi,
                 )
             };
             drop(attr_list);
+            // Close parent-side ConPTY pipe ends only after CreateProcessW attaches the child process.
+            drop(in_read);
+            drop(out_write);
             if created == 0 {
                 let err = std::io::Error::last_os_error();
                 unsafe {
