@@ -39,9 +39,14 @@ pub struct Pending {
     inner: Rc<Inner>,
 }
 
+struct Slot {
+    settle: Settle,
+    keep_alive: bool,
+}
+
 struct Inner {
     next_id: Cell<u64>,
-    slots: RefCell<BTreeMap<u64, Settle>>,
+    slots: RefCell<BTreeMap<u64, Slot>>,
     sender: smol::channel::Sender<(u64, Reply)>,
     receiver: smol::channel::Receiver<(u64, Reply)>,
     /// Woken whenever a job finishes, so the event loop waits for the next result instead of
@@ -171,9 +176,14 @@ impl Pending {
 
     /// Attach a settlement closure, returning the end that can send the result back.
     pub fn park(&self, settle: Settle) -> Job {
+        self.park_with_keep_alive(true, settle)
+    }
+
+    /// Attach a settlement closure whose event-loop ref state can be toggled via `set_job_keep_alive`.
+    pub fn park_with_keep_alive(&self, keep_alive: bool, settle: Settle) -> Job {
         let id = self.inner.next_id.get();
         self.inner.next_id.set(id + 1);
-        self.inner.slots.borrow_mut().insert(id, settle);
+        self.inner.slots.borrow_mut().insert(id, Slot { settle, keep_alive });
         Job {
             id,
             sender: self.inner.sender.clone(),
@@ -181,14 +191,21 @@ impl Pending {
         }
     }
 
+    /// Whether a parked job still keeps the event loop alive (`ChildProcess.unref()` / `ref()`).
+    pub fn set_job_keep_alive(&self, id: u64, keep_alive: bool) {
+        if let Some(slot) = self.inner.slots.borrow_mut().get_mut(&id) {
+            slot.keep_alive = keep_alive;
+        }
+    }
+
     /// Settle all results that have already come back, and return how many were settled.
     pub fn drain(&self, context: &mut Context) -> Result<usize, String> {
         let mut settled = 0;
         while let Ok((id, reply)) = self.inner.receiver.try_recv() {
-            let settle = self.inner.slots.borrow_mut().remove(&id);
-            match settle {
-                Some(settle) => {
-                    settle(context, reply);
+            let slot = self.inner.slots.borrow_mut().remove(&id);
+            match slot {
+                Some(slot) => {
+                    (slot.settle)(context, reply);
                     settled += 1;
                 }
                 None => return Err(format!("Settlement ID {id} has no corresponding closure")),
@@ -292,7 +309,12 @@ impl Pending {
 
     /// How many things are still not done (started but the result has not come back, or it has come back but has not been settled).
     pub fn outstanding(&self) -> usize {
-        self.inner.slots.borrow().len()
+        self.inner
+            .slots
+            .borrow()
+            .values()
+            .filter(|slot| slot.keep_alive)
+            .count()
             + self
                 .inner
                 .listeners
@@ -315,27 +337,48 @@ pub fn start<F>(
 where
     F: std::future::Future<Output = Reply> + Send + 'static,
 {
+    let (_, value) = start_handle(scope, pending, true, work)?;
+    Ok(value)
+}
+
+/// Like [`start`], returning `(job_id, promise)` so the caller can toggle `set_job_keep_alive`.
+pub fn start_handle<F>(
+    scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+    pending: &Pending,
+    keep_alive: bool,
+    work: F,
+) -> Result<
+    (u64, quickjs_oxide::engine::api::core::Value),
+    quickjs_oxide::engine::api::core::RuntimeError,
+>
+where
+    F: std::future::Future<Output = Reply> + Send + 'static,
+{
     use quickjs_oxide::engine::api::core::{Js, JsString, NativeErrorKind, Value};
     let capability = scope.new_promise()?;
     let promise = capability.promise.clone();
-    let job = pending.park(Box::new(move |context: &mut Context, reply: Reply| {
-        let value = match reply {
-            Ok(Payload::Bytes(bytes)) => {
-                crate::modules::bytes::give(context, &bytes).unwrap_or(Value::Undefined)
-            }
-            Ok(Payload::Text(text)) => match JsString::try_from_utf8(&text) {
-                Ok(text) => Value::String(text),
-                Err(_) => Value::Undefined,
-            },
-            Err(message) => match context.new_native_error(NativeErrorKind::Internal, &message) {
-                Ok(value) => value,
-                Err(_) => Value::Undefined,
-            },
-        };
-        let _ = capability.resolve(context, value);
-    }));
+    let job = pending.park_with_keep_alive(
+        keep_alive,
+        Box::new(move |context: &mut Context, reply: Reply| {
+            let value = match reply {
+                Ok(Payload::Bytes(bytes)) => {
+                    crate::modules::bytes::give(context, &bytes).unwrap_or(Value::Undefined)
+                }
+                Ok(Payload::Text(text)) => match JsString::try_from_utf8(&text) {
+                    Ok(text) => Value::String(text),
+                    Err(_) => Value::Undefined,
+                },
+                Err(message) => match context.new_native_error(NativeErrorKind::Internal, &message) {
+                    Ok(value) => value,
+                    Err(_) => Value::Undefined,
+                },
+            };
+            let _ = capability.resolve(context, value);
+        }),
+    );
+    let id = job.id;
     smol::spawn(async move { job.finish(work.await) }).detach();
-    Ok(Value::Object(promise))
+    Ok((id, Value::Object(promise)))
 }
 
 /// A round-trip ticket for one piece of work. It cannot be cloned out, so one piece of work is settled only once.

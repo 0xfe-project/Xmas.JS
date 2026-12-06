@@ -481,7 +481,7 @@
       if (cur.hasAssertions && cur.assertions === 0) throw new ExpectError('expect.hasAssertions(): no assertions were run');
     } catch (e) { error = e; failed = true; }
     for (const s of chain.slice().reverse()) {
-      for (const h of s.hooks.afterEach) { try { await runHook(h); } catch (e) { if (!failed) { error = e; failed = true; } } }
+      for (const h of s.hooks.afterEach.slice().reverse()) { try { await runHook(h); } catch (e) { if (!failed) { error = e; failed = true; } } }
     }
     const ms = now() - start;
     if (t.failing) {
@@ -500,7 +500,7 @@
       else await walk(child, mode);
     }
     if (suite.started) {
-      for (const h of suite.hooks.afterAll) {
+      for (const h of suite.hooks.afterAll.slice().reverse()) {
         try { await runHook(h); } catch (e) { report('fail', chain.slice(1).map((s) => s.name).concat('afterAll').join(' > '), undefined, e); }
       }
     }

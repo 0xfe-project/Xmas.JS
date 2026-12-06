@@ -30,6 +30,10 @@
 
   // ---------- quoting ----------
 
+  function quotePosix(value) {
+    return "'" + String(value).split("'").join("'\\''") + "'";
+  }
+
   function quote(value) {
     const text = String(value);
     if (WINDOWS) {
@@ -37,7 +41,14 @@
       if (!/[ \t"&|<>^()%!]/.test(text)) return text;
       return '"' + text.split('"').join('""') + '"';
     }
-    return "'" + text.split("'").join("'\\''") + "'";
+    return quotePosix(text);
+  }
+
+  function isCmdShell(shell) {
+    if (!WINDOWS) return false;
+    if (!shell) return true;
+    const base = String(shell).replace(/\\/g, '/').split('/').pop().toLowerCase();
+    return base === 'cmd' || base === 'cmd.exe';
   }
 
   function quotePowerShell(value) {
@@ -314,7 +325,10 @@
     const env = environment(preset, options);
     const input = inputOf(options.input !== undefined ? options.input : preset.input);
 
-    const pid = __exec_spawn(id, command, cwd, env, input !== undefined);
+    const shell = options.shell !== undefined ? options.shell : preset.shell;
+    const shellArg = typeof shell === 'string' ? shell : '';
+
+    const pid = __exec_spawn(id, command, cwd, env, input !== undefined, shellArg);
     job._id = id;
     job._pid = pid;
 
@@ -412,7 +426,9 @@
     const cwd = options.cwd === undefined ? (preset.cwd === null ? '' : String(preset.cwd)) : String(options.cwd);
     const env = environment(preset, options);
     const input = inputOf(options.input !== undefined ? options.input : preset.input);
-    const report = JSON.parse(__exec_capture(command, cwd, env, input));
+    const shell = options.shell !== undefined ? options.shell : preset.shell;
+    const shellArg = typeof shell === 'string' ? shell : '';
+    const report = JSON.parse(__exec_capture(command, cwd, env, input, shellArg));
     const output = new ProcessOutput(
       new TextDecoder().decode(bytesOf(report.stdout)),
       new TextDecoder().decode(bytesOf(report.stderr)),
@@ -464,8 +480,9 @@
       let command = preset.prefix + pieces[0];
       const formatValue = (item) => {
         if (item !== null && typeof item === 'object' && item[RAW] === true) return item.text;
-        if (item instanceof ProcessOutput) return preset.quote(item.stdout.replace(/\n$/, ''));
-        return preset.quote(item);
+        const text = item instanceof ProcessOutput ? item.stdout.replace(/\n$/, '') : item;
+        if (preset.quote === quote && WINDOWS && !isCmdShell(preset.shell)) return quotePosix(text);
+        return preset.quote(text);
       };
       for (let i = 0; i < values.length; i++) {
         const value = values[i];

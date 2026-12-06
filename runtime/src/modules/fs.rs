@@ -103,15 +103,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__fs_mkdir",
-                2,
-                move |scope: &mut Scope<'_>, path: String, recursive: bool| {
+                3,
+                move |scope: &mut Scope<'_>, path: String, recursive: bool, mode: f64| {
                     start(scope, &pending, async move {
-                        let outcome = if recursive {
-                            smol::fs::create_dir_all(&path).await
-                        } else {
-                            smol::fs::create_dir(&path).await
-                        };
-                        outcome
+                        let target = path.clone();
+                        smol::unblock(move || mkdir_with_mode(&target, recursive, mode))
+                            .await
                             .map(|()| Payload::Bytes(Vec::new()))
                             .map_err(|error| describe_path(&error, "mkdir", &path))
                     })
@@ -300,7 +297,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         let meta = smol::fs::metadata(&path)
                             .await
                             .map_err(|error| describe_path(&error, "stat", &path))?;
-                        Ok(Payload::Text(stat_json(&meta)))
+                        #[cfg(windows)]
+                        let id = smol::unblock(move || windows_path_id(&path, true)).await;
+                        #[cfg(not(windows))]
+                        let id = None;
+                        Ok(Payload::Text(stat_json_with_id(&meta, id)))
                     })
                 },
             )
@@ -320,7 +321,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         let meta = smol::fs::symlink_metadata(&path)
                             .await
                             .map_err(|error| describe_path(&error, "lstat", &path))?;
-                        Ok(Payload::Text(stat_json(&meta)))
+                        #[cfg(windows)]
+                        let id = smol::unblock(move || windows_path_id(&path, false)).await;
+                        #[cfg(not(windows))]
+                        let id = None;
+                        Ok(Payload::Text(stat_json_with_id(&meta, id)))
                     })
                 },
             )
@@ -463,6 +468,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             std::time::SystemTime::now()
                         }
                     };
+                    #[cfg(windows)]
+                    let file = {
+                        use std::os::windows::fs::OpenOptionsExt;
+                        // Windows requires FILE_WRITE_ATTRIBUTES (0x0100) for SetFileTime and
+                        // FILE_FLAG_BACKUP_SEMANTICS (0x0200_0000) to open directories.
+                        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+                        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+                        std::fs::OpenOptions::new()
+                            .access_mode(FILE_WRITE_ATTRIBUTES)
+                            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                            .open(&path)
+                    };
+                    #[cfg(not(windows))]
                     // A read-only file can still have its times set: futimens needs a descriptor,
                     // not write permission. Fall back to write access only if opening for read fails.
                     let file = std::fs::OpenOptions::new()
@@ -536,7 +554,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String, follow: bool| -> Result<Value, RuntimeError> {
                     let meta = if follow { std::fs::metadata(&path) } else { std::fs::symlink_metadata(&path) };
                     match meta {
-                        Ok(meta) => Ok(text_value(&stat_json(&meta))),
+                        Ok(meta) => Ok(text_value(&stat_json_with_id(&meta, windows_path_id(&path, follow)))),
                         Err(error) => Err(throw(
                             scope,
                             &describe_path(&error, if follow { "stat" } else { "lstat" }, &path),
@@ -555,8 +573,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__fs_fstat_sync",
                 1,
                 move |scope: &mut Scope<'_>, fd: f64| -> Result<Value, RuntimeError> {
-                    match with_fd(fd as i32, |file| file.metadata()) {
-                        Ok(meta) => Ok(text_value(&stat_json(&meta))),
+                    match with_fd(fd as i32, |file| Ok((file.metadata()?, windows_file_id(file)))) {
+                        Ok((meta, id)) => Ok(text_value(&stat_json_with_id(&meta, id))),
                         Err(error) => Err(throw(scope, &describe(&error))),
                     }
                 },
@@ -732,14 +750,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__fs_mkdir_sync",
-                2,
-                move |scope: &mut Scope<'_>, path: String, recursive: bool| -> Result<Value, RuntimeError> {
-                    let outcome = if recursive {
-                        std::fs::create_dir_all(&path)
-                    } else {
-                        std::fs::create_dir(&path)
-                    };
-                    match outcome {
+                3,
+                move |scope: &mut Scope<'_>, path: String, recursive: bool, mode: f64| -> Result<Value, RuntimeError> {
+                    match mkdir_with_mode(&path, recursive, mode) {
                         Ok(()) => Ok(Value::Undefined),
                         Err(error) => Err(throw(scope, &describe_path(&error, "mkdir", &path))),
                     }
@@ -789,12 +802,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         use std::os::unix::fs::PermissionsExt;
                         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(bits))
                     };
-                    // Windows has no mode bits to set; the mode is still parsed, so a bad one throws.
+                    // Windows has only a read-only attribute, toggled via owner write bit (0o200).
                     #[cfg(not(unix))]
-                    let outcome = {
-                        let _ = bits;
-                        std::fs::metadata(&path).map(|_| ())
-                    };
+                    let outcome = std::fs::metadata(&path).and_then(|meta| {
+                        let mut perms = meta.permissions();
+                        perms.set_readonly((bits & 0o200) == 0);
+                        std::fs::set_permissions(&path, perms)
+                    });
                     match outcome {
                         Ok(()) => Ok(Value::Undefined),
                         Err(error) => Err(throw(scope, &describe_path(&error, "chmod", &path))),
@@ -1179,8 +1193,83 @@ fn os_error_code(raw: Option<i32>) -> &'static str {
     }
 }
 
+fn mkdir_with_mode(path: &str, recursive: bool, mode: f64) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(recursive);
+    #[cfg(unix)]
+    if mode.is_finite() && mode >= 0.0 {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(mode as u32);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    builder.create(path)
+}
+
+#[cfg(windows)]
+fn windows_file_id(file: &std::fs::File) -> Option<(u64, u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandle(
+            handle: *mut std::ffi::c_void,
+            info: *mut ByHandleFileInformation,
+        ) -> i32;
+    }
+    let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    let ino = (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low);
+    Some((u64::from(info.volume_serial_number), ino, u64::from(info.number_of_links)))
+}
+
+#[cfg(windows)]
+fn windows_path_id(path: &str, follow: bool) -> Option<(u64, u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(flags)
+        .open(path)
+        .ok()?;
+    windows_file_id(&file)
+}
+
+#[cfg(not(windows))]
+fn windows_file_id(_file: &std::fs::File) -> Option<(u64, u64, u64)> {
+    None
+}
+
+#[cfg(not(windows))]
+fn windows_path_id(_path: &str, _follow: bool) -> Option<(u64, u64, u64)> {
+    None
+}
+
 /// Everything Node's Stats carries, as the JSON the prelude turns into a Stats object.
-fn stat_json(meta: &std::fs::Metadata) -> String {
+fn stat_json_with_id(meta: &std::fs::Metadata, id: Option<(u64, u64, u64)>) -> String {
     let ms = |time: std::io::Result<std::time::SystemTime>| -> f64 {
         time.ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
@@ -1189,6 +1278,7 @@ fn stat_json(meta: &std::fs::Metadata) -> String {
     };
     #[cfg(unix)]
     let (dev, ino, mode, nlink, uid, gid, rdev, blksize, blocks, atime, ctime) = {
+        let _ = id;
         use std::os::unix::fs::MetadataExt;
         (
             meta.dev(),
@@ -1205,26 +1295,29 @@ fn stat_json(meta: &std::fs::Metadata) -> String {
         )
     };
     #[cfg(not(unix))]
-    let (dev, ino, mode, nlink, uid, gid, rdev, blksize, blocks, atime, ctime) = (
-        0u64,
-        0u64,
-        // What lstat sees: a link is a link, which is what isSymbolicLink() reads.
-        if meta.file_type().is_symlink() {
-            0o120000u32
-        } else if meta.is_dir() {
-            0o040000u32
-        } else {
-            0o100000u32
-        },
-        1u64,
-        0u32,
-        0u32,
-        0u64,
-        4096u64,
-        0u64,
-        ms(meta.accessed()),
-        ms(meta.modified()),
-    );
+    let (dev, ino, mode, nlink, uid, gid, rdev, blksize, blocks, atime, ctime) = {
+        let (dev, ino, nlink) = id.unwrap_or((0, 0, 1));
+        (
+            dev,
+            ino,
+            // What lstat sees: a link is a link, which is what isSymbolicLink() reads.
+            if meta.file_type().is_symlink() {
+                0o120000u32
+            } else if meta.is_dir() {
+                0o040000u32
+            } else {
+                0o100000u32
+            },
+            nlink,
+            0u32,
+            0u32,
+            0u64,
+            4096u64,
+            0u64,
+            ms(meta.accessed()),
+            ms(meta.modified()),
+        )
+    };
     format!(
         "{{\"dev\":{dev},\"ino\":{ino},\"mode\":{mode},\"nlink\":{nlink},\"uid\":{uid},\"gid\":{gid},\"rdev\":{rdev},\"size\":{},\"blksize\":{blksize},\"blocks\":{blocks},\"atimeMs\":{atime},\"mtimeMs\":{},\"ctimeMs\":{ctime},\"birthtimeMs\":{}}}",
         meta.len(),
@@ -1367,6 +1460,12 @@ mod descriptors {
             } else {
                 options.create(true);
             }
+        }
+        #[cfg(windows)]
+        if (flags & 3) == O_RDONLY && (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0 {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
         }
         let opened = options.open(path)?;
         let mut table = table().lock().map_err(|_| bad())?;

@@ -2,7 +2,7 @@ import { Buffer as ModuleBuffer, Blob as ModuleBlob, isUtf8, isAscii } from "nod
 import bufferDefault from "buffer";
 import EventEmitterDefault, { EventEmitter, once, on, errorMonitor, addAbortListener, getEventListeners } from "node:events";
 import { EventEmitter as BareEventEmitter } from "events";
-import processDefault, { argv, env, hrtime, memoryUsage, platform, stdout, cwd } from "node:process";
+import processDefault, { argv, cpuUsage, env, hrtime, memoryUsage, platform, stdout, cwd } from "node:process";
 import { nextTick } from "process";
 import util, { format, inspect, promisify, styleText, parseArgs, types } from "node:util";
 import { isDeepStrictEqual } from "util";
@@ -69,6 +69,9 @@ env.FOO = "bar";
 const [seconds, nanos] = hrtime();
 const big: bigint = process.hrtime.bigint();
 const heap: number = memoryUsage().heapUsed;
+const cpu = cpuUsage();
+const cpuDelta: number = process.cpuUsage(cpu).user + processDefault.cpuUsage().system;
+void cpuDelta;
 const plat: "linux" | "darwin" | "win32" | string = platform;
 stdout.write("hello\n");
 process.stderr.write(Buffer.from("err\n"), "utf8", () => {});

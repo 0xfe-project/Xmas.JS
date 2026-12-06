@@ -430,3 +430,26 @@ fn a_missing_preload_is_the_files_error() {
     let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
     assert!(r.error.as_deref().unwrap_or("").contains("--preload"), "{:?}", r.error);
 }
+
+#[test]
+fn after_each_and_after_all_run_in_lifo_order_within_a_suite() {
+    let r = result(
+        "import { describe, test, expect, beforeEach, afterEach, beforeAll, afterAll } from 'xmas:test';
+         const events: string[] = [];
+         describe('stack', () => {
+           beforeAll(() => events.push('ba1'));
+           beforeAll(() => events.push('ba2'));
+           beforeEach(() => events.push('be1'));
+           beforeEach(() => events.push('be2'));
+           afterEach(() => events.push('ae1'));
+           afterEach(() => events.push('ae2'));
+           afterAll(() => events.push('aa1'));
+           afterAll(() => events.push('aa2'));
+           test('one', () => { events.push('t1'); });
+         });
+         test('check', () => {
+           expect(events).toEqual(['ba1', 'ba2', 'be1', 'be2', 't1', 'ae2', 'ae1', 'aa2', 'aa1']);
+         });",
+    );
+    assert_eq!((r.pass, r.fail), (2, 0), "{:?}", r.error);
+}

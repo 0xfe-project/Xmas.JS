@@ -226,3 +226,68 @@ fn script_preload_runs_before_entry_and_strips_flag_from_argv() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), r#"pre:["--port","0"]"#);
 }
+
+#[test]
+fn parallel_test_runner_runs_multiple_files_and_supports_preloads() {
+    let dir = std::env::temp_dir().join(format!("xmas-parallel-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pre.ts"), "globalThis.__pre = 42;\n").unwrap();
+    std::fs::write(
+        dir.join("a.test.ts"),
+        "import { test, expect } from 'xmas:test';\ntest('a1', () => { expect((globalThis as any).__pre).toBe(42); });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.test.ts"),
+        "import { test, expect } from 'xmas:test';\ntest('b1', () => { expect(2 + 2).toBe(4); });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sub-a.test.ts"),
+        "import { test, expect } from 'xmas:test';\ntest('sa', () => { expect(1).toBe(1); });\n",
+    )
+    .unwrap();
+
+    let out = xmas()
+        .current_dir(&dir)
+        .args(["--preload", "pre.ts", "test", "--concurrency", "2"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run xmas test --concurrency 2");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("3 pass"), "stdout:\n{stdout}");
+    assert!(stdout.contains("0 fail"), "stdout:\n{stdout}");
+    assert!(stdout.contains("across 3 files."), "stdout:\n{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mkdir_mode_700_is_preserved_under_umask_022() {
+    let dir = std::env::temp_dir().join(format!("xmas-mkdir-umask-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = format!(
+        "import fs, {{ promises as fsp }} from 'node:fs';\n\
+         fs.mkdirSync({d1:?}, {{ recursive: true, mode: 0o700 }});\n\
+         await fsp.mkdir({d2:?}, {{ recursive: true, mode: 0o700 }});\n\
+         console.log((fs.statSync({d1:?}).mode & 0o777).toString(8) + ':' + (fs.statSync({d2:?}).mode & 0o777).toString(8));\n",
+        d1 = dir.join("a/sub1"),
+        d2 = dir.join("b/sub2"),
+    );
+    let out = Command::new("/bin/sh")
+        .args(["-c", "umask 022 && exec \"$0\" -e \"$1\""])
+        .arg(env!("CARGO_BIN_EXE_xmas"))
+        .arg(script)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run umask 022 test");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(stdout.trim(), "700:700");
+}

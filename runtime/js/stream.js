@@ -219,14 +219,17 @@
       this._destroyed = true;
       this.readable = false;
       this._ended = true;
-      if (error) {
-        this._error = error;
-        const waiters = this._waiters.splice(0);
-        for (const waiter of waiters) waiter.reject(error);
-        this.emit('error', error);
+      try {
+        if (error) {
+          this._error = error;
+          const waiters = this._waiters.splice(0);
+          for (const waiter of waiters) waiter.reject(error);
+          this.emit('error', error);
+        }
+      } finally {
+        this.emit('close');
+        __stream_close(this._stream);
       }
-      this.emit('close');
-      __stream_close(this._stream);
       return this;
     }
 

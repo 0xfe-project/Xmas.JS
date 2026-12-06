@@ -34,19 +34,45 @@ impl Env {
         })))
     }
 
+    fn resolve_key(&self, key: &str) -> Option<String> {
+        let inner = self.0.borrow();
+        if inner.vars.contains_key(key) {
+            return Some(key.to_owned());
+        }
+        #[cfg(windows)]
+        {
+            if let Some(found) = inner.vars.keys().find(|k| k.eq_ignore_ascii_case(key)) {
+                return Some(found.clone());
+            }
+        }
+        None
+    }
+
     pub fn get(&self, key: &str) -> Option<String> {
-        self.0.borrow().vars.get(key).cloned()
+        let inner = self.0.borrow();
+        if let Some(value) = inner.vars.get(key) {
+            return Some(value.clone());
+        }
+        #[cfg(windows)]
+        {
+            if let Some((_, value)) = inner.vars.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)) {
+                return Some(value.clone());
+            }
+        }
+        None
     }
 
     pub fn set(&self, key: &str, value: &str) {
+        let actual = self.resolve_key(key).unwrap_or_else(|| key.to_owned());
         self.0
             .borrow_mut()
             .vars
-            .insert(key.to_owned(), value.to_owned());
+            .insert(actual, value.to_owned());
     }
 
     pub fn remove(&self, key: &str) -> Option<String> {
-        self.0.borrow_mut().vars.remove(key)
+        let actual = self.resolve_key(key)?;
+        self.0.borrow_mut().vars.remove(&actual)
     }
 
     pub fn len(&self) -> usize {

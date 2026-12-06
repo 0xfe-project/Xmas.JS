@@ -17,7 +17,7 @@
 
   let ids = 1;
 
-  const bytesOf = (base64) => new Uint8Array(__text_to_bytes(base64, 'base64'));
+  const bytesOf = (base64) => Buffer.from(new Uint8Array(__text_to_bytes(base64, 'base64')));
   const textOf = (bytes) => new TextDecoder().decode(bytes);
 
   // The `env` option as the host takes it. No `env` sends null, which the host reads as "the
@@ -52,6 +52,7 @@
       this.stdout = null;
       this.stderr = null;
       this._id = 0;
+      this._unrefed = false;
     }
 
     kill(signal) {
@@ -59,6 +60,18 @@
       const sent = __cp_kill(this._id, signal === undefined ? '' : String(signal));
       if (sent) this.killed = true;
       return sent;
+    }
+
+    unref() {
+      this._unrefed = true;
+      if (this._id !== 0) __cp_unref(this._id, true);
+      return this;
+    }
+
+    ref() {
+      this._unrefed = false;
+      if (this._id !== 0) __cp_unref(this._id, false);
+      return this;
     }
   }
 
@@ -160,7 +173,8 @@
     const spawnFlags =
       (throughShell ? 1 : 0) |
       (settings.detached ? 2 : 0) |
-      (settings.windowsHide ? 4 : 0);
+      (settings.windowsHide ? 4 : 0) |
+      (settings.windowsVerbatimArguments ? 8 : 0);
     let pid;
     try {
       pid = __cp_spawn(
@@ -330,8 +344,9 @@
     const line = throughShell
       ? [String(command)].concat((args || []).map(String)).join(' ')
       : String(command);
+    const captureFlags = (throughShell ? 1 : 0) | (settings.windowsVerbatimArguments ? 8 : 0);
     const report = JSON.parse(
-      __cp_capture(line, throughShell ? '[]' : encodeArguments(args || []), cwd, env, throughShell, maxBuffer),
+      __cp_capture(line, throughShell ? '[]' : encodeArguments(args || []), cwd, env, captureFlags, maxBuffer),
     );
     if (report.overflow) {
       const error = new Error('maxBuffer length exceeded');

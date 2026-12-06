@@ -5,9 +5,14 @@
 //! it collected and reads the summary the framework leaves behind.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use crate::host::Host;
+
+const WORKER_RESULT_PREFIX: &str = "__XMAS_TEST_RESULT_JSON__:";
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -18,11 +23,25 @@ pub struct Options {
     /// `bun test`): a fixture, a global hook, a polyfill. `run` takes relative paths from its root;
     /// `run_file` from the current directory.
     pub preload: Vec<PathBuf>,
+    /// Number of worker subprocesses to use (`0` selects automatically up to 4; `1` runs inline).
+    pub concurrency: usize,
+    /// Binary path used to spawn isolated test-file workers when running multiple files in parallel.
+    pub parallel_exe: Option<PathBuf>,
+    /// Internal single-file worker mode (invoked by the parent runner with an exact file path).
+    pub worker: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { timeout_ms: 5000, bail: false, name_pattern: None, preload: Vec::new() }
+        Options {
+            timeout_ms: 5000,
+            bail: false,
+            name_pattern: None,
+            preload: Vec::new(),
+            concurrency: 0,
+            parallel_exe: None,
+            worker: false,
+        }
     }
 }
 
@@ -178,6 +197,26 @@ fn load(driver: &mut crate::driver::Driver, path: &Path, options: &Options) -> R
 
 /// Find and run the tests under root, printing a report. True when nothing failed.
 pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
+    if options.worker && filters.len() == 1 {
+        let candidate = Path::new(&filters[0]);
+        let path = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            root.join(candidate)
+        };
+        let result = run_file(&path, options, Host::new());
+        let json = serde_json::json!({
+            "pass": result.pass,
+            "fail": result.fail,
+            "skip": result.skip,
+            "todo": result.todo,
+            "expects": result.expects,
+            "error": result.error,
+        });
+        println!("{WORKER_RESULT_PREFIX}{json}");
+        return result.fail == 0 && result.error.is_none();
+    }
+
     let files = find_tests(root, filters);
     if files.is_empty() {
         eprintln!("xmas test: no test files found");
@@ -195,9 +234,43 @@ pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
     }
     let options = &options;
     let started = Instant::now();
+    let workers = if options.concurrency == 0 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(1, 4)
+    } else {
+        options.concurrency
+    };
+
+    let (total, broken) = if workers > 1 && files.len() > 1 && !options.worker {
+        if let Some(exe) = options.parallel_exe.as_deref() {
+            run_parallel(root, &files, options, exe, workers.min(files.len()))
+        } else {
+            run_serial(root, &files, options)
+        }
+    } else {
+        run_serial(root, &files, options)
+    };
+    println!();
+    println!(" {} pass", total.pass);
+    if total.skip > 0 { println!(" {} skip", total.skip); }
+    if total.todo > 0 { println!(" {} todo", total.todo); }
+    println!(" {} fail", total.fail + broken);
+    println!(" {} expect() calls", total.expects);
+    println!(
+        "Ran {} tests across {} files. [{:.2}s]",
+        total.pass + total.fail + total.skip + total.todo,
+        files.len(),
+        started.elapsed().as_secs_f64()
+    );
+    total.fail == 0 && broken == 0
+}
+
+fn run_serial(root: &Path, files: &[PathBuf], options: &Options) -> (FileResult, u64) {
     let mut total = FileResult::default();
     let mut broken = 0u64;
-    for path in &files {
+    for path in files {
         println!("\n{}:", path.strip_prefix(root).unwrap_or(path).display());
         let result = run_file(path, options, Host::new());
         if let Some(error) = &result.error {
@@ -213,19 +286,133 @@ pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
             break;
         }
     }
-    println!();
-    println!(" {} pass", total.pass);
-    if total.skip > 0 { println!(" {} skip", total.skip); }
-    if total.todo > 0 { println!(" {} todo", total.todo); }
-    println!(" {} fail", total.fail + broken);
-    println!(" {} expect() calls", total.expects);
-    println!(
-        "Ran {} tests across {} files. [{:.2}s]",
-        total.pass + total.fail + total.skip + total.todo,
-        files.len(),
-        started.elapsed().as_secs_f64()
-    );
-    total.fail == 0 && broken == 0
+    (total, broken)
+}
+
+fn run_parallel(
+    root: &Path,
+    files: &[PathBuf],
+    options: &Options,
+    exe: &Path,
+    workers: usize,
+) -> (FileResult, u64) {
+    let next = AtomicUsize::new(0);
+    let bail_hit = AtomicBool::new(false);
+    let out_lock = Mutex::new(());
+    let totals = Mutex::new((FileResult::default(), 0u64));
+
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if options.bail && bail_hit.load(Ordering::Acquire) {
+                    break;
+                }
+                let index = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = files.get(index) else {
+                    break;
+                };
+                let (stdout, stderr, result) = run_worker(root, path, options, exe);
+                if options.bail && (result.fail > 0 || result.error.is_some()) {
+                    bail_hit.store(true, Ordering::Release);
+                }
+                {
+                    let _guard = out_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    println!("\n{}:", path.strip_prefix(root).unwrap_or(path).display());
+                    if !stdout.is_empty() {
+                        print!("{stdout}");
+                        if !stdout.ends_with('\n') {
+                            println!();
+                        }
+                    }
+                    if !stderr.is_empty() {
+                        eprint!("{stderr}");
+                        if !stderr.ends_with('\n') {
+                            eprintln!();
+                        }
+                    }
+                    if let Some(error) = &result.error {
+                        println!("error: {error}");
+                    }
+                }
+                {
+                    let mut acc = totals.lock().unwrap_or_else(|e| e.into_inner());
+                    if result.error.is_some() {
+                        acc.1 += 1;
+                    }
+                    acc.0.pass += result.pass;
+                    acc.0.fail += result.fail;
+                    acc.0.skip += result.skip;
+                    acc.0.todo += result.todo;
+                    acc.0.expects += result.expects;
+                }
+            });
+        }
+    });
+
+    totals.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
+fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (String, String, FileResult) {
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(root);
+    for preload in &options.preload {
+        cmd.arg("--preload").arg(preload);
+    }
+    cmd.arg("test")
+        .arg("--worker")
+        .arg("--timeout")
+        .arg(options.timeout_ms.to_string());
+    if options.bail {
+        cmd.arg("--bail");
+    }
+    if let Some(pattern) = &options.name_pattern {
+        cmd.arg("--test-name-pattern").arg(pattern);
+    }
+    let rel = path.strip_prefix(root).unwrap_or(path);
+    cmd.arg(rel);
+
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(error) => {
+            return (
+                String::new(),
+                String::new(),
+                FileResult {
+                    error: Some(format!("failed to start test worker: {error}")),
+                    ..FileResult::default()
+                },
+            );
+        }
+    };
+
+    let raw_stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let (kept, parsed) = if let Some(pos) = raw_stdout.rfind(WORKER_RESULT_PREFIX) {
+        let payload = raw_stdout[pos + WORKER_RESULT_PREFIX.len()..].trim();
+        let parsed = serde_json::from_str::<serde_json::Value>(payload).ok().map(|value| {
+            let count = |key: &str| value.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+            FileResult {
+                pass: count("pass"),
+                fail: count("fail"),
+                skip: count("skip"),
+                todo: count("todo"),
+                expects: count("expects"),
+                error: value.get("error").and_then(|v| v.as_str()).map(str::to_owned),
+            }
+        });
+        (raw_stdout[..pos].to_owned(), parsed)
+    } else {
+        (raw_stdout.into_owned(), None)
+    };
+
+    let result = parsed.unwrap_or_else(|| FileResult {
+        error: Some(format!(
+            "test worker exited with {} without a summary",
+            output.status
+        )),
+        ..FileResult::default()
+    });
+    (kept, stderr, result)
 }
 
 /// Whether the test file's own evaluation has finished. The entry's bootstrap sets

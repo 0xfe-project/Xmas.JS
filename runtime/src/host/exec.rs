@@ -28,8 +28,10 @@ const BACKLOG: usize = 8;
 
 /// How a command is started: one line of shell, or a program and its arguments.
 pub enum Recipe<'a> {
-    /// Through the platform's shell, which is what a template means.
+    /// Through the platform's default shell, which is what a template means.
     Shell(&'a str),
+    /// Through an explicit shell (e.g. Git Bash on Windows) when `$.shell` is set.
+    ShellWith(&'a str, Option<&'a str>),
     /// Straight to the program, with an argv: no shell, so no quoting and no globs.
     Argv(&'a str, &'a [String]),
 }
@@ -81,6 +83,8 @@ pub struct SpawnOptions {
     pub detached: bool,
     /// Suppress creating a console window on Windows (`CREATE_NO_WINDOW`).
     pub windows_hide: bool,
+    /// Pass arguments verbatim without C-runtime escaping on Windows.
+    pub windows_verbatim_arguments: bool,
 }
 
 /// One running command.
@@ -295,7 +299,7 @@ fn launch(
     options: SpawnOptions,
 ) -> Result<Running, String> {
     // On windows there are no process groups; `group` there means `kill` takes the whole tree.
-    let group = group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_)));
+    let group = group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_) | Recipe::ShellWith(_, _)));
     let mut child = start(recipe, cwd, env, stdio, group, options)?;
     let pid = child.id();
 
@@ -346,6 +350,17 @@ pub fn capture(
     env: &[(String, String)],
     input: Option<&[u8]>,
 ) -> Result<Captured, String> {
+    capture_with_options(recipe, cwd, env, input, SpawnOptions::default())
+}
+
+/// Blocking capture with explicit [`SpawnOptions`].
+pub fn capture_with_options(
+    recipe: Recipe<'_>,
+    cwd: Option<&str>,
+    env: &[(String, String)],
+    input: Option<&[u8]>,
+    options: SpawnOptions,
+) -> Result<Captured, String> {
     let mut child = start(
         recipe,
         cwd,
@@ -356,7 +371,7 @@ pub fn capture(
             stderr: StreamMode::Pipe,
         },
         false,
-        SpawnOptions::default(),
+        options,
     )?;
     let pid = child.id();
 
@@ -443,10 +458,87 @@ fn start(
     group: bool,
     options: SpawnOptions,
 ) -> Result<Child, String> {
+    #[cfg(windows)]
+    let resolve_program = |program: &str| -> Result<std::path::PathBuf, String> {
+        if program.contains('/') || program.contains('\\') || program.contains(':') {
+            return Ok(std::path::PathBuf::from(program));
+        }
+        let path_val = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        if path_val.is_empty() {
+            return Err(format!("ENOENT: no such file or directory, spawn '{program}'"));
+        }
+        let pathext = env
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
+            .map(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(".COM;.EXE;.BAT;.CMD");
+        let exts: Vec<&str> = pathext.split(';').filter(|e| !e.is_empty()).collect();
+        let has_exec_ext = std::path::Path::new(program)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| exts.iter().any(|p| p.trim_start_matches('.').eq_ignore_ascii_case(e)));
+        for raw_dir in path_val.split(';') {
+            let dir_str = raw_dir.trim().trim_matches('"');
+            if dir_str.is_empty() {
+                continue;
+            }
+            let dir = std::path::Path::new(dir_str);
+            if has_exec_ext {
+                let candidate = dir.join(program);
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+            for ext in &exts {
+                let mut name = String::with_capacity(program.len() + ext.len() + 1);
+                name.push_str(program);
+                if !ext.starts_with('.') {
+                    name.push('.');
+                }
+                name.push_str(ext);
+                let candidate = dir.join(&name);
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
+            }
+        }
+        Err(format!("ENOENT: no such file or directory, spawn '{program}'"))
+    };
+
     let mut builder = match recipe {
-        Recipe::Shell(command) => shell(command),
+        Recipe::Shell(command) => shell(command, None),
+        Recipe::ShellWith(command, custom) => {
+            #[cfg(windows)]
+            let custom_resolved = match custom {
+                Some(sh) if !sh.contains('/') && !sh.contains('\\') && !sh.contains(':') => {
+                    Some(resolve_program(sh)?)
+                }
+                other => other.map(std::path::PathBuf::from),
+            };
+            #[cfg(not(windows))]
+            let custom_resolved = custom.map(std::path::PathBuf::from);
+            shell(command, custom_resolved.as_deref())
+        }
         Recipe::Argv(program, arguments) => {
+            #[cfg(windows)]
+            let mut builder = Command::new(resolve_program(program)?);
+            #[cfg(not(windows))]
             let mut builder = Command::new(program);
+            #[cfg(windows)]
+            if options.windows_verbatim_arguments {
+                use std::os::windows::process::CommandExt;
+                for argument in arguments.iter() {
+                    builder.raw_arg(argument);
+                }
+            } else {
+                builder.args(arguments);
+            }
+            #[cfg(not(windows))]
             builder.args(arguments);
             builder
         }
@@ -523,12 +615,19 @@ fn start(
 
     builder
         .spawn()
-        .map_err(|error| format!("{}: {error}", describe_recipe(&recipe)))
+        .map_err(|error| {
+            let prefix = match error.kind() {
+                ErrorKind::NotFound => "ENOENT",
+                ErrorKind::PermissionDenied => "EACCES",
+                _ => "EIO",
+            };
+            format!("{prefix}: {}: {error}", describe_recipe(&recipe))
+        })
 }
 
 fn describe_recipe(recipe: &Recipe<'_>) -> String {
     match recipe {
-        Recipe::Shell(command) => (*command).to_string(),
+        Recipe::Shell(command) | Recipe::ShellWith(command, _) => (*command).to_string(),
         Recipe::Argv(program, arguments) => {
             let mut line = (*program).to_string();
             for argument in arguments.iter() {
@@ -541,22 +640,45 @@ fn describe_recipe(recipe: &Recipe<'_>) -> String {
 }
 
 /// The platform's shell, one line of it.
-fn shell(command: &str) -> Command {
+fn shell(command: &str, custom: Option<&std::path::Path>) -> Command {
     // What Node runs: `cmd.exe /d /s /c "<command>"`, the line handed over as written. Through
     // `arg` it would be quoted for the C runtime's argv rules, which cmd.exe does not follow: every
     // `"` inside came out as `\"`, and a quoted value no longer was one.
     #[cfg(windows)]
     let shell = {
         use std::os::windows::process::CommandExt;
-        let mut shell = Command::new("cmd.exe");
-        shell.raw_arg(format!("/d /s /c \"{command}\""));
-        shell
+        match custom {
+            Some(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let mut cmd = Command::new(path);
+                if name == "cmd" || name == "cmd.exe" {
+                    cmd.raw_arg(format!("/d /s /c \"{command}\""));
+                } else if name == "powershell" || name == "powershell.exe" || name == "pwsh" || name == "pwsh.exe" {
+                    cmd.args(["-NoProfile", "-Command", command]);
+                } else {
+                    cmd.arg("-c").arg(command);
+                }
+                cmd
+            }
+            None => {
+                let mut cmd = Command::new("cmd.exe");
+                cmd.raw_arg(format!("/d /s /c \"{command}\""));
+                cmd
+            }
+        }
     };
     #[cfg(not(windows))]
     let shell = {
-        let mut shell = Command::new("/bin/sh");
-        shell.arg("-c").arg(command);
-        shell
+        let mut cmd = match custom {
+            Some(path) => Command::new(path),
+            None => Command::new("/bin/sh"),
+        };
+        cmd.arg("-c").arg(command);
+        cmd
     };
     shell
 }

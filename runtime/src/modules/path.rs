@@ -431,24 +431,29 @@ where
         return Ok("".into());
     }
 
-    let mut abs_from = None;
+    let from_resolved = resolve_path([from_ref])?;
+    let to_resolved = resolve_path([to_ref])?;
 
-    if !is_absolute(from_ref) {
-        abs_from = Some(
-            std::env::current_dir()?.to_string_lossy().to_string() + MAIN_SEPARATOR_STR + from_ref,
-        );
+    #[cfg(windows)]
+    if from_resolved.eq_ignore_ascii_case(&to_resolved) {
+        return Ok("".into());
+    }
+    #[cfg(not(windows))]
+    if from_resolved == to_resolved {
+        return Ok("".into());
     }
 
-    let mut abs_to = None;
-
-    if !is_absolute(to_ref) {
-        abs_to = Some(
-            std::env::current_dir()?.to_string_lossy().to_string() + MAIN_SEPARATOR_STR + to_ref,
-        );
+    #[cfg(windows)]
+    {
+        let from_prefix = get_path_prefix(Path::new(&from_resolved)).0;
+        let to_prefix = get_path_prefix(Path::new(&to_resolved)).0;
+        if !from_prefix.eq_ignore_ascii_case(&to_prefix) {
+            return Ok(to_resolved);
+        }
     }
 
-    let from_ref = abs_from.as_deref().unwrap_or(from_ref);
-    let to_ref = abs_to.as_deref().unwrap_or(to_ref);
+    let from_ref = from_resolved.as_str();
+    let to_ref = to_resolved.as_str();
 
     let mut from_index = 0;
     let mut to_index = 0;
@@ -459,7 +464,12 @@ where
             + from_index;
         let to_next =
             find_next_separator(&to_ref[to_index..]).unwrap_or(to_ref.len() - to_index) + to_index;
-        if from_ref[from_index..from_next] != to_ref[to_index..to_next] {
+        let same = if cfg!(windows) {
+            from_ref[from_index..from_next].eq_ignore_ascii_case(&to_ref[to_index..to_next])
+        } else {
+            from_ref[from_index..from_next] == to_ref[to_index..to_next]
+        };
+        if !same {
             break;
         }
         from_index = from_next + 1; //move past the separator
@@ -490,11 +500,7 @@ where
         }
         to_index = to_next + 1; // Move past the separator
     }
-    Ok(if relative.is_empty() {
-        ".".into()
-    } else {
-        relative
-    })
+    Ok(relative)
 }
 
 fn join_resolve_path<S, I>(
@@ -1191,5 +1197,15 @@ mod tests {
         assert_eq!(replace_backslash("C:\\Program Files"), "C:/Program Files");
         assert_eq!(replace_backslash("/usr/local/bin"), "/usr/local/bin");
         assert_eq!(replace_backslash("C:\\Users\\User\\"), "C:/Users/User/");
+    }
+
+    #[test]
+    fn test_relative_normalizes_both_sides() {
+        let _shared = THREAD_LOCK.lock().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let abs_sub = cwd.join("sub").to_string_lossy().into_owned();
+        assert_eq!(relative("sub", &abs_sub).unwrap(), "");
+        assert_eq!(relative("a/b", "a/b/c").unwrap(), "c");
+        assert_eq!(relative(resolve_path(["/d"].iter()).unwrap(), "/d").unwrap(), "");
     }
 }
