@@ -76,7 +76,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__fetch",
-                7,
+                8,
                 move |scope: &mut Scope<'_>,
                       id: f64,
                       method: String,
@@ -84,8 +84,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       headers: String,
                       redirect: String,
                       body: Value,
-                      tls: Value|
+                      tls: Value,
+                      decompress: Value|
                       -> Result<Value, RuntimeError> {
+                    let decompress = !matches!(decompress, Value::Bool(false));
                     let tls = match tls {
                         Value::Undefined | Value::Null => ClientOptions::default(),
                         other => client_options(&String::from_js(scope, other)?),
@@ -151,7 +153,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         match sent.await {
                             Ok(response) => {
                                 let description = describe(&response);
-                                let encoding = response.encoding;
+                                let encoding = if decompress {
+                                    response.encoding
+                                } else {
+                                    Encoding::Identity
+                                };
                                 let body = response.body;
                                 smol::spawn(
                                     async move { pump(body, encoding, chunk_tx, abort, pump_stop).await },

@@ -496,3 +496,41 @@ server.listen(%PORT%, "127.0.0.1");
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert_eq!(body, r#"{"status":308,"location":"/target"}"#);
 }
+
+#[test]
+fn http_request_keeps_compressed_bytes_while_fetch_decompresses() {
+    let port = free_port();
+    let script = r#"
+import http from "node:http";
+import { gzipSync, gunzipSync } from "node:zlib";
+
+const server = http.createServer((request, response) => {
+  if (request.url === "/gz") {
+    response.writeHead(200, { "content-encoding": "gzip" }).end(gzipSync(Buffer.from("hello-gzip")));
+  } else {
+    http.get("http://127.0.0.1:%PORT%/gz", async (res) => {
+      const chunks = [];
+      for await (const c of res) chunks.push(c);
+      const rawBody = gunzipSync(Buffer.concat(chunks)).toString("utf8");
+      const fetched = await (await fetch("http://127.0.0.1:%PORT%/gz")).text();
+      response.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ encoding: res.headers["content-encoding"], rawBody, fetched }),
+      );
+    });
+  }
+});
+server.listen(%PORT%, "127.0.0.1");
+"#
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut stream = connect(port);
+    stream
+        .write_all(b"GET /probe HTTP/1.1\r\nHost: t\r\n\r\n")
+        .expect("write");
+    let (head, body) = response(&mut stream);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(
+        body,
+        r#"{"encoding":"gzip","rawBody":"hello-gzip","fetched":"hello-gzip"}"#
+    );
+}

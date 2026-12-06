@@ -51,6 +51,8 @@ pub struct Request {
     pub body: Vec<u8>,
     /// The peer's address, or empty when the transport does not name one.
     pub peer: String,
+    /// TLS SNI hostname from the handshake, if this connection arrived over HTTPS with one.
+    pub servername: Option<String>,
 }
 
 impl Request {
@@ -65,6 +67,7 @@ impl Request {
             self.headers.into_js(context)?,
             crate::modules::bytes::give(context, &self.body)?,
             self.peer.into_js(context)?,
+            self.servername.unwrap_or_default().into_js(context)?,
         ])
     }
 }

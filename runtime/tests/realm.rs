@@ -202,7 +202,7 @@ fn kill_rejects_a_waiting_evaluation() {
     }
     run(&mut h, "globalThis.__r.kill(); return 'killed';");
     for _ in 0..8 {
-        let _ = h.driver().slice();
+        h.driver().slice().unwrap();
     }
     let state = run(&mut h, "return String(globalThis.__state);");
     assert!(state.contains("rejected"), "the evaluation was not rejected: {state}");

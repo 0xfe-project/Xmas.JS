@@ -272,10 +272,19 @@
         const type = definition.type || (definition.multiple ? 'string' : 'boolean');
         let value = true;
         if (equals >= 0) {
+          if (type === 'boolean' && strict) {
+            throw new TypeError("Option '--" + name + "' does not take an argument");
+          }
           value = body.slice(equals + 1);
-        } else if (type !== 'boolean' && index + 1 < args.length) {
-          index += 1;
-          value = args[index];
+        } else if (type !== 'boolean') {
+          if (index + 1 < args.length) {
+            index += 1;
+            value = args[index];
+          } else if (strict) {
+            throw new TypeError("Option '--" + name + "' argument missing");
+          } else {
+            value = undefined;
+          }
         }
         if (type === 'boolean' && equals < 0) {
           value = true;
@@ -300,10 +309,17 @@
           unknown.push(body);
           continue;
         }
+        const shortType = definition.type || (definition.multiple ? 'string' : 'boolean');
         let value = true;
-        if ((definition.type || 'boolean') !== 'boolean' && index + 1 < args.length) {
-          index += 1;
-          value = args[index];
+        if (shortType !== 'boolean') {
+          if (index + 1 < args.length) {
+            index += 1;
+            value = args[index];
+          } else if (strict) {
+            throw new TypeError("Option '-" + body + "' argument missing");
+          } else {
+            value = undefined;
+          }
         }
         if (definition.multiple) {
           if (!values[name]) values[name] = [];

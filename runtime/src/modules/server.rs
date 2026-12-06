@@ -694,6 +694,7 @@ async fn answer_on(
         headers,
         body,
         peer,
+        servername: None,
     }));
 
     let outcome = future::or(

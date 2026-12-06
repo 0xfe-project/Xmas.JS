@@ -302,7 +302,7 @@ fn servername_pins_ip_and_verifies_certificate_against_sni() {
     let seen = reported(
         r#"
 const server = https.createServer({ key: TLS.serverKey, cert: TLS.serverCert }, (request, response) => {
-  response.end(request.headers.host || "");
+  response.end((request.headers.host || "") + "|" + (request.socket.servername || ""));
 });
 (async () => {
   const port = await listening(server);
@@ -317,8 +317,8 @@ const server = https.createServer({ key: TLS.serverKey, cert: TLS.serverCert }, 
     );
     let port = seen["port"].as_u64().expect("port");
     assert_eq!(seen["ok"]["status"], 200, "{seen}");
-    assert_eq!(seen["ok"]["body"], format!("127.0.0.1:{port}"), "{seen}");
+    assert_eq!(seen["ok"]["body"], format!("127.0.0.1:{port}|localhost"), "{seen}");
     assert_eq!(seen["customHost"]["status"], 200, "{seen}");
-    assert_eq!(seen["customHost"]["body"], "custom.test", "{seen}");
+    assert_eq!(seen["customHost"]["body"], "custom.test|localhost", "{seen}");
     assert!(seen["wrongSni"]["error"].is_string(), "{seen}");
 }

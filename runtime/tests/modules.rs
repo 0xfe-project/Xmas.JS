@@ -2374,6 +2374,34 @@ fn event_emitter_max_listeners_and_prepend_once() {
 }
 
 #[test]
+fn buffer_from_array_buffer_shares_backing_memory() {
+    let mut h = Harness::with_modules();
+    h.eval(
+        r#"
+        const ab = new ArrayBuffer(16);
+        const u8 = new Uint8Array(ab);
+        for (let i = 0; i < 16; i += 1) u8[i] = i;
+        const view = Buffer.from(ab, 4, 6);
+        view[0] = 99;
+        u8[5] = 77;
+        globalThis.res = JSON.stringify({
+          isBuf: Buffer.isBuffer(view),
+          sameBuf: view.buffer === ab,
+          byteOffset: view.byteOffset,
+          byteLength: view.byteLength,
+          u8At4: u8[4],
+          viewAt1: view[1],
+        });
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        h.expect_text("res"),
+        r#"{"isBuf":true,"sameBuf":true,"byteOffset":4,"byteLength":6,"u8At4":99,"viewAt1":77}"#,
+    );
+}
+
+#[test]
 fn file_url_dynamic_import_and_query_cache_busting() {
     let base = std::env::temp_dir().join(format!("xmas-file-url-{}", std::process::id()));
     let dir = base.join("with space");

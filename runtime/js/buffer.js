@@ -33,12 +33,13 @@
       if (typeof value === 'string') {
         return Buffer.fromString(value, typeof encodingOrOffset === 'string' ? encodingOrOffset : 'utf8');
       }
-      if (value instanceof ArrayBuffer) {
+      if (
+        value instanceof ArrayBuffer ||
+        (typeof SharedArrayBuffer === 'function' && value instanceof SharedArrayBuffer)
+      ) {
         const offset = typeof encodingOrOffset === 'number' ? encodingOrOffset : 0;
         const size = typeof length === 'number' ? length : value.byteLength - offset;
-        const out = new Buffer(size);
-        out.set(new Uint8Array(value, offset, size));
-        return out;
+        return new Buffer(value, offset, size);
       }
       if (ArrayBuffer.isView(value)) {
         const out = new Buffer(value.length);
