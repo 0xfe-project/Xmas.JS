@@ -7,6 +7,15 @@
     return error;
   };
 
+  const timeoutError = (message) => {
+    if (typeof globalThis.DOMException === 'function') {
+      return new globalThis.DOMException(message, 'TimeoutError');
+    }
+    const error = new Error(message);
+    error.name = 'TimeoutError';
+    return error;
+  };
+
   class AbortSignal extends EventTarget {
     constructor() {
       super();
@@ -26,9 +35,9 @@
       const signal = new AbortSignal();
       const delay = Number(milliseconds) || 0;
       if (delay > 0) {
-        setTimeout(() => signal._abort(abortError('signal timed out')), delay);
+        setTimeout(() => signal._abort(timeoutError('signal timed out')), delay);
       } else {
-        signal._abort(abortError('signal timed out'));
+        signal._abort(timeoutError('signal timed out'));
       }
       return signal;
     }

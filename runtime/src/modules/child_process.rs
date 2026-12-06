@@ -115,7 +115,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       arguments: String,
                       cwd: String,
                       env: String,
-                      through_shell: bool,
+                      flags: u32,
                       stdio: String|
                       -> Result<Value, RuntimeError> {
                     let arguments = match parse_arguments(&arguments) {
@@ -126,6 +126,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
+                    let through_shell = (flags & 1) != 0;
+                    let options = exec::SpawnOptions {
+                        detached: (flags & 2) != 0,
+                        windows_hide: (flags & 4) != 0,
+                    };
                     let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
                     let recipe = if through_shell {
                         Recipe::Shell(&program)
@@ -133,7 +138,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Recipe::Argv(&program, &arguments)
                     };
                     let stdio = parse_stdio(&stdio);
-                    match exec::spawn_with_stdio(recipe, cwd, &env, stdio) {
+                    match exec::spawn_with_options(recipe, cwd, &env, stdio, options) {
                         Ok(running) => {
                             // The pid goes back as the call's answer: Node's `child.pid` is set by
                             // the time spawn() returns, and callers use it on the next line.

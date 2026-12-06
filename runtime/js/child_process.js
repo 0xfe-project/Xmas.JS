@@ -157,9 +157,21 @@
     child.spawnargs = throughShell ? [line] : [String(command)].concat(arguments_.map(String));
 
     const modes = stdioModes(settings.stdio);
+    const spawnFlags =
+      (throughShell ? 1 : 0) |
+      (settings.detached ? 2 : 0) |
+      (settings.windowsHide ? 4 : 0);
     let pid;
     try {
-      pid = __cp_spawn(id, line, throughShell ? '[]' : encodeArguments(arguments_), cwd, env, throughShell, modes.join(','));
+      pid = __cp_spawn(
+        id,
+        line,
+        throughShell ? '[]' : encodeArguments(arguments_),
+        cwd,
+        env,
+        spawnFlags,
+        modes.join(',')
+      );
     } catch (error) {
       // Node reports a failed spawn as an 'error' event on the returned object, not as a throw, and
       // the object still has its three streams (empty ones), which callers attach listeners to.

@@ -369,6 +369,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "getDefaultHighWaterMark",
         "pipeline",
         "finished",
+        "isDisturbed",
+        "isErrored",
+        "isReadable",
         "promises",
         "default",
     ];

@@ -110,7 +110,7 @@ const mark: PerformanceMark = performance.mark("a", { detail: 1 });
 performance.measure("a-to-now", "a");
 performance.measure("opts", { start: 0, duration: 5 });
 const now: number = perf.now() + performance.timeOrigin;
-perfDefault.now();
+perfDefault.performance.now();
 const obs = new PerformanceObserver((list, observer) => {
     for (const entry of list.getEntriesByType("mark")) void entry.startTime;
     observer.disconnect();

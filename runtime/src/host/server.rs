@@ -27,7 +27,7 @@ use futures_lite::future;
 use futures_lite::stream::Stream as _;
 use smol::LocalExecutor;
 use trillium::Conn;
-use trillium_http::HttpContext;
+use trillium_http::{HttpConfig, HttpContext};
 use trillium_smol::SmolTransport;
 
 pub use trillium_http::Upgrade;
@@ -379,7 +379,9 @@ where
     // One executor per worker, leaked because it lives as long as the thread does. Connection
     // futures are spawned here and are never required to be Send.
     let executor: &'static LocalExecutor = Box::leak(Box::new(LocalExecutor::new()));
-    let context = Arc::new(HttpContext::new());
+    let context = Arc::new(HttpContext::new().with_config(
+        HttpConfig::default().with_received_body_max_len(128 * 1024 * 1024),
+    ));
     // The handler is built here, on this thread, and gets the executor and this worker's own stop
     // sender, so the realm can ask to stop being served without reaching outside itself.
     let (handler, upgraded) = make(index, executor, stop);
@@ -403,6 +405,7 @@ where
 
             match accepted {
                 Ok((stream, peer)) => {
+                    let _ = stream.set_nodelay(true);
                     let context = Arc::clone(&context);
                     let handler = Rc::clone(&handler);
                     let upgraded = Rc::clone(&upgraded);

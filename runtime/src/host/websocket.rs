@@ -36,7 +36,7 @@ const OP_PONG: u8 = 0x0A;
 const QUEUE: usize = 32;
 /// A message bigger than this is refused rather than buffered; a peer can send a length and then
 /// take its time, and nothing here should be talked into an arbitrary allocation.
-const MAX_MESSAGE: usize = 8 << 20;
+const MAX_MESSAGE: usize = 128 << 20;
 
 /// The accept value of the handshake: base64 of sha1 over the client's key and the fixed GUID.
 pub fn accept_for(key: &str) -> String {
@@ -133,8 +133,10 @@ impl Ws {
 }
 
 /// Run one upgraded server connection until it ends.
-pub async fn serve(ws: Rc<Ws>, pipes: Pipes, upgrade: Upgrade<Transport>) {
-    run_loop(ws, pipes, upgrade, false, Vec::new(), vec![OP_OPEN]).await;
+pub async fn serve(ws: Rc<Ws>, pipes: Pipes, mut upgrade: Upgrade<Transport>) {
+    let initial_buf = upgrade.take_buffer();
+    let transport = upgrade.into_transport();
+    run_loop(ws, pipes, transport, false, initial_buf, vec![OP_OPEN]).await;
 }
 
 /// Connect an outbound client WebSocket to `url`, run the HTTP/1.1 upgrade handshake, and run the frame loop.
@@ -589,32 +591,29 @@ async fn write_frame<S: AsyncWriteExt + Unpin>(
     let Some((&opcode, payload)) = message.split_first() else {
         return Ok(());
     };
-    let mut head = Vec::with_capacity(14);
-    head.push(0x80 | opcode);
     let mask_bit = if mask { 0x80u8 } else { 0x00u8 };
     let len = payload.len();
+    let extra = if len < 126 { 0 } else if len <= u16::MAX as usize { 2 } else { 8 };
+    let mut frame = Vec::with_capacity(2 + extra + if mask { 4 } else { 0 } + len);
+    frame.push(0x80 | opcode);
     if len < 126 {
-        head.push(mask_bit | len as u8);
+        frame.push(mask_bit | len as u8);
     } else if len <= u16::MAX as usize {
-        head.push(mask_bit | 126);
-        head.extend_from_slice(&(len as u16).to_be_bytes());
+        frame.push(mask_bit | 126);
+        frame.extend_from_slice(&(len as u16).to_be_bytes());
     } else {
-        head.push(mask_bit | 127);
-        head.extend_from_slice(&(len as u64).to_be_bytes());
+        frame.push(mask_bit | 127);
+        frame.extend_from_slice(&(len as u64).to_be_bytes());
     }
     if mask {
         let mut key = [0u8; 4];
         getrandom::fill(&mut key).map_err(|e| io::Error::other(format!("getrandom: {e}")))?;
-        head.extend_from_slice(&key);
-        let masked: Vec<u8> = payload
-            .iter()
-            .enumerate()
-            .map(|(i, b)| b ^ key[i % 4])
-            .collect();
-        stream.write_all(&head).await?;
-        stream.write_all(&masked).await
+        frame.extend_from_slice(&key);
+        for (i, b) in payload.iter().enumerate() {
+            frame.push(b ^ key[i % 4]);
+        }
     } else {
-        stream.write_all(&head).await?;
-        stream.write_all(payload).await
+        frame.extend_from_slice(payload);
     }
+    stream.write_all(&frame).await
 }

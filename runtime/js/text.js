@@ -73,7 +73,13 @@
       if (input === undefined) return '';
       const bytes = viewOf(input);
       if (bytes.length === 0) return '';
-      return __bytes_to_text(bytes, this._encoding);
+      let text = this.fatal
+        ? __bytes_to_text_fatal(bytes, this._encoding)
+        : __bytes_to_text(bytes, this._encoding);
+      if (!this.ignoreBOM && text.charCodeAt(0) === 0xfeff) {
+        text = text.slice(1);
+      }
+      return text;
     }
   }
 

@@ -47,7 +47,7 @@
     }
     const registry = globalThis[Symbol.for('xmas.cjs')];
     const record = registry && registry.get(path);
-    if (record && record.cjs) return record.exports;
+    if (record && record.cjs) return record.__exec ? record.__exec() : record.exports;
     if (path.endsWith('.json')) return ns.default;
     try {
       void ns.default;

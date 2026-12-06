@@ -286,14 +286,124 @@
       return consume(this).then((bytes) => new Blob([bytes], { type: this.headers.get('content-type') || '' }));
     };
     target.prototype.formData = function formData() {
-      return this.text().then((text) => {
-        const type = this.headers.get('content-type') || '';
-        if (type.indexOf('application/x-www-form-urlencoded') === 0) {
-          return FormData._fromUrlEncoded(text);
-        }
-        throw typeError('formData() only understands urlencoded bodies for now, got ' + type);
-      });
+      const contentType = this.headers.get('content-type') || '';
+      return consume(this).then((bytes) => parseFormDataBody(bytes, contentType));
     };
+  }
+
+  function indexOfBytes(haystack, needle, fromIndex) {
+    const first = needle[0];
+    const limit = haystack.length - needle.length;
+    let at = fromIndex;
+    while (at <= limit) {
+      at = haystack.indexOf(first, at);
+      if (at < 0 || at > limit) return -1;
+      let matched = true;
+      for (let j = 1; j < needle.length; j += 1) {
+        if (haystack[at + j] !== needle[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) return at;
+      at += 1;
+    }
+    return -1;
+  }
+
+  function unquoteParam(value) {
+    if (value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"') {
+      return value.slice(1, -1).replace(/\\(.)/g, '$1');
+    }
+    return value;
+  }
+
+  function parseDisposition(header) {
+    const nameMatch = /;\s*name=("(?:\\.|[^"])*"|[^;\s]+)/i.exec(header);
+    const filenameMatch = /;\s*filename=("(?:\\.|[^"])*"|[^;\s]+)/i.exec(header);
+    return {
+      name: nameMatch ? unquoteParam(nameMatch[1]) : null,
+      filename: filenameMatch ? unquoteParam(filenameMatch[1]) : null,
+    };
+  }
+
+  function parseMultipart(bytes, contentType) {
+    const boundaryMatch = /;\s*boundary=(?:"([^"]*)"|([^\s;]+))/i.exec(contentType);
+    const boundary = boundaryMatch ? (boundaryMatch[1] !== undefined ? boundaryMatch[1] : boundaryMatch[2]) : '';
+    if (!boundary) throw typeError('multipart/form-data missing boundary parameter');
+    const delim = encoder('--' + boundary);
+    const crlfcrlf = encoder('\r\n\r\n');
+    const lflf = encoder('\n\n');
+    const form = new FormData();
+    let pos = indexOfBytes(bytes, delim, 0);
+    if (pos < 0) throw typeError('malformed multipart/form-data body');
+    while (pos >= 0) {
+      let after = pos + delim.length;
+      if (bytes[after] === 0x2d && bytes[after + 1] === 0x2d) {
+        return form;
+      }
+      if (bytes[after] === 0x0d && bytes[after + 1] === 0x0a) after += 2;
+      else if (bytes[after] === 0x0a) after += 1;
+      else throw typeError('malformed multipart/form-data boundary');
+
+      const p1 = indexOfBytes(bytes, crlfcrlf, after);
+      const p2 = indexOfBytes(bytes, lflf, after);
+      let headEnd = -1;
+      let sepLen = 0;
+      if (p1 >= 0 && (p2 < 0 || p1 < p2)) {
+        headEnd = p1;
+        sepLen = 4;
+      } else if (p2 >= 0) {
+        headEnd = p2;
+        sepLen = 2;
+      } else {
+        throw typeError('malformed multipart/form-data headers');
+      }
+
+      const headerBlock = decoder(bytes.subarray(after, headEnd));
+      const bodyStart = headEnd + sepLen;
+      const next = indexOfBytes(bytes, delim, bodyStart);
+      if (next < 0) throw typeError('malformed multipart/form-data closing boundary');
+      let bodyEnd = next;
+      if (bodyEnd >= bodyStart + 2 && bytes[bodyEnd - 2] === 0x0d && bytes[bodyEnd - 1] === 0x0a) {
+        bodyEnd -= 2;
+      } else if (bodyEnd >= bodyStart + 1 && bytes[bodyEnd - 1] === 0x0a) {
+        bodyEnd -= 1;
+      }
+
+      let partDisposition = '';
+      let partType = '';
+      for (const line of headerBlock.split(/\r?\n/)) {
+        const colon = line.indexOf(':');
+        if (colon <= 0) continue;
+        const hName = line.slice(0, colon).trim().toLowerCase();
+        const hVal = line.slice(colon + 1).trim();
+        if (hName === 'content-disposition') partDisposition = hVal;
+        else if (hName === 'content-type') partType = hVal;
+      }
+      const disp = parseDisposition(partDisposition);
+      if (disp.name !== null) {
+        const partBytes = bytes.slice(bodyStart, bodyEnd);
+        if (disp.filename !== null) {
+          form.append(disp.name, new File([partBytes], disp.filename, { type: partType || 'application/octet-stream' }));
+        } else {
+          form.append(disp.name, decoder(partBytes));
+        }
+      }
+      pos = next;
+    }
+    return form;
+  }
+
+  function parseFormDataBody(bytes, contentType) {
+    const essence = String(contentType || '').split(';')[0].trim().toLowerCase();
+    if (essence === 'application/x-www-form-urlencoded') {
+      return FormData._fromUrlEncoded(decoder(bytes));
+    }
+    if (essence === 'multipart/form-data') {
+      return parseMultipart(bytes, contentType);
+    }
+    throw typeError('formData() cannot parse content-type: ' + contentType);
   }
 
   // ---------------------------------------------------------------- FormData

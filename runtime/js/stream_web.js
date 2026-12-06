@@ -41,15 +41,16 @@
       if (source === undefined || source === null) source = {};
       const settings = strategy || {};
       const type = source.type;
-      if (type !== undefined && type !== 'byte') {
-        throw rangeError('The type of a ReadableStream source has to be byte');
+      if (type !== undefined && type !== 'bytes' && type !== 'byte') {
+        throw rangeError('The type of a ReadableStream source has to be bytes');
       }
-      const bytes = type === 'byte';
+      const bytes = type === 'bytes' || type === 'byte';
       this._source = source;
       this._byte = bytes;
       this._queue = __sw_open(bytes);
       this._queueOpen = true;
       this._state = 'readable';
+      this._disturbed = false;
       this._closeRequested = false;
       this._storedError = null;
       this._reader = null;
@@ -98,6 +99,7 @@
       if (this._reader !== null) {
         return rejected(typeError('Cannot cancel a stream that is locked to a reader'));
       }
+      this._disturbed = true;
       return this._cancel(reason);
     }
 
@@ -237,6 +239,7 @@
         throw rangeError('The only reader mode is byob');
       }
       if (this._reader !== null) throw typeError('The stream is already locked to a reader');
+      this._disturbed = true;
       return mode === 'byob'
         ? new ReadableStreamBYOBReader(this)
         : new ReadableStreamDefaultReader(this);
@@ -274,10 +277,12 @@
     }
 
     tee() {
+      this._disturbed = true;
       return this._tee();
     }
 
     pipeTo(destination, options) {
+      this._disturbed = true;
       return this._pipeTo(destination, options);
     }
 
@@ -946,38 +951,46 @@
 
   ReadableStream.prototype._tee = function () {
     const reader = this.getReader();
-    const want = [false, false];
     const controllers = [null, null];
     const cancelled = [false, false];
+    const reasons = [undefined, undefined];
     let reading = false;
+    let readAgain = false;
     let finished = false;
 
     const pump = () => {
-      if (reading || finished) return;
-      if (!want[0] || !want[1]) return;
+      if (finished) return;
+      if (reading) {
+        readAgain = true;
+        return;
+      }
       reading = true;
       reader.read().then(
         (result) => {
           reading = false;
           if (result.done) {
-            finished = true;
-            controllers[0].close();
-            controllers[1].close();
-            reader.releaseLock();
+            if (!finished) {
+              finished = true;
+              if (!cancelled[0]) controllers[0].close();
+              if (!cancelled[1]) controllers[1].close();
+              reader.releaseLock();
+            }
             return;
           }
-          // One chunk, both branches: the same reference reaches each reader.
-          controllers[0].enqueue(result.value);
-          controllers[1].enqueue(result.value);
-          want[0] = false;
-          want[1] = false;
-          pump();
+          // One chunk, both branches: the same reference reaches each live reader.
+          const again = readAgain;
+          readAgain = false;
+          if (!cancelled[0]) controllers[0].enqueue(result.value);
+          if (!cancelled[1]) controllers[1].enqueue(result.value);
+          if (again) pump();
         },
         (error) => {
           reading = false;
-          finished = true;
-          controllers[0].error(error);
-          controllers[1].error(error);
+          if (!finished) {
+            finished = true;
+            if (!cancelled[0]) controllers[0].error(error);
+            if (!cancelled[1]) controllers[1].error(error);
+          }
         }
       );
     };
@@ -989,14 +1002,16 @@
             controllers[index] = controller;
           },
           pull() {
-            want[index] = true;
             pump();
           },
           cancel(reason) {
             cancelled[index] = true;
-            if (!cancelled[0] || !cancelled[1]) return undefined;
-            finished = true;
-            return reader.cancel(reason);
+            reasons[index] = reason;
+            if (cancelled[0] && cancelled[1]) {
+              finished = true;
+              return reader.cancel(reasons);
+            }
+            return undefined;
           },
         },
         { highWaterMark: 0 }

@@ -40,6 +40,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "MessageChannel",
         "MessagePort",
         "receiveMessageOnPort",
+        "markAsUncloneable",
         "default",
     ];
     let exports = super::collect(driver, &module, &names)?;

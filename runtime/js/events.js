@@ -4,21 +4,25 @@
       Object.defineProperty(this, '_events', { value: new Map(), enumerable: false });
     }
     addListener(name, listener) {
+      if (name !== 'newListener') {
+        const nl = this._events.get('newListener');
+        if (nl && nl.length > 0) this.emit('newListener', name, listener.listener || listener);
+      }
       const list = this._events.get(name);
       if (list) list.push(listener); else this._events.set(name, [listener]);
       return this;
     }
     on(name, listener) { return this.addListener(name, listener); }
     prependListener(name, listener) {
+      if (name !== 'newListener') {
+        const nl = this._events.get('newListener');
+        if (nl && nl.length > 0) this.emit('newListener', name, listener.listener || listener);
+      }
       const list = this._events.get(name);
       if (list) list.unshift(listener); else this._events.set(name, [listener]);
       return this;
     }
     once(name, listener) {
-      // A once wrapper removes itself while the list is being walked, so emits
-      // for this name have to run over a snapshot; every other name does not.
-      if (!this._snapshot) Object.defineProperty(this, '_snapshot', { value: new Set(), enumerable: false });
-      this._snapshot.add(name);
       const wrapper = (...args) => {
         this.removeListener(name, wrapper);
         listener.apply(this, args);
@@ -27,8 +31,6 @@
       return this.addListener(name, wrapper);
     }
     prependOnceListener(name, listener) {
-      if (!this._snapshot) Object.defineProperty(this, '_snapshot', { value: new Set(), enumerable: false });
-      this._snapshot.add(name);
       const wrapper = (...args) => {
         this.removeListener(name, wrapper);
         listener.apply(this, args);
@@ -55,12 +57,38 @@
       const list = this._events.get(name);
       if (!list) return this;
       const at = list.findIndex((item) => item === listener || item.listener === listener);
-      if (at >= 0) list.splice(at, 1);
+      if (at >= 0) {
+        const [removed] = list.splice(at, 1);
+        if (name !== 'removeListener') {
+          const rl = this._events.get('removeListener');
+          if (rl && rl.length > 0) this.emit('removeListener', name, removed.listener || removed);
+        }
+      }
       return this;
     }
     off(name, listener) { return this.removeListener(name, listener); }
     removeAllListeners(name) {
-      if (name === undefined) this._events.clear(); else this._events.delete(name);
+      const rl = this._events.get('removeListener');
+      if (!rl || rl.length === 0) {
+        if (name === undefined) this._events.clear(); else this._events.delete(name);
+        return this;
+      }
+      if (name !== undefined) {
+        const list = this._events.get(name);
+        if (list) {
+          this._events.delete(name);
+          if (name !== 'removeListener') {
+            for (let i = list.length - 1; i >= 0; i -= 1) {
+              this.emit('removeListener', name, list[i].listener || list[i]);
+            }
+          }
+        }
+        return this;
+      }
+      for (const key of [...this._events.keys()]) {
+        if (key !== 'removeListener') this.removeAllListeners(key);
+      }
+      this.removeAllListeners('removeListener');
       return this;
     }
     emit(name, ...args) {
@@ -72,7 +100,7 @@
         }
         return false;
       }
-      const snapshot = this._snapshot && this._snapshot.has(name) ? list.slice() : list;
+      const snapshot = list.slice();
       for (let index = 0; index < snapshot.length; index += 1) snapshot[index].apply(this, args);
       return true;
     }

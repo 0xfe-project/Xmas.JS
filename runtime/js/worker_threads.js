@@ -294,6 +294,29 @@
   }
   if (inWorker && init.data !== '') workerData = codec.decode(init.data);
 
+  const markAsUncloneable = (value) => {
+    if (value && (typeof value === 'object' || typeof value === 'function')) {
+      try {
+        Object.defineProperty(value, Symbol.for('nodejs.worker_threads.uncloneable'), {
+          value: true,
+          enumerable: false,
+          configurable: true,
+        });
+      } catch {
+        // Non-extensible objects ignore the marker cleanly.
+      }
+    }
+  };
+
+  for (const [name, value] of [['MessageChannel', MessageChannel], ['MessagePort', MessagePort]]) {
+    Object.defineProperty(global, name, {
+      value,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+
   const api = {
     isMainThread: !inWorker,
     threadId: inWorker ? init.threadId : 0,
@@ -305,6 +328,7 @@
     MessageChannel,
     MessagePort,
     receiveMessageOnPort,
+    markAsUncloneable,
   };
   api.default = api;
   global.__worker_threads_module = api;

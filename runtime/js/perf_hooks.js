@@ -146,6 +146,9 @@
       return { idle: 0, active: 0, utilization: 0 };
     }
 
+    // No-op: resource timing entries are not recorded in this runtime.
+    markResourceTiming() {}
+
     _timeOf(value, fallback) {
       if (value === undefined) return fallback;
       if (typeof value === 'number') return value;
@@ -266,6 +269,7 @@
   globalThis.performance = new Performance();
   globalThis.PerformanceObserver = PerformanceObserver;
   globalThis.__perf_hooks_module = {
+    performance: globalThis.performance,
     Performance,
     PerformanceEntry,
     PerformanceMark,

@@ -147,6 +147,7 @@ interface XmasGlobalCrypto extends Crypto {
     createCipheriv: typeof import("node:crypto").createCipheriv;
     createDecipheriv: typeof import("node:crypto").createDecipheriv;
     getCiphers: typeof import("node:crypto").getCiphers;
+    getHashes: typeof import("node:crypto").getHashes;
     webcrypto: Crypto;
 }
 

@@ -45,10 +45,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
-                        smol::fs::read(path)
+                        smol::fs::read(&path)
                             .await
                             .map(Payload::Bytes)
-                            .map_err(|error| describe(&error))
+                            .map_err(|error| describe_path(&error, "open", &path))
                     })
                 },
             )
@@ -75,17 +75,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                                 .create(true)
                                 .write(true)
                                 .append(true)
-                                .open(path)
+                                .open(&path)
                                 .await
-                                .map_err(|error| describe(&error))?;
+                                .map_err(|error| describe_path(&error, "open", &path))?;
                             file.write_all(&bytes)
                                 .await
-                                .map_err(|error| describe(&error))?;
-                            file.flush().await.map_err(|error| describe(&error))?;
-                        } else {
-                            smol::fs::write(path, bytes)
+                                .map_err(|error| describe_path(&error, "write", &path))?;
+                            file.flush()
                                 .await
-                                .map_err(|error| describe(&error))?;
+                                .map_err(|error| describe_path(&error, "write", &path))?;
+                        } else {
+                            smol::fs::write(&path, bytes)
+                                .await
+                                .map_err(|error| describe_path(&error, "open", &path))?;
                         }
                         Ok(Payload::Bytes(Vec::new()))
                     })
@@ -105,13 +107,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String, recursive: bool| {
                     start(scope, &pending, async move {
                         let outcome = if recursive {
-                            smol::fs::create_dir_all(path).await
+                            smol::fs::create_dir_all(&path).await
                         } else {
-                            smol::fs::create_dir(path).await
+                            smol::fs::create_dir(&path).await
                         };
                         outcome
                             .map(|()| Payload::Bytes(Vec::new()))
-                            .map_err(|error| describe(&error))
+                            .map_err(|error| describe_path(&error, "mkdir", &path))
                     })
                 },
             )
@@ -131,20 +133,20 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         let target = PathBuf::from(&path);
                         match smol::fs::metadata(&target).await {
                             Err(_) if force => Ok(Payload::Bytes(Vec::new())),
-                            Err(error) => Err(describe(&error)),
+                            Err(error) => Err(describe_path(&error, "stat", &path)),
                             Ok(meta) if meta.is_dir() => {
                                 if !recursive {
-                                    return Err("EISDIR: target is a directory".to_string());
+                                    return Err(format!("EISDIR: target is a directory, rm '{path}'"));
                                 }
                                 smol::fs::remove_dir_all(&target)
                                     .await
                                     .map(|()| Payload::Bytes(Vec::new()))
-                                    .map_err(|error| describe(&error))
+                                    .map_err(|error| describe_path(&error, "rm", &path))
                             }
                             Ok(_) => smol::fs::remove_file(&target)
                                 .await
                                 .map(|()| Payload::Bytes(Vec::new()))
-                                .map_err(|error| describe(&error)),
+                                .map_err(|error| describe_path(&error, "rm", &path)),
                         }
                     })
                 },
@@ -170,7 +172,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         };
                         outcome
                             .map(|()| Payload::Bytes(Vec::new()))
-                            .map_err(|error| describe(&error))
+                            .map_err(|error| describe_path(&error, "rmdir", &path))
                     })
                 },
             )
@@ -187,10 +189,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 2,
                 move |scope: &mut Scope<'_>, from: String, to: String| {
                     start(scope, &pending, async move {
-                        smol::fs::rename(from, to)
+                        smol::fs::rename(&from, &to)
                             .await
                             .map(|()| Payload::Bytes(Vec::new()))
-                            .map_err(|error| describe(&error))
+                            .map_err(|error| describe_path(&error, "rename", &from))
                     })
                 },
             )
@@ -207,17 +209,17 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 2,
                 move |scope: &mut Scope<'_>, from: String, to: String| {
                     start(scope, &pending, async move {
-                        let mut source = smol::fs::File::open(from)
+                        let mut source = smol::fs::File::open(&from)
                             .await
-                            .map_err(|error| describe(&error))?;
+                            .map_err(|error| describe_path(&error, "copyfile", &from))?;
                         let mut bytes = Vec::new();
                         source
                             .read_to_end(&mut bytes)
                             .await
-                            .map_err(|error| describe(&error))?;
-                        smol::fs::write(to, bytes)
+                            .map_err(|error| describe_path(&error, "copyfile", &from))?;
+                        smol::fs::write(&to, bytes)
                             .await
-                            .map_err(|error| describe(&error))?;
+                            .map_err(|error| describe_path(&error, "copyfile", &to))?;
                         Ok(Payload::Bytes(Vec::new()))
                     })
                 },
@@ -235,9 +237,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
-                        let real = crate::paths::canonicalize_async(path)
+                        let real = crate::paths::canonicalize_async(&path)
                             .await
-                            .map_err(|error| describe(&error))?;
+                            .map_err(|error| describe_path(&error, "realpath", &path))?;
                         Ok(Payload::Text(real.to_string_lossy().into_owned()))
                     })
                 },
@@ -255,13 +257,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
-                        let mut dir = smol::fs::read_dir(path)
+                        let mut dir = smol::fs::read_dir(&path)
                             .await
-                            .map_err(|error| describe(&error))?;
+                            .map_err(|error| describe_path(&error, "scandir", &path))?;
                         let mut out = String::from("[");
                         let mut first = true;
                         while let Some(entry) = dir.next().await {
-                            let entry = entry.map_err(|error| describe(&error))?;
+                            let entry = entry.map_err(|error| describe_path(&error, "scandir", &path))?;
                             let name = entry.file_name().to_string_lossy().into_owned();
                             let kind = entry.file_type().await.ok();
                             let is_dir = kind.map(|kind| kind.is_dir()).unwrap_or(false);
@@ -295,9 +297,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
-                        let meta = smol::fs::metadata(path)
+                        let meta = smol::fs::metadata(&path)
                             .await
-                            .map_err(|error| describe(&error))?;
+                            .map_err(|error| describe_path(&error, "stat", &path))?;
                         Ok(Payload::Text(stat_json(&meta)))
                     })
                 },
@@ -315,14 +317,33 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
-                        let meta = smol::fs::symlink_metadata(path)
+                        let meta = smol::fs::symlink_metadata(&path)
                             .await
-                            .map_err(|error| describe(&error))?;
+                            .map_err(|error| describe_path(&error, "lstat", &path))?;
                         Ok(Payload::Text(stat_json(&meta)))
                     })
                 },
             )
             .map_err(|error| format!("__fs_lstat: {error}"))?;
+    }
+
+    {
+        let pending = pending.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__fs_access",
+                2,
+                move |scope: &mut Scope<'_>, path: String, mode: u32| {
+                    start(scope, &pending, async move {
+                        smol::unblock(move || access_check(&path, mode))
+                            .await
+                            .map(|()| Payload::Bytes(Vec::new()))
+                    })
+                },
+            )
+            .map_err(|error| format!("__fs_access: {error}"))?;
     }
 
 
@@ -342,29 +363,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__fs_access_sync",
                 2,
                 move |scope: &mut Scope<'_>, path: String, mode: u32| -> Result<Value, RuntimeError> {
-                    // Node's constants are the access(2) bits: 4 read, 2 write, 1 execute, 0 exists.
-                    // Asking the kernel is the only answer that accounts for ownership, groups and
-                    // root, so on unix this is the syscall rather than a reading of the mode bits.
-                    #[cfg(unix)]
-                    {
-                        let probe = match std::ffi::CString::new(path.clone()) {
-                            Ok(probe) => probe,
-                            Err(_) => return Err(throw(scope, "EINVAL: path contains a NUL byte")),
-                        };
-                        if unsafe { libc::access(probe.as_ptr(), mode as libc::c_int) } == 0 {
-                            Ok(Value::Bool(true))
-                        } else {
-                            let error = std::io::Error::last_os_error();
-                            Err(throw(scope, &describe(&error)))
-                        }
-                    }
-                    #[cfg(not(unix))]
-                    {
-                        let _ = mode;
-                        match std::fs::metadata(&path) {
-                            Ok(_) => Ok(Value::Bool(true)),
-                            Err(error) => Err(throw(scope, &describe(&error))),
-                        }
+                    match access_check(&path, mode) {
+                        Ok(()) => Ok(Value::Bool(true)),
+                        Err(message) => Err(throw(scope, &message)),
                     }
                 },
             )
@@ -381,7 +382,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
                     match std::fs::remove_file(&path) {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "unlink", &path))),
                     }
                 },
             )
@@ -403,7 +404,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match answer {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "rmdir", &path))),
                     }
                 },
             )
@@ -420,7 +421,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, from: String, to: String| -> Result<Value, RuntimeError> {
                     match std::fs::copy(&from, &to) {
                         Ok(bytes) => Ok(text_value(&bytes.to_string())),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "copyfile", &from))),
                     }
                 },
             )
@@ -438,7 +439,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let open = std::fs::OpenOptions::new().write(true).open(&path);
                     match open.and_then(|file| file.set_len(length.max(0.0) as u64)) {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "truncate", &path))),
                     }
                 },
             )
@@ -470,14 +471,14 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         .or_else(|_| std::fs::OpenOptions::new().write(true).open(&path));
                     let file = match file {
                         Ok(file) => file,
-                        Err(error) => return Err(throw(scope, &describe(&error))),
+                        Err(error) => return Err(throw(scope, &describe_path(&error, "utimes", &path))),
                     };
                     let times = std::fs::FileTimes::new()
                         .set_accessed(time(atime))
                         .set_modified(time(mtime));
                     match file.set_times(times) {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "utimes", &path))),
                     }
                 },
             )
@@ -494,14 +495,14 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
                     let entries = match std::fs::read_dir(&path) {
                         Ok(entries) => entries,
-                        Err(error) => return Err(throw(scope, &describe(&error))),
+                        Err(error) => return Err(throw(scope, &describe_path(&error, "scandir", &path))),
                     };
                     let mut out = String::from("[");
                     let mut first = true;
                     for entry in entries {
                         let entry = match entry {
                             Ok(entry) => entry,
-                            Err(error) => return Err(throw(scope, &describe(&error))),
+                            Err(error) => return Err(throw(scope, &describe_path(&error, "scandir", &path))),
                         };
                         let name = entry.file_name().to_string_lossy().into_owned();
                         let kind = entry.file_type().ok();
@@ -536,7 +537,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let meta = if follow { std::fs::metadata(&path) } else { std::fs::symlink_metadata(&path) };
                     match meta {
                         Ok(meta) => Ok(text_value(&stat_json(&meta))),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(
+                            scope,
+                            &describe_path(&error, if follow { "stat" } else { "lstat" }, &path),
+                        )),
                     }
                 },
             )
@@ -570,7 +574,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
                     match crate::paths::canonicalize(&path) {
                         Ok(real) => Ok(text_value(&real.to_string_lossy())),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "realpath", &path))),
                     }
                 },
             )
@@ -585,10 +589,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__fs_open_sync",
                 3,
                 move |scope: &mut Scope<'_>, path: String, flags: String, mode: f64| -> Result<Value, RuntimeError> {
-                    let bits = match flag_bits(&flags) { Ok(bits) => bits, Err(error) => return Err(throw(scope, &describe(&error))) };
+                    let bits = match flag_bits(&flags) {
+                        Ok(bits) => bits,
+                        Err(error) => return Err(throw(scope, &describe_path(&error, "open", &path))),
+                    };
                     match open_fd(&path, bits, mode as u32) {
                         Ok(fd) => Ok(text_value(&fd.to_string())),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "open", &path))),
                     }
                 },
             )
@@ -692,7 +699,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
                     match std::fs::read_to_string(&path) {
                         Ok(text) => Ok(text_value(&text)),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "open", &path))),
                     }
                 },
             )
@@ -712,7 +719,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
                     match std::fs::read(&path) {
                         Ok(bytes) => bytes::give(scope, &bytes),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "open", &path))),
                     }
                 },
             )
@@ -734,7 +741,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match outcome {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "mkdir", &path))),
                     }
                 },
             )
@@ -761,7 +768,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match outcome {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "open", &path))),
                     }
                 },
             )
@@ -790,7 +797,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match outcome {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "chmod", &path))),
                     }
                 },
             )
@@ -815,7 +822,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Ok(Value::Undefined) })();
                     match outcome {
                         Ok(value) => Ok(value),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "rm", &path))),
                     }
                 },
             )
@@ -833,7 +840,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let outcome: std::io::Result<Value> = (|| { std::fs::rename(&from, &to)?; Ok(Value::Undefined) })();
                     match outcome {
                         Ok(value) => Ok(value),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "rename", &from))),
                     }
                 },
             )
@@ -851,7 +858,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let outcome: std::io::Result<Value> = (|| { std::fs::hard_link(&from, &to)?; Ok(Value::Undefined) })();
                     match outcome {
                         Ok(value) => Ok(value),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "link", &from))),
                     }
                 },
             )
@@ -876,7 +883,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match outcome {
                         Ok(()) => Ok(Value::Undefined),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "symlink", &path))),
                     }
                 },
             )
@@ -893,7 +900,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
                     match std::fs::read_link(&path) {
                         Ok(target) => Ok(text_value(&target.to_string_lossy())),
-                        Err(error) => Err(throw(scope, &describe(&error))),
+                        Err(error) => Err(throw(scope, &describe_path(&error, "readlink", &path))),
                     }
                 },
             )
@@ -1067,21 +1074,61 @@ fn text_value(value: &str) -> Value {
     }
 }
 
-fn describe(error: &std::io::Error) -> String {
-    match error.kind() {
-        std::io::ErrorKind::NotFound => format!("ENOENT: no such file or directory, {error}"),
-        std::io::ErrorKind::PermissionDenied => format!("EACCES: permission denied, {error}"),
-        std::io::ErrorKind::AlreadyExists => format!("EEXIST: file already exists, {error}"),
-        std::io::ErrorKind::InvalidInput => format!("EINVAL: invalid argument, {error}"),
-        std::io::ErrorKind::UnexpectedEof => format!("EOF: unexpected end of file, {error}"),
-        std::io::ErrorKind::DirectoryNotEmpty => format!("ENOTEMPTY: directory not empty, {error}"),
-        std::io::ErrorKind::IsADirectory => format!("EISDIR: illegal operation on a directory, {error}"),
-        std::io::ErrorKind::NotADirectory => format!("ENOTDIR: not a directory, {error}"),
-        _ => {
-            let code = os_error_code(error.raw_os_error());
-            format!("{code}: {error}")
+// Node's constants are the access(2) bits: 4 read, 2 write, 1 execute, 0 exists.
+// Asking the kernel is the only answer that accounts for ownership, groups and root, so on unix
+// this uses access(2); elsewhere it checks metadata and maps W_OK onto readonly().
+fn access_check(path: &str, mode: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let probe = std::ffi::CString::new(path)
+            .map_err(|_| format!("EINVAL: path contains a NUL byte, access '{path}'"))?;
+        if unsafe { libc::access(probe.as_ptr(), mode as libc::c_int) } == 0 {
+            Ok(())
+        } else {
+            let error = std::io::Error::last_os_error();
+            Err(describe_path(&error, "access", path))
         }
     }
+    #[cfg(not(unix))]
+    {
+        match std::fs::metadata(path) {
+            Ok(meta) => {
+                if (mode & 2) != 0 && meta.permissions().readonly() {
+                    Err(format!("EACCES: permission denied, access '{path}'"))
+                } else {
+                    Ok(())
+                }
+            }
+            Err(error) => Err(describe_path(&error, "access", path)),
+        }
+    }
+}
+
+fn describe_parts(error: &std::io::Error) -> (&'static str, String) {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => ("ENOENT", format!("no such file or directory, {error}")),
+        std::io::ErrorKind::PermissionDenied => ("EACCES", format!("permission denied, {error}")),
+        std::io::ErrorKind::AlreadyExists => ("EEXIST", format!("file already exists, {error}")),
+        std::io::ErrorKind::InvalidInput => ("EINVAL", format!("invalid argument, {error}")),
+        std::io::ErrorKind::UnexpectedEof => ("EOF", format!("unexpected end of file, {error}")),
+        std::io::ErrorKind::DirectoryNotEmpty => ("ENOTEMPTY", format!("directory not empty, {error}")),
+        std::io::ErrorKind::IsADirectory => ("EISDIR", format!("illegal operation on a directory, {error}")),
+        std::io::ErrorKind::NotADirectory => ("ENOTDIR", format!("not a directory, {error}")),
+        _ => {
+            let code = os_error_code(error.raw_os_error());
+            (code, error.to_string())
+        }
+    }
+}
+
+fn describe(error: &std::io::Error) -> String {
+    let (code, detail) = describe_parts(error);
+    format!("{code}: {detail}")
+}
+
+fn describe_path(error: &std::io::Error, op: &str, path: &str) -> String {
+    let (code, detail) = describe_parts(error);
+    format!("{code}: {detail}, {op} '{path}'")
 }
 
 fn os_error_code(raw: Option<i32>) -> &'static str {

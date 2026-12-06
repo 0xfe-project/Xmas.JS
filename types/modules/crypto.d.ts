@@ -170,6 +170,9 @@ declare module "node:crypto" {
     /** The ciphers available: always `["aes-256-gcm"]`. */
     export function getCiphers(): string[];
 
+    /** Hash algorithm names supported by `createHash` and `createHmac`. */
+    export function getHashes(): string[];
+
     /** `size` cryptographically secure random bytes, synchronously. No callback form. */
     export function randomBytes(size: number): Buffer;
 

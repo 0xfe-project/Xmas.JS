@@ -720,3 +720,428 @@ fn fs_eexist_rmdir_and_url_search_params_sync() {
     ")], "a.test.ts");
     assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
 }
+
+#[test]
+fn large_http_ws_payloads_and_fetch_redirect_error_and_multipart() {
+    let r = run(&[("a.test.ts", r##"
+        import { test, expect } from 'xmas:test';
+        import { serve } from 'xmas:server';
+
+        test('server accepts >10 MiB HTTP body and >10 MiB WebSocket message', async () => {
+          let lastWsLen = 0;
+          const server = serve({
+            port: 0,
+            hostname: '127.0.0.1',
+            async fetch(req, srv) {
+              const url = new URL(req.url);
+              if (url.pathname === '/ws' && srv.upgrade(req)) return undefined;
+              if (url.pathname === '/upload') {
+                const buf = new Uint8Array(await req.arrayBuffer());
+                return new Response(String(buf.byteLength));
+              }
+              if (url.pathname === '/redir') {
+                return new Response('', { status: 302, headers: { location: '/dest' } });
+              }
+              if (url.pathname === '/dest') {
+                return new Response('landed');
+              }
+              if (url.pathname === '/form') {
+                const fd = await req.formData();
+                const name = fd.get('name');
+                const bin = fd.get('bin') as File;
+                const bytes = new Uint8Array(await bin.arrayBuffer());
+                return Response.json({
+                  name,
+                  filename: bin.name,
+                  type: bin.type,
+                  bytes: Array.from(bytes),
+                });
+              }
+              return new Response('ok');
+            },
+            websocket: {
+              message(ws, msg) {
+                lastWsLen = typeof msg === 'string' ? msg.length : msg.byteLength;
+                ws.send('ack:' + lastWsLen);
+              },
+            },
+          });
+
+          try {
+            const base = `http://127.0.0.1:${server.port}`;
+
+            // >10 MiB HTTP request body
+            const bigBody = new Uint8Array(11 * 1024 * 1024);
+            bigBody[0] = 0x5a;
+            bigBody[bigBody.length - 1] = 0xa5;
+            const up = await fetch(`${base}/upload`, { method: 'POST', body: bigBody });
+            expect(up.status).toBe(200);
+            expect(await up.text()).toBe(String(bigBody.byteLength));
+
+            // >10 MiB WebSocket frame
+            const client = new WebSocket(`ws://127.0.0.1:${server.port}/ws`);
+            const ack = await new Promise<string>((resolve, reject) => {
+              const payload = new Uint8Array(11 * 1024 * 1024);
+              payload[0] = 1;
+              payload[payload.length - 1] = 2;
+              client.onopen = () => client.send(payload);
+              client.onmessage = (e) => resolve(String(e.data));
+              client.onerror = () => reject(new Error('ws error'));
+              client.onclose = (e) => reject(new Error('ws closed: ' + e.code));
+            });
+            expect(ack).toBe('ack:' + (11 * 1024 * 1024));
+            client.onclose = null;
+            client.close();
+
+            // redirect: error / manual / follow
+            let redirectErr: unknown;
+            try {
+              await fetch(`${base}/redir`, { redirect: 'error' });
+            } catch (e) {
+              redirectErr = e;
+            }
+            expect(redirectErr).toBeInstanceOf(Error);
+            const manual = await fetch(`${base}/redir`, { redirect: 'manual' });
+            expect(manual.status).toBe(302);
+            const followed = await fetch(`${base}/redir`, { redirect: 'follow' });
+            expect(followed.status).toBe(200);
+            expect(await followed.text()).toBe('landed');
+
+            // multipart/form-data binary File + UTF-8 field
+            const boundary = '----xmasBoundary715';
+            const encoder = new TextEncoder();
+            const p1 = encoder.encode(
+              `--${boundary}\r\nContent-Disposition: form-data; name="name"\r\n\r\nhello-世界\r\n` +
+              `--${boundary}\r\nContent-Disposition: form-data; name="bin"; filename="raw.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`
+            );
+            const binary = new Uint8Array([0xff, 0x00, 0xfe, 0x01, 0x80]);
+            const p2 = encoder.encode(`\r\n--${boundary}--\r\n`);
+            const raw = new Uint8Array(p1.length + binary.length + p2.length);
+            raw.set(p1, 0);
+            raw.set(binary, p1.length);
+            raw.set(p2, p1.length + binary.length);
+            const formRes = await fetch(`${base}/form`, {
+              method: 'POST',
+              headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+              body: raw,
+            });
+            expect(await formRes.json()).toEqual({
+              name: 'hello-世界',
+              filename: 'raw.bin',
+              type: 'application/octet-stream',
+              bytes: [0xff, 0x00, 0xfe, 0x01, 0x80],
+            });
+          } finally {
+            await server.stop(true);
+          }
+        });
+    "##)], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[test]
+fn cjs_resolve_events_textdecoder_fs_access_and_detached_spawn() {
+    let r = run(&[
+        ("node_modules/cjs-resolve-pkg/package.json", r#"{"name":"cjs-resolve-pkg","main":"index.js"}"#),
+        ("node_modules/cjs-resolve-pkg/index.js", "module.exports = 'pkg';"),
+        ("sub/target.cjs", "module.exports = 42;"),
+        ("entry.cjs", r#"
+            const pkgJson = require.resolve('cjs-resolve-pkg/package.json');
+            const target = require.resolve('./sub/target.cjs');
+            let unknownBuiltinCode = '';
+            try {
+              require('node:nonexistent_builtin_module');
+            } catch (e) {
+              unknownBuiltinCode = e.code || '';
+            }
+            module.exports = { pkgJson, target, unknownBuiltinCode };
+        "#),
+        ("a.test.ts", r##"
+            import { test, expect } from 'xmas:test';
+            import { createRequire } from 'node:module';
+            import events, { EventEmitter } from 'node:events';
+            import fs from 'node:fs/promises';
+            import * as fsSync from 'node:fs';
+            import { spawn } from 'node:child_process';
+            import os from 'node:os';
+            import path from 'node:path';
+
+            test('require.resolve and ERR_UNKNOWN_BUILTIN_MODULE work in CJS', () => {
+              const req = createRequire(import.meta.url);
+              const res = req('./entry.cjs');
+              expect(res.pkgJson.replace(/\\/g, '/')).toContain('node_modules/cjs-resolve-pkg/package.json');
+              expect(res.target.replace(/\\/g, '/')).toContain('sub/target.cjs');
+              expect(res.unknownBuiltinCode).toBe('ERR_UNKNOWN_BUILTIN_MODULE');
+            });
+
+            test('EventEmitter delivers snapshot across removals and emits newListener/removeListener', async () => {
+              const ee = new EventEmitter();
+              const hooks: string[] = [];
+              ee.on('newListener', (ev) => hooks.push('new:' + String(ev)));
+              ee.on('removeListener', (ev) => hooks.push('rm:' + String(ev)));
+
+              const seen: string[] = [];
+              const a = () => { seen.push('a'); ee.off('ping', a); };
+              const b = () => { seen.push('b'); };
+              ee.on('ping', a);
+              ee.on('ping', b);
+              ee.emit('ping');
+              expect(seen).toEqual(['a', 'b']);
+              expect(hooks).toContain('new:ping');
+              expect(hooks).toContain('rm:ping');
+
+              const p1 = events.once(ee, 'multi');
+              const p2 = events.once(ee, 'multi');
+              ee.emit('multi', 99);
+              expect(await Promise.all([p1, p2])).toEqual([[99], [99]]);
+            });
+
+            test('TextDecoder supports fatal mode and BOM stripping', () => {
+              const strict = new TextDecoder('utf-8', { fatal: true });
+              expect(() => strict.decode(new Uint8Array([0xff, 0xfe]))).toThrow(TypeError);
+              const withBom = new Uint8Array([0xef, 0xbb, 0xbf, 0x61]);
+              expect(new TextDecoder('utf-8').decode(withBom)).toBe('a');
+              expect(new TextDecoder('utf-8', { ignoreBOM: true }).decode(withBom)).toBe('\uFEFFa');
+            });
+
+            test('fs.promises.access validates W_OK and includes paths on errors', async () => {
+              const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xmas-access-'));
+              try {
+                const file = path.join(root, 'item.txt');
+                await fs.writeFile(file, 'ok');
+                await fs.access(file, fs.constants.W_OK);
+
+                let accessErr: any;
+                try { await fs.access(path.join(root, 'missing.txt')); } catch (e) { accessErr = e; }
+                expect(accessErr.code).toBe('ENOENT');
+                expect(accessErr.message).toContain('missing.txt');
+
+                let mkdirErr: any;
+                try { fsSync.mkdirSync(file); } catch (e) { mkdirErr = e; }
+                expect(mkdirErr.code).toBe('EEXIST');
+                expect(mkdirErr.message).toContain('item.txt');
+              } finally {
+                await fs.rm(root, { recursive: true, force: true });
+              }
+            });
+
+            test('child_process.spawn supports detached and windowsHide options', async () => {
+              if (process.platform === 'win32') {
+                const child = spawn('cmd', ['/c', 'echo', 'ok'], {
+                  detached: true,
+                  windowsHide: true,
+                  stdio: 'ignore',
+                });
+                const code = await new Promise<number | null>((resolve) => child.on('close', resolve));
+                expect(code).toBe(0);
+              } else {
+                const child = spawn('sh', ['-c', 'sleep 30'], {
+                  detached: true,
+                  windowsHide: true,
+                  stdio: 'ignore',
+                });
+                expect(typeof child.pid).toBe('number');
+                const closed = new Promise<void>((resolve) => child.on('close', () => resolve()));
+                process.kill(-child.pid!, 'SIGKILL');
+                await closed;
+              }
+            });
+        "##),
+    ], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (5, 0), "{:?}", r.error);
+}
+
+#[test]
+fn process_exit_code_is_returned_by_entry_runners() {
+    let dir = tree(&[
+        ("nonzero.ts", "process.exitCode = 7;"),
+        ("zero.ts", "process.exitCode = 0;"),
+    ]);
+    assert_eq!(
+        xmas_runtime::entry::run_file_with_preloads_exit(&dir.join("nonzero.ts"), &[], None),
+        Ok(7),
+    );
+    assert_eq!(
+        xmas_runtime::entry::run_file_with_preloads_exit(&dir.join("zero.ts"), &[], None),
+        Ok(0),
+    );
+}
+
+#[test]
+fn abort_timeout_streams_net_lookup_crypto_perf_worker_globals_and_stack() {
+    let r = run(&[("a.test.ts", r##"
+        import { test, expect } from 'xmas:test';
+        import crypto from 'node:crypto';
+        import net from 'node:net';
+        import perfHooks from 'node:perf_hooks';
+        import stream, { Readable, isDisturbed, isErrored, isReadable } from 'node:stream';
+        import { markAsUncloneable } from 'node:worker_threads';
+        import { createRequire } from 'node:module';
+
+        test('AbortSignal.timeout rejects with TimeoutError DOMException', async () => {
+          const sig = AbortSignal.timeout(5);
+          await new Promise<void>((resolve) => sig.addEventListener('abort', () => resolve()));
+          expect(sig.reason).toBeInstanceOf(DOMException);
+          expect((sig.reason as DOMException).name).toBe('TimeoutError');
+        });
+
+        test('Readable.setEncoding decodes split UTF-8 chunks and stream state helpers work', async () => {
+          const r = new Readable({ read() {} });
+          r.setEncoding('utf8');
+          expect(r.readableEncoding).toBe('utf8');
+          expect(isReadable(r)).toBe(true);
+          expect(isDisturbed(r)).toBe(false);
+          expect(isErrored(r)).toBe(false);
+
+          const chunks: string[] = [];
+          const ended = new Promise<void>((resolve) => r.on('end', () => resolve()));
+          r.on('data', (c) => chunks.push(String(c)));
+          // U+4E2D ('中') is E4 B8 AD
+          r.push(Buffer.from([0xe4, 0xb8]));
+          r.push(Buffer.from([0xad, 0x21]));
+          r.push(null);
+          await ended;
+          expect(chunks.join('')).toBe('中!');
+          expect(isDisturbed(r)).toBe(true);
+
+          const rs = new ReadableStream({
+            type: 'bytes',
+            start(c) {
+              c.enqueue(new Uint8Array([1, 2]));
+              c.close();
+            },
+          });
+          expect(isReadable(rs)).toBe(true);
+          expect(isDisturbed(rs)).toBe(false);
+          const reader = rs.getReader();
+          expect(isDisturbed(rs)).toBe(true);
+          const first = await reader.read();
+          expect(Array.from(first.value as Uint8Array)).toEqual([1, 2]);
+          expect(typeof stream.isDisturbed).toBe('function');
+        });
+
+        test('net.connect honors custom lookup option', async () => {
+          const server = net.createServer((sock) => {
+            sock.end('pong');
+          });
+          await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+          try {
+            const addr = server.address() as net.AddressInfo;
+            const got = await new Promise<string>((resolve, reject) => {
+              let data = '';
+              let sawLookup = false;
+              const client = net.connect({
+                host: 'nonexistent.invalid',
+                port: addr.port,
+                lookup: (_host, _opts, cb) => cb(null, '127.0.0.1', 4),
+              });
+              client.on('lookup', (err, ip) => {
+                if (!err && ip === '127.0.0.1') sawLookup = true;
+              });
+              client.setEncoding('utf8');
+              client.on('data', (chunk) => { data += String(chunk); });
+              client.on('end', () => resolve(`${sawLookup}:${data}`));
+              client.on('error', reject);
+            });
+            expect(got).toBe('true:pong');
+          } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+          }
+        });
+
+        test('globals, crypto.getHashes, perf_hooks namespace default, and Error.captureStackTrace work', async () => {
+          expect(typeof MessageChannel).toBe('function');
+          expect(typeof MessagePort).toBe('function');
+          const obj = {};
+          markAsUncloneable(obj);
+          expect((obj as Record<symbol, unknown>)[Symbol.for('nodejs.worker_threads.uncloneable')]).toBe(true);
+
+          expect(crypto.getHashes()).toContain('sha256');
+          expect(perfHooks.performance).toBe(performance);
+          expect(typeof performance.markResourceTiming).toBe('function');
+          const req = createRequire(import.meta.url);
+          expect(req('node:perf_hooks').performance).toBe(performance);
+
+          const out: { stack?: string } = {};
+          function hiddenHelper() {
+            Error.captureStackTrace(out, hiddenHelper);
+          }
+          function outerCaller() {
+            hiddenHelper();
+          }
+          outerCaller();
+          expect(typeof out.stack).toBe('string');
+          expect(out.stack!).toContain('outerCaller');
+          expect(out.stack!).not.toContain('hiddenHelper');
+        });
+
+        test('Writable cork/uncork buffers writes until final uncork or end', async () => {
+          const seen: string[] = [];
+          const w = new stream.Writable({
+            write(chunk, _enc, cb) {
+              seen.push(String(chunk));
+              cb();
+            },
+          });
+          w.cork();
+          w.cork();
+          expect(w.writableCorked).toBe(2);
+          w.write('a');
+          w.write('b');
+          expect(seen).toEqual([]);
+          w.uncork();
+          expect(w.writableCorked).toBe(1);
+          expect(seen).toEqual([]);
+          w.uncork();
+          expect(w.writableCorked).toBe(0);
+          expect(seen).toEqual(['a', 'b']);
+
+          const seen2: string[] = [];
+          const w2 = new stream.Writable({
+            write(chunk, _enc, cb) {
+              seen2.push(String(chunk));
+              cb();
+            },
+          });
+          w2.cork();
+          w2.write('x');
+          expect(seen2).toEqual([]);
+          await new Promise<void>((resolve) => w2.end(() => resolve()));
+          expect(w2.writableCorked).toBe(0);
+          expect(seen2).toEqual(['x']);
+        });
+
+        test('ReadableStream.tee allows reading branches sequentially and cancelling independently', async () => {
+          const rs = new ReadableStream({
+            start(c) {
+              c.enqueue('one');
+              c.enqueue('two');
+              c.close();
+            },
+          });
+          const [b1, b2] = rs.tee();
+          const out1: unknown[] = [];
+          for await (const chunk of b1) out1.push(chunk);
+          const out2: unknown[] = [];
+          for await (const chunk of b2) out2.push(chunk);
+          expect(out1).toEqual(['one', 'two']);
+          expect(out2).toEqual(['one', 'two']);
+
+          const rs2 = new ReadableStream({
+            start(c) {
+              c.enqueue('x');
+              c.enqueue('y');
+              c.close();
+            },
+          });
+          const [c1, c2] = rs2.tee();
+          await c1.cancel('not needed');
+          const kept: unknown[] = [];
+          for await (const chunk of c2) kept.push(chunk);
+          expect(kept).toEqual(['x', 'y']);
+        });
+    "##)], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (6, 0), "{:?}", r.error);
+}
+
+

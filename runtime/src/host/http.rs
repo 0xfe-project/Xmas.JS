@@ -141,7 +141,12 @@ fn client(options: &ClientOptions) -> Result<Client, String> {
     if options.is_default() {
         return Ok(CLIENT.with(|slot| {
             slot.borrow_mut()
-                .get_or_insert_with(|| Client::new(RustlsConfig::new(tls(), TcpClient::default())))
+                .get_or_insert_with(|| {
+                    Client::new(RustlsConfig::new(
+                        tls(),
+                        TcpClient::default().with_nodelay(true),
+                    ))
+                })
                 .clone()
         }));
     }
@@ -150,20 +155,28 @@ fn client(options: &ClientOptions) -> Result<Client, String> {
     }
     let client = Client::new(RustlsConfig::new(
         tls::client_config(options)?,
-        TcpClient::default(),
+        TcpClient::default().with_nodelay(true),
     ));
     CUSTOM.with(|clients| clients.borrow_mut().insert(options.clone(), client.clone()));
     Ok(client)
 }
 
-/// Send one request, following redirects when asked.
+/// How `send` reacts when an endpoint returns a 3xx redirect status.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Redirect {
+    Follow,
+    Manual,
+    Error,
+}
+
+/// Send one request, handling redirects according to `redirect`.
 ///
 /// The cancel flag is checked between hops and between body reads. A request that is aborted
 /// while it waits for its response headers is not interrupted; its answer is thrown away when
 /// it arrives, which is the observable part.
 pub async fn send(
     request: Request,
-    follow: bool,
+    redirect: Redirect,
     cancel: Arc<AtomicBool>,
 ) -> Result<Response, String> {
     // A `file:` URL is not a request: there is no server to send it to. A refusal
@@ -208,36 +221,43 @@ pub async fn send(
         let status_text = status.canonical_reason().to_string();
         let response_headers = collect(conn.response_headers());
 
-        if follow
-            && matches!(code, 301 | 302 | 303 | 307 | 308)
+        if matches!(code, 301 | 302 | 303 | 307 | 308)
             && let Some(location) = header(&response_headers, "location")
         {
-            hops += 1;
-            if hops > MAX_REDIRECTS {
-                return Err("redirect count exceeded".to_string());
+            match redirect {
+                Redirect::Error => {
+                    return Err("redirect mode is set to error".to_string());
+                }
+                Redirect::Manual => {}
+                Redirect::Follow => {
+                    hops += 1;
+                    if hops > MAX_REDIRECTS {
+                        return Err("redirect count exceeded".to_string());
+                    }
+                    let next = parsed
+                        .join(&location)
+                        .map_err(|error| format!("invalid redirect location: {error}"))?;
+                    // 303 always turns into a GET; 301 and 302 do the same for a POST, which is
+                    // what every browser does and what the fetch specification says.
+                    if code == 303 || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post")) {
+                        method = "GET".to_string();
+                        body = None;
+                        headers.retain(|(name, _)| {
+                            !name.eq_ignore_ascii_case("content-type")
+                                && !name.eq_ignore_ascii_case("content-length")
+                        });
+                    }
+                    if next.origin() != parsed.origin() {
+                        headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(ABORTED.to_string());
+                    }
+                    redirected = true;
+                    url = next.to_string();
+                    continue;
+                }
             }
-            let next = parsed
-                .join(&location)
-                .map_err(|error| format!("invalid redirect location: {error}"))?;
-            // 303 always turns into a GET; 301 and 302 do the same for a POST, which is
-            // what every browser does and what the fetch specification says.
-            if code == 303 || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post")) {
-                method = "GET".to_string();
-                body = None;
-                headers.retain(|(name, _)| {
-                    !name.eq_ignore_ascii_case("content-type")
-                        && !name.eq_ignore_ascii_case("content-length")
-                });
-            }
-            if next.origin() != parsed.origin() {
-                headers.retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
-            }
-            if cancel.load(Ordering::Relaxed) {
-                return Err(ABORTED.to_string());
-            }
-            redirected = true;
-            url = next.to_string();
-            continue;
         }
 
         let encoding = Encoding::of(&response_headers);
@@ -416,7 +436,7 @@ mod tests {
                 tls: Default::default(),
             };
             let cancel = Arc::new(AtomicBool::new(false));
-            let response = send(request, true, cancel).await.expect("response");
+            let response = send(request, Redirect::Follow, cancel).await.expect("response");
             let mut body = response.body;
             let mut buffer = vec![0u8; 16 * 1024];
             loop {
@@ -474,7 +494,7 @@ mod tests {
                     tls: Default::default(),
                 };
                 let cancel = Arc::new(AtomicBool::new(false));
-                let response = send(request, true, cancel).await.expect("response");
+                let response = send(request, Redirect::Follow, cancel).await.expect("response");
                 let mut body = response.body;
                 let mut buffer = vec![0u8; 16 * 1024];
                 loop {
@@ -531,7 +551,7 @@ mod tests {
             tls: Default::default(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let response = smol::block_on(send(request, true, cancel)).expect("response");
+        let response = smol::block_on(send(request, Redirect::Follow, cancel)).expect("response");
         assert_eq!(response.status, 200);
         let body = smol::block_on(async {
             let mut body = response.body;

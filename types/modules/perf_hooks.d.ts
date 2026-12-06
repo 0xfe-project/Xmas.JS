@@ -60,12 +60,9 @@ declare module "node:perf_hooks" {
         readonly NODE_PERFORMANCE_MILESTONE_BOOTSTRAP_COMPLETE: 6;
     };
 
-    /**
-     * Unlike Node, the default export is the `performance` object itself, not a namespace:
-     * `import perf from "node:perf_hooks"; perf.now()`.
-     */
-    const defaultPerformance: globalThis.Performance;
-    export default defaultPerformance;
+    /** The module namespace, matching Node (`require('node:perf_hooks').performance`). */
+    const perf_hooks: typeof import("node:perf_hooks");
+    export default perf_hooks;
 }
 
 declare module "perf_hooks" {

@@ -79,13 +79,19 @@
         path: null,
         host: typeof first.host === 'string' && first.host ? first.host : 'localhost',
         port: Number(first.port),
+        lookup: typeof first.lookup === 'function' ? first.lookup : null,
+        family: Number(first.family) || 0,
+        hints: Number(first.hints) || 0,
       };
     }
-    if (isPipeName(first)) return { path: String(first), host: 'localhost', port: 0 };
+    if (isPipeName(first)) return { path: String(first), host: 'localhost', port: 0, lookup: null, family: 0, hints: 0 };
     return {
       path: null,
       host: typeof args[1] === 'string' && args[1] ? args[1] : 'localhost',
       port: Number(first),
+      lookup: null,
+      family: 0,
+      hints: 0,
     };
   }
 
@@ -338,6 +344,91 @@
       this.connecting = true;
       this.pending = true;
 
+      const onConnected = (text) => {
+        this.connecting = false;
+        this.pending = false;
+        if (this._gone) return;
+        const pair = splitPair(text);
+        this._setAddresses(pair[0], pair[1]);
+        this.emit('connect');
+        this.emit('ready');
+        this._pump();
+      };
+      const onConnectError = (error) => {
+        this.connecting = false;
+        this.pending = false;
+        this.destroy(netError(error, 'connect'));
+      };
+
+      if (target.path === null && target.lookup) {
+        this._ready = new Promise((resolve, reject) => {
+          const failLookup = (error) => {
+            this.connecting = false;
+            this.pending = false;
+            this._teardown();
+            const failure = netError(error, 'lookup');
+            setTimeout(() => this.destroy(failure), 0);
+            reject(failure);
+          };
+          queueMicrotask(() => {
+            if (this._gone) {
+              resolve();
+              return;
+            }
+            try {
+              target.lookup(
+                target.host,
+                { family: target.family, hints: target.hints, all: false },
+                (err, address, family) => {
+                  if (this._gone) {
+                    resolve();
+                    return;
+                  }
+                  if (err) {
+                    failLookup(err);
+                    return;
+                  }
+                  let resolvedAddress = address;
+                  let resolvedFamily = family;
+                  if (Array.isArray(address)) {
+                    const first = address[0];
+                    resolvedAddress = typeof first === 'string' ? first : first && first.address;
+                    resolvedFamily = first && first.family ? first.family : family;
+                  } else if (address && typeof address === 'object') {
+                    resolvedAddress = address.address;
+                    resolvedFamily = address.family || family;
+                  }
+                  if (typeof resolvedAddress !== 'string' || !resolvedAddress) {
+                    failLookup(new Error('lookup returned no address'));
+                    return;
+                  }
+                  this.emit('lookup', null, resolvedAddress, resolvedFamily, target.host);
+                  let started;
+                  try {
+                    started = __sockets_connect(id, resolvedAddress, target.port);
+                  } catch (error) {
+                    onConnectError(error);
+                    reject(error);
+                    return;
+                  }
+                  Promise.resolve(started).then((text) => {
+                    onConnected(text);
+                    resolve();
+                  }, (error) => {
+                    onConnectError(error);
+                    reject(error);
+                  });
+                }
+              );
+            } catch (error) {
+              failLookup(error);
+            }
+          });
+        });
+        this._ready.catch(noop);
+        return this;
+      }
+
       let started;
       try {
         started = target.path === null
@@ -351,20 +442,7 @@
         return this;
       }
 
-      this._ready = Promise.resolve(started).then((text) => {
-        this.connecting = false;
-        this.pending = false;
-        if (this._gone) return;
-        const pair = splitPair(text);
-        this._setAddresses(pair[0], pair[1]);
-        this.emit('connect');
-        this.emit('ready');
-        this._pump();
-      }, (error) => {
-        this.connecting = false;
-        this.pending = false;
-        this.destroy(netError(error, 'connect'));
-      });
+      this._ready = Promise.resolve(started).then(onConnected, onConnectError);
       return this;
     }
 
