@@ -1201,6 +1201,7 @@ mod tests {
 
     #[test]
     fn test_relative_normalizes_both_sides() {
+        let _shared = THREAD_LOCK.lock().unwrap();
         let cwd = std::env::current_dir().unwrap();
         let abs_sub = cwd.join("sub").to_string_lossy().into_owned();
         assert_eq!(relative("sub", &abs_sub).unwrap(), "");
