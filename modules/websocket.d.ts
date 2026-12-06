@@ -1,7 +1,7 @@
-// xmas:websocket: server-side WebSockets (runtime/js/websocket.js, runtime/docs/server.md).
+// xmas:websocket: WebSockets (runtime/js/websocket.js, runtime/docs/server.md).
 
 declare module "xmas:websocket" {
-    /** The global WebSocket class (server side only). */
+    /** The global WebSocket class (client and server). */
     export var WebSocket: typeof globalThis.WebSocket;
     export type WebSocket = globalThis.WebSocket;
 
