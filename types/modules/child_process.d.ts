@@ -107,6 +107,10 @@ declare module "node:child_process" {
          * ends the process. Throws for an unknown signal name; false if the child never started.
          */
         kill(signal?: string | number): boolean;
+        /** Lets the event loop exit while the child process is still running. */
+        unref(): this;
+        /** Keeps the event loop alive while the child process is running. */
+        ref(): this;
     }
 
     /** What `spawn` returns: the three streams are always there (empty ones when not piped). */

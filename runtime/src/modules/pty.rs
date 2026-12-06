@@ -1,4 +1,4 @@
-//! `xmas:pty`: POSIX pseudo-terminal bridge (`src/host/pty.rs`, `js/pty.js`).
+//! `xmas:pty`: pseudo-terminal bridge (`src/host/pty.rs`, `js/pty.js`).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

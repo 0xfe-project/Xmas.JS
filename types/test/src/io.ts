@@ -112,6 +112,8 @@ function useChildProcess(): void {
     child.on("close", (code: number | null) => console.log(code));
     child.stdin.end();
     const killed: boolean = child.kill("SIGTERM");
+    const sameChild: ChildProcess = child.unref().ref();
+    void sameChild;
     exec("ls | wc -l", { encoding: "utf8" }, (error, stdout: string) => console.log(error?.code, stdout.trim()));
     exec("ls", (_error, stdout: Buffer) => console.log(stdout.byteLength));
     const head: string = execSync("git rev-parse HEAD", { encoding: "utf8" });

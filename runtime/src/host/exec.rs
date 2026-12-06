@@ -450,6 +450,61 @@ pub fn environment(json: &str, current: &Env) -> Result<Vec<(String, String)>, S
 }
 
 /// Build the command and start it, with the three standard streams set up as asked.
+#[cfg(windows)]
+pub(crate) fn resolve_program(
+    program: &str,
+    env: &[(String, String)],
+) -> Result<std::path::PathBuf, String> {
+    if program.contains('/') || program.contains('\\') || program.contains(':') {
+        return Ok(std::path::PathBuf::from(program));
+    }
+    let path_val = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("");
+    if path_val.is_empty() {
+        return Err(format!("ENOENT: no such file or directory, spawn '{program}'"));
+    }
+    let pathext = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD");
+    let exts: Vec<&str> = pathext.split(';').filter(|e| !e.is_empty()).collect();
+    let has_exec_ext = std::path::Path::new(program)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.iter().any(|p| p.trim_start_matches('.').eq_ignore_ascii_case(e)));
+    for raw_dir in path_val.split(';') {
+        let dir_str = raw_dir.trim().trim_matches('"');
+        if dir_str.is_empty() {
+            continue;
+        }
+        let dir = std::path::Path::new(dir_str);
+        if has_exec_ext {
+            let candidate = dir.join(program);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+        for ext in &exts {
+            let mut name = String::with_capacity(program.len() + ext.len() + 1);
+            name.push_str(program);
+            if !ext.starts_with('.') {
+                name.push('.');
+            }
+            name.push_str(ext);
+            let candidate = dir.join(&name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Err(format!("ENOENT: no such file or directory, spawn '{program}'"))
+}
+
 fn start(
     recipe: Recipe<'_>,
     cwd: Option<&str>,
@@ -458,65 +513,13 @@ fn start(
     group: bool,
     options: SpawnOptions,
 ) -> Result<Child, String> {
-    #[cfg(windows)]
-    let resolve_program = |program: &str| -> Result<std::path::PathBuf, String> {
-        if program.contains('/') || program.contains('\\') || program.contains(':') {
-            return Ok(std::path::PathBuf::from(program));
-        }
-        let path_val = env
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-            .map(|(_, v)| v.as_str())
-            .unwrap_or("");
-        if path_val.is_empty() {
-            return Err(format!("ENOENT: no such file or directory, spawn '{program}'"));
-        }
-        let pathext = env
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
-            .map(|(_, v)| v.as_str())
-            .filter(|v| !v.is_empty())
-            .unwrap_or(".COM;.EXE;.BAT;.CMD");
-        let exts: Vec<&str> = pathext.split(';').filter(|e| !e.is_empty()).collect();
-        let has_exec_ext = std::path::Path::new(program)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| exts.iter().any(|p| p.trim_start_matches('.').eq_ignore_ascii_case(e)));
-        for raw_dir in path_val.split(';') {
-            let dir_str = raw_dir.trim().trim_matches('"');
-            if dir_str.is_empty() {
-                continue;
-            }
-            let dir = std::path::Path::new(dir_str);
-            if has_exec_ext {
-                let candidate = dir.join(program);
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
-            }
-            for ext in &exts {
-                let mut name = String::with_capacity(program.len() + ext.len() + 1);
-                name.push_str(program);
-                if !ext.starts_with('.') {
-                    name.push('.');
-                }
-                name.push_str(ext);
-                let candidate = dir.join(&name);
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
-            }
-        }
-        Err(format!("ENOENT: no such file or directory, spawn '{program}'"))
-    };
-
     let mut builder = match recipe {
         Recipe::Shell(command) => shell(command, None),
         Recipe::ShellWith(command, custom) => {
             #[cfg(windows)]
             let custom_resolved = match custom {
                 Some(sh) if !sh.contains('/') && !sh.contains('\\') && !sh.contains(':') => {
-                    Some(resolve_program(sh)?)
+                    Some(resolve_program(sh, env)?)
                 }
                 other => other.map(std::path::PathBuf::from),
             };
@@ -526,7 +529,7 @@ fn start(
         }
         Recipe::Argv(program, arguments) => {
             #[cfg(windows)]
-            let mut builder = Command::new(resolve_program(program)?);
+            let mut builder = Command::new(resolve_program(program, env)?);
             #[cfg(not(windows))]
             let mut builder = Command::new(program);
             #[cfg(windows)]

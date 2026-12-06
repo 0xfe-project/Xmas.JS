@@ -1,4 +1,4 @@
-//! xmas:pty: POSIX pseudo-terminal tests.
+//! xmas:pty: pseudo-terminal tests (POSIX PTY and Windows ConPTY).
 
 use xmas_runtime::host::Host;
 use xmas_runtime::host::console::Console;
@@ -60,17 +60,118 @@ fn posix_pty_runs_resizes_interrupts_and_closes() {
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 #[test]
-fn non_unix_pty_refuses_cleanly() {
+fn windows_conpty_runs_resizes_interrupts_and_closes() {
+    let dir = tree(&[(
+        "pty.test.ts",
+        r#"
+        import { describe, expect, it } from 'xmas:test';
+        import fs from 'node:fs';
+        import { spawn } from 'xmas:pty';
+
+        const until = async (
+          pred: () => boolean,
+          diag: () => string,
+        ) => {
+          const deadline = Date.now() + 15000;
+          while (!pred()) {
+            if (Date.now() > deadline) throw new Error('timed out; ' + diag());
+            await new Promise((r) => setTimeout(r, 25));
+          }
+        };
+
+        const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
+
+        describe('xmas:pty (Windows ConPTY)', () => {
+          it('writes commands, resizes, handles Ctrl-C, and closes', async () => {
+            const cmd = spawn('cmd.exe', ['/Q'], { cols: 80, rows: 24 });
+            let cmdOut = '';
+            let cmdExitInfo: unknown = null;
+            cmd.onData((bytes) => {
+              cmdOut += new TextDecoder().decode(bytes);
+            });
+            void cmd.exited.then((info) => {
+              cmdExitInfo = info;
+            });
+            cmd.write("echo pty-cmd-ok\r\n");
+            await until(
+              () => stripAnsi(cmdOut).includes('pty-cmd-ok'),
+              () => 'step=cmd clean=' + JSON.stringify(stripAnsi(cmdOut)) + ' raw=' + JSON.stringify(cmdOut) + ' exit=' + JSON.stringify(cmdExitInfo),
+            );
+            cmd.resize(100, 40);
+            cmd.write("exit 0\r\n");
+            const cmdExit = await cmd.exited;
+            expect(cmdExit.code).toBe(0);
+
+            const gitSh = 'C:\\Program Files\\Git\\usr\\bin\\sh.exe';
+            if (fs.existsSync(gitSh)) {
+              const env: Record<string, string | undefined> = {
+                ...process.env,
+                TERM: 'xterm-256color',
+                CHERE_INVOKING: '1',
+                PS1: '',
+              };
+              const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+              env[pathKey] = 'C:\\Program Files\\Git\\usr\\bin;' + (env[pathKey] || '');
+              const pty = spawn(gitSh, ['-i'], {
+                cols: 80,
+                rows: 24,
+                env,
+              });
+              let out = '';
+              let exitInfo: unknown = null;
+              pty.onData((bytes) => {
+                out += new TextDecoder().decode(bytes);
+              });
+              void pty.exited.then((info) => {
+                exitInfo = info;
+              });
+              const clean = () => stripAnsi(out);
+              const diag = (step: string) => () =>
+                'step=' + step + ' clean=' + JSON.stringify(clean()) + ' raw=' + JSON.stringify(out) + ' exit=' + JSON.stringify(exitInfo);
+              pty.write("printf 'pty-%s\\n' ok\r\n");
+              await until(() => clean().includes('pty-ok'), diag('sh-hello'));
+              pty.resize(100, 40);
+              pty.write("stty size\r\n");
+              await until(() => clean().includes('40 100'), diag('sh-resize'));
+              pty.write("printf 'go-%s\\n' now; sleep 30\r\n");
+              await until(() => clean().includes('go-now'), diag('sh-sleep'));
+              await new Promise((r) => setTimeout(r, 1000));
+              pty.write('\x03');
+              await new Promise((r) => setTimeout(r, 300));
+              pty.write("printf 'after-%s\\n' int\r\n");
+              await until(() => clean().includes('after-int'), diag('sh-ctrlc'));
+              pty.kill();
+              pty.close();
+              const exit = await pty.exited;
+              expect(exit).toBeDefined();
+            }
+          }, 45_000);
+        });
+        "#,
+    )]);
+    let console = Console::capture();
+    let r = run_file(
+        &dir.join("pty.test.ts"),
+        &Options::default(),
+        Host::with_console(console.clone()),
+    );
+    print!("{}", console.take());
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[cfg(not(any(unix, windows)))]
+#[test]
+fn unsupported_pty_refuses_cleanly() {
     let dir = tree(&[(
         "pty.test.ts",
         r#"
         import { expect, it } from 'xmas:test';
         import { spawn } from 'xmas:pty';
 
-        it('throws on non-POSIX', () => {
-          expect(() => spawn('cmd.exe')).toThrow('POSIX');
+        it('throws on unsupported platform', () => {
+          expect(() => spawn('cmd.exe')).toThrow('not supported');
         });
         "#,
     )]);
