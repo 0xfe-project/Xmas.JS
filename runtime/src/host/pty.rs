@@ -1,8 +1,8 @@
 //! Pseudo-terminal (PTY) host support (`xmas:pty`).
 //!
-//! Spawns a child process attached to a fresh POSIX pseudo-terminal (`posix_openpt` / `grantpt` /
-//! `unlockpt`, `setsid` + `TIOCSCTTY`), pumps master output over an async channel, and supports
-//! writing, window resizing (`TIOCSWINSZ`), signaling, and explicit hangup (`close`). On non-Unix
+//! Spawns a child process attached to a fresh pseudo-terminal (Unix `posix_openpt` / `grantpt` /
+//! `unlockpt` + `setsid` + `TIOCSCTTY`, or Windows `CreatePseudoConsole`), pumps master output over
+//! an async channel, and supports writing, window resizing, signaling, and closing. On other
 //! targets every entry point refuses with an explicit platform error.
 
 /// Exit information delivered when the child process terminates.
@@ -456,7 +456,680 @@ mod imp {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+mod imp {
+    use std::collections::HashSet;
+    use std::ffi::c_void;
+    use std::path::Path;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    use super::PtyExit;
+
+    const READ_BUF: usize = 16 * 1024;
+    const BACKLOG: usize = 32;
+    const DRAIN_GRACE: Duration = Duration::from_millis(500);
+    const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+    const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+    const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const ERROR_BROKEN_PIPE: i32 = 109;
+    const ERROR_NO_DATA: i32 = 232;
+
+    type Handle = *mut c_void;
+
+    #[derive(Clone, Copy)]
+    struct SendHandle(Handle);
+
+    unsafe impl Send for SendHandle {}
+    unsafe impl Sync for SendHandle {}
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct StartupInfoW {
+        cb: u32,
+        lp_reserved: *mut u16,
+        lp_desktop: *mut u16,
+        lp_title: *mut u16,
+        dw_x: u32,
+        dw_y: u32,
+        dw_x_size: u32,
+        dw_y_size: u32,
+        dw_x_count_chars: u32,
+        dw_y_count_chars: u32,
+        dw_fill_attribute: u32,
+        dw_flags: u32,
+        w_show_window: u16,
+        cb_reserved2: u16,
+        lp_reserved2: *mut u8,
+        h_std_input: Handle,
+        h_std_output: Handle,
+        h_std_error: Handle,
+    }
+
+    #[repr(C)]
+    struct StartupInfoExW {
+        startup_info: StartupInfoW,
+        lp_attribute_list: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct ProcessInformation {
+        h_process: Handle,
+        h_thread: Handle,
+        dw_process_id: u32,
+        dw_thread_id: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreatePipe(
+            read_pipe: *mut Handle,
+            write_pipe: *mut Handle,
+            security_attributes: *const c_void,
+            size: u32,
+        ) -> i32;
+        fn CreatePseudoConsole(
+            size: Coord,
+            input: Handle,
+            output: Handle,
+            flags: u32,
+            hpc: *mut Handle,
+        ) -> i32;
+        fn ResizePseudoConsole(hpc: Handle, size: Coord) -> i32;
+        fn ClosePseudoConsole(hpc: Handle);
+        fn InitializeProcThreadAttributeList(
+            attribute_list: *mut c_void,
+            attribute_count: u32,
+            flags: u32,
+            size: *mut usize,
+        ) -> i32;
+        fn UpdateProcThreadAttribute(
+            attribute_list: *mut c_void,
+            flags: u32,
+            attribute: usize,
+            value: *const c_void,
+            size: usize,
+            previous_value: *mut c_void,
+            return_size: *const usize,
+        ) -> i32;
+        fn DeleteProcThreadAttributeList(attribute_list: *mut c_void);
+        fn CreateProcessW(
+            application_name: *const u16,
+            command_line: *mut u16,
+            process_attributes: *const c_void,
+            thread_attributes: *const c_void,
+            inherit_handles: i32,
+            creation_flags: u32,
+            environment: *const c_void,
+            current_directory: *const u16,
+            startup_info: *const StartupInfoExW,
+            process_information: *mut ProcessInformation,
+        ) -> i32;
+        fn CreateJobObjectW(security_attributes: *const c_void, name: *const u16) -> Handle;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
+        fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
+        fn ReadFile(
+            file: Handle,
+            buffer: *mut u8,
+            bytes_to_read: u32,
+            bytes_read: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+        fn WriteFile(
+            file: Handle,
+            buffer: *const u8,
+            bytes_to_write: u32,
+            bytes_written: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    struct AttrList {
+        buf: Vec<usize>,
+        initialized: bool,
+    }
+
+    impl AttrList {
+        fn with_pseudoconsole(hpc: Handle) -> Result<Self, String> {
+            let mut bytes = 0usize;
+            unsafe {
+                InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut bytes);
+            }
+            if bytes == 0 {
+                return Err(format!(
+                    "InitializeProcThreadAttributeList size: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let words = bytes.div_ceil(std::mem::size_of::<usize>());
+            let mut list = Self {
+                buf: vec![0usize; words],
+                initialized: false,
+            };
+            if unsafe {
+                InitializeProcThreadAttributeList(list.buf.as_mut_ptr().cast(), 1, 0, &mut bytes)
+            } == 0
+            {
+                return Err(format!(
+                    "InitializeProcThreadAttributeList: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            list.initialized = true;
+            if unsafe {
+                UpdateProcThreadAttribute(
+                    list.buf.as_mut_ptr().cast(),
+                    0,
+                    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                    hpc.cast_const(),
+                    std::mem::size_of::<Handle>(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                return Err(format!(
+                    "UpdateProcThreadAttribute: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            Ok(list)
+        }
+
+        fn as_mut_ptr(&mut self) -> *mut c_void {
+            self.buf.as_mut_ptr().cast()
+        }
+    }
+
+    impl Drop for AttrList {
+        fn drop(&mut self) {
+            if self.initialized {
+                unsafe {
+                    DeleteProcThreadAttributeList(self.buf.as_mut_ptr().cast());
+                }
+            }
+        }
+    }
+
+    struct SharedHandles {
+        hpc: Mutex<Option<SendHandle>>,
+        in_write: Mutex<Option<SendHandle>>,
+        job: Mutex<Option<SendHandle>>,
+        process: Mutex<Option<SendHandle>>,
+    }
+
+    impl SharedHandles {
+        fn close_in_write(&self) {
+            if let Ok(mut guard) = self.in_write.lock()
+                && let Some(h) = guard.take()
+            {
+                unsafe {
+                    CloseHandle(h.0);
+                }
+            }
+        }
+
+        fn close_conpty(&self) {
+            if let Ok(mut guard) = self.hpc.lock()
+                && let Some(hpc) = guard.take()
+            {
+                drop(guard);
+                unsafe {
+                    ClosePseudoConsole(hpc.0);
+                }
+            }
+        }
+
+        fn terminate(&self) {
+            if let Ok(guard) = self.job.lock()
+                && let Some(job) = *guard
+            {
+                unsafe {
+                    TerminateJobObject(job.0, 1);
+                }
+            }
+            if let Ok(guard) = self.process.lock()
+                && let Some(proc) = *guard
+            {
+                unsafe {
+                    TerminateProcess(proc.0, 1);
+                }
+            }
+        }
+    }
+
+    pub struct Pty {
+        pub pid: u32,
+        shared: Arc<SharedHandles>,
+        pub output: smol::channel::Receiver<Vec<u8>>,
+        pub exited: smol::channel::Receiver<PtyExit>,
+    }
+
+    fn to_wide_null(text: &str) -> Vec<u16> {
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        wide.push(0);
+        wide
+    }
+
+    fn push_win_arg(out: &mut String, arg: &str) {
+        if !arg.is_empty()
+            && !arg
+                .chars()
+                .any(|c| matches!(c, ' ' | '\t' | '"' | '\n' | '\x0b'))
+        {
+            out.push_str(arg);
+            return;
+        }
+        out.push('"');
+        let mut backslashes = 0usize;
+        for ch in arg.chars() {
+            if ch == '\\' {
+                backslashes += 1;
+            } else if ch == '"' {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            } else {
+                if backslashes > 0 {
+                    out.extend(std::iter::repeat_n('\\', backslashes));
+                    backslashes = 0;
+                }
+                out.push(ch);
+            }
+        }
+        if backslashes > 0 {
+            out.extend(std::iter::repeat_n('\\', backslashes * 2));
+        }
+        out.push('"');
+    }
+
+    fn build_command_line(program: &str, args: &[String]) -> Vec<u16> {
+        let mut line = String::new();
+        push_win_arg(&mut line, program);
+        for arg in args {
+            line.push(' ');
+            push_win_arg(&mut line, arg);
+        }
+        to_wide_null(&line)
+    }
+
+    fn build_env_block(env: &[(String, String)]) -> Vec<u16> {
+        let mut seen = HashSet::new();
+        let mut deduped: Vec<(&str, &str)> = Vec::with_capacity(env.len());
+        for (k, v) in env.iter().rev() {
+            if k.is_empty() || k.contains('=') {
+                continue;
+            }
+            if seen.insert(k.to_ascii_uppercase()) {
+                deduped.push((k.as_str(), v.as_str()));
+            }
+        }
+        deduped.sort_by(|(a, _), (b, _)| a.to_ascii_uppercase().cmp(&b.to_ascii_uppercase()));
+        let mut block = Vec::new();
+        for (k, v) in deduped {
+            block.extend(k.encode_utf16());
+            block.push(b'=' as u16);
+            block.extend(v.encode_utf16());
+            block.push(0);
+        }
+        if block.is_empty() {
+            block.push(0);
+        }
+        block.push(0);
+        block
+    }
+
+    fn coord_from(cols: u16, rows: u16) -> Coord {
+        Coord {
+            x: cols.clamp(1, i16::MAX as u16) as i16,
+            y: rows.clamp(1, i16::MAX as u16) as i16,
+        }
+    }
+
+    fn close_if_valid(handle: Handle) {
+        if !handle.is_null() {
+            unsafe {
+                CloseHandle(handle);
+            }
+        }
+    }
+
+    impl Pty {
+        pub fn spawn(
+            file: &str,
+            args: &[String],
+            cwd: Option<&str>,
+            env: &[(String, String)],
+            cols: u16,
+            rows: u16,
+        ) -> Result<Self, String> {
+            let resolved = crate::host::exec::resolve_program(file, env)?;
+            let resolved_str = resolved.to_string_lossy().replace('/', "\\");
+            let is_batch = Path::new(&resolved_str)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"));
+
+            let (app_wide, mut cmdline) = if is_batch {
+                let cmd_exe = crate::host::exec::resolve_program("cmd.exe", env)?;
+                let cmd_str = cmd_exe.to_string_lossy().replace('/', "\\");
+                let mut cmd_args = Vec::with_capacity(args.len() + 2);
+                cmd_args.push("/c".to_string());
+                cmd_args.push(resolved_str);
+                cmd_args.extend(args.iter().cloned());
+                (Some(to_wide_null(&cmd_str)), build_command_line(&cmd_str, &cmd_args))
+            } else {
+                let app = Path::new(&resolved_str)
+                    .is_file()
+                    .then(|| to_wide_null(&resolved_str));
+                let line = build_command_line(&resolved_str, args);
+                (app, line)
+            };
+
+            let mut in_read: Handle = std::ptr::null_mut();
+            let mut in_write: Handle = std::ptr::null_mut();
+            if unsafe { CreatePipe(&mut in_read, &mut in_write, std::ptr::null(), 0) } == 0 {
+                return Err(format!("CreatePipe(in): {}", std::io::Error::last_os_error()));
+            }
+
+            let mut out_read: Handle = std::ptr::null_mut();
+            let mut out_write: Handle = std::ptr::null_mut();
+            if unsafe { CreatePipe(&mut out_read, &mut out_write, std::ptr::null(), 0) } == 0 {
+                let err = std::io::Error::last_os_error();
+                close_if_valid(in_read);
+                close_if_valid(in_write);
+                return Err(format!("CreatePipe(out): {err}"));
+            }
+
+            let mut hpc: Handle = std::ptr::null_mut();
+            let hr = unsafe { CreatePseudoConsole(coord_from(cols, rows), in_read, out_write, 0, &mut hpc) };
+            // Always close parent-side child ends once ConPTY duplicates them so out_read observes EOF.
+            close_if_valid(in_read);
+            close_if_valid(out_write);
+            if hr < 0 {
+                close_if_valid(in_write);
+                close_if_valid(out_read);
+                return Err(format!("CreatePseudoConsole failed: 0x{:08x}", hr as u32));
+            }
+
+            let mut attr_list = match AttrList::with_pseudoconsole(hpc) {
+                Ok(list) => list,
+                Err(err) => {
+                    unsafe {
+                        ClosePseudoConsole(hpc);
+                    }
+                    close_if_valid(in_write);
+                    close_if_valid(out_read);
+                    return Err(err);
+                }
+            };
+
+            let mut si = StartupInfoExW {
+                startup_info: StartupInfoW {
+                    cb: std::mem::size_of::<StartupInfoExW>() as u32,
+                    lp_reserved: std::ptr::null_mut(),
+                    lp_desktop: std::ptr::null_mut(),
+                    lp_title: std::ptr::null_mut(),
+                    dw_x: 0,
+                    dw_y: 0,
+                    dw_x_size: 0,
+                    dw_y_size: 0,
+                    dw_x_count_chars: 0,
+                    dw_y_count_chars: 0,
+                    dw_fill_attribute: 0,
+                    dw_flags: 0,
+                    w_show_window: 0,
+                    cb_reserved2: 0,
+                    lp_reserved2: std::ptr::null_mut(),
+                    h_std_input: std::ptr::null_mut(),
+                    h_std_output: std::ptr::null_mut(),
+                    h_std_error: std::ptr::null_mut(),
+                },
+                lp_attribute_list: attr_list.as_mut_ptr(),
+            };
+
+            let env_block = build_env_block(env);
+            let cwd_wide = cwd.map(to_wide_null);
+            let mut pi = ProcessInformation {
+                h_process: std::ptr::null_mut(),
+                h_thread: std::ptr::null_mut(),
+                dw_process_id: 0,
+                dw_thread_id: 0,
+            };
+
+            let created = unsafe {
+                CreateProcessW(
+                    app_wide.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
+                    cmdline.as_mut_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                    EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                    env_block.as_ptr().cast(),
+                    cwd_wide.as_ref().map_or(std::ptr::null(), Vec::as_ptr),
+                    &mut si,
+                    &mut pi,
+                )
+            };
+            drop(attr_list);
+            if created == 0 {
+                let err = std::io::Error::last_os_error();
+                unsafe {
+                    ClosePseudoConsole(hpc);
+                }
+                close_if_valid(in_write);
+                close_if_valid(out_read);
+                return Err(format!("{file}: {err}"));
+            }
+            close_if_valid(pi.h_thread);
+
+            let job_raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            let job = if !job_raw.is_null() {
+                if unsafe { AssignProcessToJobObject(job_raw, pi.h_process) } == 0 {
+                    close_if_valid(job_raw);
+                    None
+                } else {
+                    Some(SendHandle(job_raw))
+                }
+            } else {
+                None
+            };
+
+            let pid = pi.dw_process_id;
+            let h_process = SendHandle(pi.h_process);
+            let h_out_read = SendHandle(out_read);
+            let shared = Arc::new(SharedHandles {
+                hpc: Mutex::new(Some(SendHandle(hpc))),
+                in_write: Mutex::new(Some(SendHandle(in_write))),
+                job: Mutex::new(job),
+                process: Mutex::new(Some(h_process)),
+            });
+
+            let (out_tx, output) = smol::channel::bounded(BACKLOG);
+            let (exit_tx, exited) = smol::channel::bounded(1);
+            let drained = Arc::new((Mutex::new(false), Condvar::new()));
+
+            {
+                let drained = Arc::clone(&drained);
+                std::thread::spawn(move || {
+                    let read_handle = h_out_read;
+                    let mut buf = vec![0u8; READ_BUF];
+                    loop {
+                        let mut n = 0u32;
+                        let ok = unsafe {
+                            ReadFile(
+                                read_handle.0,
+                                buf.as_mut_ptr(),
+                                buf.len() as u32,
+                                &mut n,
+                                std::ptr::null_mut(),
+                            )
+                        };
+                        if ok == 0 || n == 0 {
+                            break;
+                        }
+                        if smol::block_on(out_tx.send(buf[..n as usize].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    unsafe {
+                        CloseHandle(read_handle.0);
+                    }
+                    drop(out_tx);
+                    let (lock, cv) = &*drained;
+                    let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    *done = true;
+                    cv.notify_all();
+                });
+            }
+
+            {
+                let shared = Arc::clone(&shared);
+                let drained = Arc::clone(&drained);
+                std::thread::spawn(move || {
+                    let proc_handle = h_process;
+                    unsafe {
+                        WaitForSingleObject(proc_handle.0, INFINITE);
+                    }
+                    let mut exit_code = 0u32;
+                    let has_code =
+                        unsafe { GetExitCodeProcess(proc_handle.0, &mut exit_code) } != 0;
+
+                    shared.close_in_write();
+                    shared.close_conpty();
+
+                    let (lock, cv) = &*drained;
+                    let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let deadline = Instant::now() + DRAIN_GRACE;
+                    while !*done {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        let (next, res) = cv
+                            .wait_timeout(done, left)
+                            .unwrap_or_else(|e| e.into_inner());
+                        done = next;
+                        if res.timed_out() {
+                            break;
+                        }
+                    }
+
+                    if let Ok(mut guard) = shared.process.lock()
+                        && let Some(h) = guard.take()
+                    {
+                        unsafe {
+                            CloseHandle(h.0);
+                        }
+                    }
+                    if let Ok(mut guard) = shared.job.lock()
+                        && let Some(h) = guard.take()
+                    {
+                        unsafe {
+                            CloseHandle(h.0);
+                        }
+                    }
+
+                    let _ = exit_tx.send_blocking(PtyExit {
+                        code: has_code.then_some(exit_code as i32),
+                        signal: None,
+                    });
+                });
+            }
+
+            Ok(Pty {
+                pid,
+                shared,
+                output,
+                exited,
+            })
+        }
+
+        pub fn write(&self, data: &[u8]) -> Result<(), String> {
+            let guard = self
+                .shared
+                .in_write
+                .lock()
+                .map_err(|_| "pty input lock poisoned".to_string())?;
+            let Some(handle) = *guard else {
+                return Ok(());
+            };
+            let mut written = 0usize;
+            while written < data.len() {
+                let mut chunk = 0u32;
+                let len = (data.len() - written).min(u32::MAX as usize) as u32;
+                let ok = unsafe {
+                    WriteFile(
+                        handle.0,
+                        data[written..].as_ptr(),
+                        len,
+                        &mut chunk,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if ok == 0 {
+                    let err = std::io::Error::last_os_error();
+                    if matches!(err.raw_os_error(), Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA)) {
+                        return Ok(());
+                    }
+                    return Err(format!("pty write: {err}"));
+                }
+                if chunk == 0 {
+                    break;
+                }
+                written += chunk as usize;
+            }
+            Ok(())
+        }
+
+        pub fn resize(&self, cols: u16, rows: u16) -> Result<(), String> {
+            let guard = self
+                .shared
+                .hpc
+                .lock()
+                .map_err(|_| "pty console lock poisoned".to_string())?;
+            let Some(hpc) = *guard else {
+                return Ok(());
+            };
+            let hr = unsafe { ResizePseudoConsole(hpc.0, coord_from(cols, rows)) };
+            if hr < 0 {
+                return Err(format!("ResizePseudoConsole failed: 0x{:08x}", hr as u32));
+            }
+            Ok(())
+        }
+
+        pub fn kill(&self, _signal: Option<i32>) -> Result<(), String> {
+            self.shared.terminate();
+            Ok(())
+        }
+
+        pub fn close(&self) {
+            self.shared.close_in_write();
+            self.shared.close_conpty();
+        }
+    }
+
+    impl Drop for Pty {
+        fn drop(&mut self) {
+            self.shared.terminate();
+            self.close();
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 mod imp {
     use super::PtyExit;
 
@@ -475,7 +1148,7 @@ mod imp {
             _cols: u16,
             _rows: u16,
         ) -> Result<Self, String> {
-            Err("xmas:pty is only supported on POSIX systems".to_string())
+            Err("xmas:pty is not supported on this platform".to_string())
         }
 
         pub fn write(&self, _data: &[u8]) -> Result<(), String> {
