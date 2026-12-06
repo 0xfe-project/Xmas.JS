@@ -403,10 +403,24 @@ impl Driver {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     let message = self.render(error);
-                    // A run the realm's kill switch stopped is thrown out of where it stands, so
-                    // the module's evaluation never answers. Whoever awaited `evaluate` would
-                    // wait forever: reject them here, and let go of the interrupt so the driver
-                    // is not left refusing every loop after it.
+                    // A killed realm tears down the slice so embedders (and kill_stops_a_running_loop)
+                    // observe the interruption; a per-evaluation timeoutMs rejects only that call's
+                    // promise and lets the event loop keep running cleanly.
+                    if self.host.realms.has_killed_running() {
+                        self.host.realms.end();
+                        crate::modules::realm::abandon(self, "the realm was killed while this ran");
+                        return Err(message);
+                    }
+                    if !self.host.clock.stop_requested() {
+                        let timed_out = self.host.realms.take_timed_out();
+                        if !timed_out.is_empty() {
+                            self.host.realms.end();
+                            for (id, token, ms) in timed_out {
+                                crate::modules::realm::abandon_timeout(self, id, token, ms);
+                            }
+                            continue;
+                        }
+                    }
                     if self.host.realms.interrupted() {
                         self.host.realms.end();
                         crate::modules::realm::abandon(self, "the realm was killed while this ran");

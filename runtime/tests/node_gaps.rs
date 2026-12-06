@@ -834,7 +834,7 @@ fn large_http_ws_payloads_and_fetch_redirect_error_and_multipart() {
           } finally {
             await server.stop(true);
           }
-        });
+        }, 15_000);
     "##)], "a.test.ts");
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }

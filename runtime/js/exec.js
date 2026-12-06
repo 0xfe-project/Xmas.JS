@@ -62,7 +62,7 @@
       return this.stdout;
     }
 
-    lines(delimiter = '\n') {
+    lines(delimiter = /\r?\n/) {
       if (this.stdout === '') return [];
       const parts = this.stdout.split(delimiter);
       if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();

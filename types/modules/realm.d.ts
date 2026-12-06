@@ -52,6 +52,8 @@ declare module "xmas:realm" {
         identifier?: string;
         /** See {@link Linker}. */
         linker?: Linker;
+        /** Optional wall-clock limit in milliseconds; rejects the evaluation if exceeded. */
+        timeoutMs?: number;
     }
 
     /** What `evaluate` resolves with. */

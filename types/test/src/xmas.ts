@@ -153,6 +153,7 @@ async function realm(): Promise<void> {
     const evaluation = await r.evaluate("export default 1 + 1;", {
         identifier: "main.ts",
         linker: async (specifier) => (specifier === "host" ? r.values({ answer: 42 }) : undefined),
+        timeoutMs: 100,
     });
     const value: unknown = evaluation.value;
     const fn = await r.eval("(a, b) => a + b");

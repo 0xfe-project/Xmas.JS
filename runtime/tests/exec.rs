@@ -799,7 +799,7 @@ fn process_output_helpers_and_array_interpolation() {
     h.eval(
         r#"(async () => {
             const args = ['a', 'b c'];
-            const echoed = await $`printf '%s\n' ${args}`;
+            const echoed = await $`printf '%s\\n' ${args}`;
             const jsoned = await $`printf '{"k":1}'`;
             globalThis.result = JSON.stringify({
                 lines: echoed.lines(),

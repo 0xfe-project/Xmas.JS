@@ -25,6 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
 
@@ -53,6 +54,14 @@ fn counted(name: &str, realm: usize, run: u64) -> String {
     }
 }
 
+#[derive(Clone)]
+struct RunningEval {
+    realm: usize,
+    token: u64,
+    deadline: Option<Instant>,
+    timeout_ms: Option<u64>,
+}
+
 /// The realms of one driver, and which of them is running right now.
 ///
 /// The engine's interrupt asks one question -- should this run stop -- and this is the answer: the
@@ -69,7 +78,8 @@ pub struct Realms {
     /// A list rather than one slot: evaluations of different realms interleave (a test file starts
     /// several and awaits them together), and one of them finishing must not make the interrupt
     /// stop watching the others.
-    running: Rc<RefCell<Vec<usize>>>,
+    running: Rc<RefCell<Vec<RunningEval>>>,
+    next_token: Rc<Cell<u64>>,
 }
 
 /// A realm's kill switch, in a form another thread can hold.
@@ -115,41 +125,85 @@ impl Realms {
         self.killed.borrow().get(id).map(|s| KillSwitch(Arc::clone(s)))
     }
 
-    /// Whether an evaluation in progress belongs to a realm that was killed under it.
+    /// Whether an evaluation in progress belongs to a realm that was killed under it or exceeded
+    /// its per-evaluation timeout.
     pub fn interrupted(&self) -> bool {
-        self.running.borrow().iter().any(|id| !self.alive(*id))
+        let now = Instant::now();
+        self.running
+            .borrow()
+            .iter()
+            .any(|entry| !self.alive(entry.realm) || entry.deadline.is_some_and(|d| now >= d))
+    }
+
+    /// Whether an evaluation in progress belongs to a killed realm.
+    pub fn has_killed_running(&self) -> bool {
+        self.running
+            .borrow()
+            .iter()
+            .any(|entry| !self.alive(entry.realm))
+    }
+
+    /// Remove and return evaluations whose `timeoutMs` deadline has expired (`(realm, token, ms)`).
+    pub fn take_timed_out(&self) -> Vec<(usize, u64, u64)> {
+        let now = Instant::now();
+        let mut running = self.running.borrow_mut();
+        let mut expired = Vec::new();
+        let mut idx = 0;
+        while idx < running.len() {
+            if self.alive(running[idx].realm) && running[idx].deadline.is_some_and(|d| now >= d) {
+                let entry = running.remove(idx);
+                expired.push((entry.realm, entry.token, entry.timeout_ms.unwrap_or(0)));
+            } else {
+                idx += 1;
+            }
+        }
+        expired
     }
 
     /// What the interrupt is looking at, for a test that has to see why it did not fire.
     pub fn watching(&self) -> Vec<usize> {
-        self.running.borrow().clone()
+        self.running.borrow().iter().map(|entry| entry.realm).collect()
     }
 
-    /// An evaluation of realm `id` starts.
+    /// An evaluation of realm `id` starts. Returns a token identifying this evaluation.
     ///
     /// Said before the `import` that starts it, because the interrupt has to answer during that
     /// import and JS gets no turn then.
-    fn begin(&self, id: usize) {
-        self.running.borrow_mut().push(id);
+    fn begin(&self, id: usize, timeout_ms: Option<u64>) -> u64 {
+        let token = self.next_token.get().max(1);
+        self.next_token.set(token + 1);
+        let timeout_ms = timeout_ms.filter(|ms| *ms > 0);
+        let deadline = timeout_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
+        self.running.borrow_mut().push(RunningEval {
+            realm: id,
+            token,
+            deadline,
+            timeout_ms,
+        });
+        token
     }
 
     /// One evaluation of realm `id` is over: it settled. The others keep being watched.
-    fn finish(&self, id: usize) {
+    fn finish(&self, id: usize, token: u64) {
         let mut running = self.running.borrow_mut();
-        if let Some(at) = running.iter().position(|running| *running == id) {
+        if let Some(at) = running.iter().position(|entry| {
+            if token != 0 {
+                entry.token == token
+            } else {
+                entry.realm == id
+            }
+        }) {
             running.remove(at);
         }
     }
 
-    /// Stops watching every evaluation of a killed realm. Called once the interrupt stopped a run:
-    /// it has to stop answering then, or the driver would refuse every loop after it. A realm that
-    /// is still alive goes on being watched.
+    /// Stops watching every evaluation of a killed or timed-out realm. Called once the interrupt
+    /// stopped a run: it has to stop answering then, or the driver would refuse every loop after
+    /// it. Live evaluations whose deadlines have not expired go on being watched.
     pub fn end(&self) {
-        let killed = self.killed.borrow();
-        self.running.borrow_mut().retain(|id| {
-            killed
-                .get(*id)
-                .is_none_or(|switch| !switch.load(Ordering::Relaxed))
+        let now = Instant::now();
+        self.running.borrow_mut().retain(|entry| {
+            self.alive(entry.realm) && entry.deadline.is_none_or(|d| now < d)
         });
     }
 }
@@ -186,6 +240,14 @@ pub fn abandon(driver: &mut Driver, reason: &str) -> bool {
     let call = format!(
         "globalThis.__realm_module.abandon(new Error({}))",
         super::quote(reason)
+    );
+    matches!(driver.context().eval(&call), Ok(Value::Bool(true)))
+}
+
+/// Rejects a single evaluation whose `timeoutMs` deadline expired, leaving its realm alive.
+pub fn abandon_timeout(driver: &mut Driver, id: usize, token: u64, ms: u64) -> bool {
+    let call = format!(
+        "globalThis.__realm_module.abandonTimeout({id}, {token}, {ms})"
     );
     matches!(driver.context().eval(&call), Ok(Value::Bool(true)))
 }
@@ -328,12 +390,16 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__realm_begin",
-                1,
-                move |_: &mut Scope<'_>, id: f64| {
-                    if id >= 0.0 {
-                        realms.begin(id as usize);
-                    }
-                    Ok::<Value, RuntimeError>(Value::Undefined)
+                2,
+                move |_: &mut Scope<'_>, id: f64, timeout_ms: f64| {
+                    let token = if id >= 0.0 {
+                        let ms = (timeout_ms.is_finite() && timeout_ms > 0.0)
+                            .then_some(timeout_ms as u64);
+                        realms.begin(id as usize, ms)
+                    } else {
+                        0
+                    };
+                    Ok::<Value, RuntimeError>(Value::Float(token as f64))
                 },
             )
             .map_err(|error| format!("__realm_begin: {error}"))?;
@@ -346,10 +412,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__realm_end",
-                1,
-                move |_: &mut Scope<'_>, id: f64| {
+                2,
+                move |_: &mut Scope<'_>, id: f64, token: f64| {
                     if id >= 0.0 {
-                        realms.finish(id as usize);
+                        let tok = if token.is_finite() && token > 0.0 {
+                            token as u64
+                        } else {
+                            0
+                        };
+                        realms.finish(id as usize, tok);
                     } else {
                         realms.end();
                     }

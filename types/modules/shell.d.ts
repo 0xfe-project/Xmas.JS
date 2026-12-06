@@ -139,7 +139,7 @@ declare module "xmas:shell" {
         /** stdout. */
         toString(): string;
         /** Split stdout into lines (dropping a trailing empty line after a final delimiter). */
-        lines(delimiter?: string): string[];
+        lines(delimiter?: string | RegExp): string[];
         /** Parse stdout as JSON. */
         json<T = unknown>(): T;
         /** Decode stdout using the given encoding (defaults to stdout as UTF-8). */
