@@ -139,7 +139,9 @@ fn windows_conpty_runs_resizes_interrupts_and_closes() {
                 await new Promise((r) => setTimeout(r, 25));
               }
               await new Promise((r) => setTimeout(r, 150));
-              pty.write("stty size\n");
+              // MSYS2 sh.exe handling SIGWINCH after ResizePseudoConsole can swallow the first byte of the
+              // next write when idle in readline; lead with a newline so `stty size` is never truncated.
+              pty.write("\nstty size\n");
               await until(() => clean().includes('40 100'), diag('sh-resize'));
               pty.write("printf 'go-%s\\n' now; sleep 30\n");
               await until(() => clean().includes('go-now'), diag('sh-sleep'));

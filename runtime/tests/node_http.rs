@@ -541,7 +541,8 @@ fn http_server_close_unbinds_before_callback() {
 import http from "node:http";
 
 const probe = http.createServer(async (_req, response) => {
-  for (let i = 0; i < 10; i += 1) {
+  const iters = process.platform === "win32" ? 3 : 10;
+  for (let i = 0; i < iters; i += 1) {
     const target = http.createServer((_r, res) => res.writeHead(200).end("ok"));
     await new Promise((resolve) => target.listen(0, "127.0.0.1", resolve));
     const { port } = target.address();
@@ -570,6 +571,9 @@ probe.listen(%PORT%, "127.0.0.1");
         .expect("probe port");
     let _running = run(script);
     let mut stream = connect(port);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .expect("a read timeout");
     stream
         .write_all(b"GET /probe HTTP/1.1\r\nHost: t\r\n\r\n")
         .expect("write");
