@@ -339,3 +339,57 @@ fn worker_runner_does_not_hang_on_grandchild_holding_stdio() {
         "test runner blocked {elapsed:?} waiting for grandchild pipe EOF"
     );
 }
+
+#[test]
+fn detached_grandchild_does_not_hold_parent_stdout_pipe() {
+    let script = r#"
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import process from 'node:process';
+
+if (process.env.CHILD_ROLE === 'child') {
+  const grand = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
+    cwd: tmpdir(),
+    stdio: 'ignore',
+    detached: true,
+    windowsHide: true,
+  });
+  grand.unref();
+  process.stdout.write(JSON.stringify({ pid: grand.pid }) + '\n');
+  process.exit(0);
+}
+
+const started = Date.now();
+const child = spawn(process.execPath, ['-e', process.env.SELF_SCRIPT], {
+  cwd: tmpdir(),
+  stdio: ['ignore', 'pipe', 'inherit'],
+  env: { ...process.env, CHILD_ROLE: 'child' },
+});
+let out = '';
+child.stdout.on('data', (chunk) => { out += String(chunk); });
+const [code] = await once(child, 'close');
+const elapsed = Date.now() - started;
+let pid = 0;
+try {
+  pid = JSON.parse(out.trim()).pid;
+} finally {
+  if (pid > 0) {
+    try { process.kill(pid); } catch {}
+  }
+}
+if (code !== 0) throw new Error('child exited ' + code);
+if (elapsed >= 3000) throw new Error('parent blocked ' + elapsed + 'ms on close');
+console.log('ok:' + elapsed);
+"#;
+    let out = xmas()
+        .env("SELF_SCRIPT", script)
+        .args(["-e", script])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run detached_grandchild_does_not_hold_parent_stdout_pipe");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.trim().starts_with("ok:"), "stdout:\n{stdout}");
+}

@@ -471,6 +471,7 @@
       this._port = bound;
       this.listening = true;
       this._closed = false;
+      this._closing = undefined;
       queueMicrotask(() => {
         if (this._closed) return;
         this.emit('listening');
@@ -493,9 +494,13 @@
       this.listening = false;
       this._closed = true;
       servers.delete(this._id);
-      __http_close(this._id);
-      if (typeof callback === 'function') queueMicrotask(callback);
-      if (was) queueMicrotask(() => this.emit('close'));
+      if (this._closing === undefined) {
+        this._closing = Promise.resolve(__http_close(this._id));
+      }
+      this._closing.then(() => {
+        if (typeof callback === 'function') callback();
+        if (was) this.emit('close');
+      });
       return this;
     }
 
