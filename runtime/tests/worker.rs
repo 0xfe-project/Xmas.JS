@@ -195,8 +195,9 @@ fn worker_threads_lifetimes_errors_and_terminate() {
         r#"const { Worker } = await import('node:worker_threads');
            const exitOf = (worker) => new Promise((resolve) => worker.on('exit', resolve));
            const quiet = new Worker("import { parentPort } from 'node:worker_threads'; parentPort.postMessage('hi');", { eval: true });
+           const quietExited = exitOf(quiet);
            const said = await new Promise((resolve) => quiet.on('message', resolve));
-           const quietCode = await exitOf(quiet);
+           const quietCode = await quietExited;
            const failing = new Worker("throw new Error('boom');", { eval: true });
            const error = new Promise((resolve) => failing.on('error', (e) => resolve(e.message)));
            const failingCode = await exitOf(failing);

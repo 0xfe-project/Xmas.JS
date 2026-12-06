@@ -397,7 +397,10 @@ fn spawn_of_a_missing_program_has_streams_and_a_code() {
 #[test]
 fn child_stderr_delivers_every_chunk_while_the_child_runs() {
     let r = run(&[
-        ("fake.sh", "#!/bin/sh\nprintf 'a\\n' >&2; sleep 0.1\nprintf 'b\\n' >&2; sleep 0.1\nprintf 'c\\n' >&2\n"),
+        (
+            "fake.sh",
+            "#!/bin/sh\nprintf 'a\\n' >&2; read line\nprintf 'b\\n' >&2; read line\nprintf 'c\\n' >&2; read line\n",
+        ),
         ("a.test.ts", "
         import { spawn } from 'node:child_process';
         import { fileURLToPath } from 'node:url';
@@ -406,9 +409,21 @@ fn child_stderr_delivers_every_chunk_while_the_child_runs() {
           const child = spawn('sh', [script]);
           const seen: string[] = [];
           let exited = false;
-          child.stderr.on('data', (c) => seen.push((exited ? 'late:' : '') + String(c).trim()));
+          // Acknowledge each chunk on stdin so the child stays alive until it is delivered
+          // (no race between the final write and process exit, and no chunk coalescing).
+          // A fallback closes stdin if delivery stalls so a regression fails cleanly.
+          const fallback = setTimeout(() => {
+            if (!child.stdin.writableEnded) child.stdin.end();
+          }, 2000);
+          child.stderr.on('data', (c) => {
+            seen.push((exited ? 'late:' : '') + String(c).trim());
+            if (child.stdin.writableEnded) return;
+            if (seen.length < 3) child.stdin.write('\\n');
+            else child.stdin.end();
+          });
           child.on('exit', () => { exited = true; });
           await new Promise((resolve) => child.on('close', resolve));
+          clearTimeout(fallback);
           expect(seen).toEqual(['a', 'b', 'c']);
         });
     ")], "a.test.ts");

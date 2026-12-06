@@ -565,7 +565,7 @@ unsafe fn read_arg(pointer: *const c_void, ty: Ty) -> Slot {
             Ty::Char | Ty::I8 | Ty::U8 | Ty::Bool => Slot { u: u64::from(*(pointer as *const u8)) },
             Ty::I16 | Ty::U16 => Slot { u: u64::from((pointer as *const u16).read_unaligned()) },
             Ty::I32 | Ty::U32 => Slot { u: u64::from((pointer as *const u32).read_unaligned()) },
-            Ty::F32 => Slot { f: (pointer as *const f32).read_unaligned() },
+            Ty::F32 => Slot { u: u64::from((pointer as *const f32).read_unaligned().to_bits()) },
             Ty::F64 => Slot { d: (pointer as *const f64).read_unaligned() },
             Ty::Void => Slot::ZERO,
             _ => Slot { u: (pointer as *const u64).read_unaligned() },
