@@ -102,7 +102,14 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         body,
                         tls,
                     };
-                    let follow = redirect != "manual";
+                    let redirect = match redirect.as_str() {
+                        "" | "follow" => http::Redirect::Follow,
+                        "manual" => http::Redirect::Manual,
+                        "error" => http::Redirect::Error,
+                        other => {
+                            return Err(bytes::error(scope, &format!("invalid redirect mode: {other}")));
+                        }
+                    };
                     let cancel = Arc::new(AtomicBool::new(false));
                     let (chunk_tx, chunk_rx) = smol::channel::bounded::<Chunk>(2);
                     let (request_tx, request_rx) = smol::channel::unbounded::<Job>();
@@ -134,7 +141,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         // An abort has to reach a request that is still waiting for its
                         // response, so the wait races the stop signal instead of polling a flag.
                         let sent = futures_lite::future::or(
-                            http::send(request, follow, cancel),
+                            http::send(request, redirect, cancel),
                             async move {
                                 let _ = stop_rx.recv().await;
                                 Err(ABORTED.to_string())

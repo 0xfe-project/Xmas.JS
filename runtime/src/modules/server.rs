@@ -20,7 +20,7 @@ use quickjs_oxide::engine::api::core::{
     CallableRef, Context, FromJs, IntoJs, RuntimeError, Scope, Value,
 };
 use trillium::Conn;
-use trillium_http::{Body, HttpContext};
+use trillium_http::{Body, HttpConfig, HttpContext};
 use trillium_smol::SmolTransport;
 
 use crate::driver::Driver;
@@ -289,7 +289,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     bridge.spawn(accept(
                         listener,
                         id,
-                        Arc::new(HttpContext::new()),
+                        Arc::new(HttpContext::new().with_config(
+                            HttpConfig::default().with_received_body_max_len(128 * 1024 * 1024),
+                        )),
                         bridge.clone(),
                         Rc::clone(&realm_slots),
                         stopped,
@@ -570,6 +572,7 @@ async fn accept(
         };
         match accepted {
             Ok((stream, peer)) => {
+                let _ = stream.set_nodelay(true);
                 let context = Arc::clone(&context);
                 let connection_bridge = bridge.clone();
                 let realm_slots = Rc::clone(&realm_slots);

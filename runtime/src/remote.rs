@@ -73,7 +73,7 @@ fn download(url: &str) -> Result<(Vec<u8>, String), String> {
     // name, not necessarily the address. Nothing can cancel this one -- the engine is waiting on
     // it and cannot be given a signal -- so the flag is a fresh false.
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let response = smol::block_on(crate::host::http::send(request, true, cancel))
+    let response = smol::block_on(crate::host::http::send(request, crate::host::http::Redirect::Follow, cancel))
         .map_err(|error| format!("cannot fetch {url}: {error}"))?;
     if !(200..300).contains(&response.status) {
         return Err(format!(

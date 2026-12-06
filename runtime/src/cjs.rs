@@ -12,8 +12,8 @@
 //! - Every static require runs before the file does, even one inside an `if` or a function.
 //! - Targets that are CommonJS give `module.exports`; ESM files and the modules this runtime ships give
 //!   their namespace (a shipped module gives its default export when it has one).
-//! - A cycle hands back the exports object as it is at that moment, like node, except that each file's
-//!   dependencies have all run before its own body starts.
+//! - A cycle executes top-down like Node: an unfinished CommonJS ancestor defers to the cycle root so
+//!   exports assigned before `require()` are visible to the required module.
 //! - The body is module code, so it is strict: `with`, octal literals and `arguments.callee` do not parse.
 //!
 //! A file is wrapped when it has no `import` or `export` and uses `require`, `module`, `exports`,
@@ -691,16 +691,21 @@ pub fn wrap(
     let mut absent = Vec::new();
     let mut index = 0;
     for spec in scan.requires.iter() {
+        let mut is_cjs_dep = false;
         let key = if keep(spec) {
             spec.clone()
         } else {
             match crate::resolve::resolve_require(path, spec) {
-                Ok(target) => target,
+                Ok(target) => {
+                    is_cjs_dep = shape(&target).is_some();
+                    target
+                }
                 // Declared optional by the package that wrote it: nothing is installed for it and
                 // nothing is linked, because the require is allowed to fail. A '#name' the package's
-                // imports do not define is the same: no install can supply it, so the require throws
-                // ERR_PACKAGE_IMPORT_NOT_DEFINED where it is written.
-                Err(reason) if optional(spec) || spec.starts_with('#') => {
+                // imports do not define, or an unshipped 'node:*' builtin, is the same: a conditional
+                // `try { require('node:sqlite') } catch {}` rejects with the proper Node error code at
+                // call time rather than failing static module linking.
+                Err(reason) if optional(spec) || spec.starts_with('#') || spec.starts_with("node:") => {
                     if !absent.iter().any(|entry: &(String, String)| &entry.0 == spec) {
                         absent.push((spec.clone(), reason));
                     }
@@ -711,7 +716,7 @@ pub fn wrap(
             }
         };
         shell.push_str(&format!("import * as __d{index} from {};", quote(&key)));
-        table.push(format!("[{},[__d{index},{}]]", quote(spec), quote(&key)));
+        table.push(format!("[{},[__d{index},{},{is_cjs_dep}]]", quote(spec), quote(&key)));
         index += 1;
     }
     let quoted = quote(path);
@@ -733,46 +738,79 @@ pub fn wrap(
         .map(|(spec, reason)| format!("[{},{}]", quote(spec), quote(reason)))
         .collect();
     shell.push_str(&format!("const __absent=new Map([{}]);", absent.join(",")));
-    shell.push_str(concat!(
-        "const require=s=>{const d=__deps.get(s);",
-        "if(!d){const why=__absent.get(s);",
-        "throw Object.assign(new Error(why??`Cannot find module '${s}': require is resolved by static scan, so the specifier must be a string literal`),{code:'MODULE_NOT_FOUND'});}",
-        "const[ns,k]=d;const m=__r.get(k);if(m&&m.cjs)return m.exports;",
-        "if(k.endsWith('.json'))return ns.default;",
-        "if(k[0]!=='/'&&k[1]!==':')return ns.default??ns;",
-        "try{void ns.default;return ns}catch(e){if(e instanceof ReferenceError)return __g(k).exports;throw e}};",
+    shell.push_str(&format!(
+        "const require=s=>{{const d=__deps.get(s);\
+         if(!d){{const why=__absent.get(s);\
+         const code=typeof s==='string'&&s.startsWith('node:')?'ERR_UNKNOWN_BUILTIN_MODULE':'MODULE_NOT_FOUND';\
+         throw Object.assign(new Error(why??`Cannot find module '${{s}}': require is resolved by static scan, so the specifier must be a string literal`),{{code}});}}\
+         const[ns,k]=d;const m=__r.get(k);if(m&&m.cjs)return m.__exec?m.__exec():m.exports;\
+         if(k.endsWith('.json'))return ns.default;\
+         if(k[0]!=='/'&&k[1]!==':')return ns.default??ns;\
+         try{{void ns.default;return ns}}catch(e){{if(e instanceof ReferenceError)return __g(k).exports;throw e}}}};\
+         require.resolve=s=>{{const k=String(s);\
+         if(globalThis.__module_module&&globalThis.__module_module.isBuiltin(k))return k.replace(/^node:/,'');\
+         try{{return __xmas_require_resolve({quoted},k);}}catch(e){{throw Object.assign(new Error(e&&e.message?e.message:`Cannot resolve '${{k}}'`),{{code:'MODULE_NOT_FOUND'}});}}}};",
     ));
     if !is_cjs {
         shell.push_str(code);
         return Some(shell);
     }
-    shell.push_str(";(function(exports,require,module,__filename,__dirname){");
-    shell.push_str(code);
-    shell.push_str("\n}).call(module.exports,exports,require,module,__filename,__dirname);module.loaded=true;\n");
-    // Each name the file was seen to export is also a module export, so an \`import { x } from\`
-    // of a CommonJS file finds something. The names are read before any of them exist, so they
-    // have to be collected in a way that does not fail: \`export let x = e.x\` does, which is why
-    // these go through a local first.
-    if !names.is_empty() {
-        shell.push_str("const __exports=module.exports;\n");
-        // The name a CommonJS file exports is not a name this shell may declare. `export const
-        // String = __exports.String` puts a module-scoped String in scope for the rest of the
-        // module, and the file's own body has already run by the time these initialize -- so every
-        // read of String in that body is the start of its temporal dead zone, not the global.
-        // linkedom's cjs/shared/utils.js exports exactly that name, and requiring it failed with
-        // "String is not initialized". Numbered locals exported as aliases declare nothing in the
-        // module's scope, so no name a CommonJS file happens to export can shadow a global again.
-        for (index, name) in names.iter().enumerate() {
-            shell.push_str(&format!("const __e{index}=__exports[{}];\n", quote(name)));
+    // Live ESM bindings updated by `module.__sync()` whenever `module.__exec()` finishes.
+    // Numbered locals exported as aliases keep identifiers out of module scope so CJS exports like
+    // `String` never shadow globals in TDZ (linkedom's cjs/shared/utils.js).
+    shell.push_str("let __xdef;\nexport {__xdef as default};\n");
+    for (index, name) in names.iter().enumerate() {
+        if name == "default" {
+            continue;
         }
-        for (index, name) in names.iter().enumerate() {
-            // `export default module.exports` below is the default this shell already gives.
-            if name == "default" {
-                continue;
-            }
-            shell.push_str(&format!("export {{__e{index} as {}}};\n", export_name(name)));
-        }
+        shell.push_str(&format!("let __xe{index};\nexport {{__xe{index} as {}}};\n", export_name(name)));
     }
-    shell.push_str("export default module.exports;\n");
+    shell.push_str("module.__sync=()=>{const __xexp=module.exports;__xdef=__xexp;");
+    for (index, name) in names.iter().enumerate() {
+        if name == "default" {
+            continue;
+        }
+        shell.push_str(&format!(
+            "__xe{index}=__xexp!=null?__xexp[{}]:undefined;",
+            quote(name)
+        ));
+    }
+    shell.push_str("};\n");
+    shell.push_str(
+        "module.__exec=()=>{if(module.__started)return module.exports;module.__started=true;\
+         try{(function(exports,require,module,__filename,__dirname){",
+    );
+    shell.push_str(code);
+    shell.push_str(
+        "\n}).call(module.exports,exports,require,module,__filename,__dirname);module.loaded=true;\
+         }finally{module.__sync();}return module.exports;};\n",
+    );
+    // Defer execution if any transitive CJS dependency is still in ESM evaluation (TDZ), so the
+    // outermost cycle root invokes `__exec()` top-down in Node require order and then drains any
+    // remaining members of the strongly connected component.
+    shell.push_str(
+        "{const __xwait=new Set();\
+         for(const[__xns,__xk,__xc]of __deps.values()){\
+           if(!__xc||__xk===module.id)continue;\
+           try{void __xns.default;}catch(e){if(e instanceof ReferenceError)__xwait.add(__xk);}\
+           const __xdm=__r.get(__xk);\
+           if(__xdm&&__xdm.__wait){for(const __xw of __xdm.__wait)if(__xw!==module.id)__xwait.add(__xw);}\
+         }\
+         if(__xwait.size>0){module.__wait=__xwait;module.__sync();}\
+         else{\
+           module.__exec();\
+           const __xq=[module.id];\
+           while(__xq.length>0){\
+             const __xk=__xq.shift();\
+             for(const[__xmk,__xmv]of __r){\
+               if(__xmv.__wait&&__xmv.__wait.delete(__xk)&&__xmv.__wait.size===0){\
+                 __xmv.__wait=null;\
+                 if(!__xmv.__started&&__xmv.__exec)__xmv.__exec();\
+                 __xq.push(__xmk);\
+               }\
+             }\
+           }\
+         }}\n",
+    );
     Some(shell)
 }

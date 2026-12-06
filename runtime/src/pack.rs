@@ -28,7 +28,7 @@ const TRAILER: usize = 16; // u64 payload_len (8) + magic (8)
 
 /// If the running binary carries an embedded app payload, extract and run it, then
 /// return Some(result). Returns None for a plain xmas binary.
-pub fn try_run_embedded() -> Option<Result<(), String>> {
+pub fn try_run_embedded() -> Option<Result<i32, String>> {
     let exe = std::env::current_exe().ok()?;
     let data = std::fs::read(&exe).ok()?;
     let payload = payload_slice(&data)?;
@@ -92,7 +92,7 @@ fn payload_slice(exe: &[u8]) -> Option<&[u8]> {
     Some(&exe[start..exe.len() - TRAILER])
 }
 
-fn extract_and_run(payload: &[u8]) -> Result<(), String> {
+fn extract_and_run(payload: &[u8]) -> Result<i32, String> {
     let hash = {
         let digest = Sha256::digest(payload);
         digest[..8]
@@ -116,7 +116,7 @@ fn extract_and_run(payload: &[u8]) -> Result<(), String> {
     std::env::set_current_dir(&app_dir)
         .map_err(|e| format!("chdir {}: {e}", app_dir.display()))?;
 
-    crate::entry::run_file(&app_dir.join("main.js"))
+    crate::entry::run_file_with_preloads_exit(&app_dir.join("main.js"), &[], None)
 }
 
 fn extract_payload(payload: &[u8], out: &Path) -> Result<(), String> {

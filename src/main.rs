@@ -273,7 +273,11 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
 fn main() -> anyhow::Result<()> {
     // If this binary carries an embedded app, extract and run it immediately
     if let Some(result) = xmas_runtime::pack::try_run_embedded() {
-        return result.map_err(|e| anyhow::anyhow!(e));
+        return match result {
+            Ok(0) => Ok(()),
+            Ok(code) => std::process::exit(code),
+            Err(e) => Err(anyhow::anyhow!(e)),
+        };
     }
 
     if let Some(eval) = parse_eval_args() {
@@ -287,12 +291,13 @@ fn main() -> anyhow::Result<()> {
         if let Some(cwd) = &eval.working_dir {
             std::env::set_current_dir(cwd)?;
         }
-        return match xmas_runtime::entry::run_eval_with_preloads(
+        return match xmas_runtime::entry::run_eval_with_preloads_exit(
             &eval.code,
             &eval.preloads,
             &eval.script_args,
         ) {
-            Ok(()) => Ok(()),
+            Ok(0) => Ok(()),
+            Ok(code) => std::process::exit(code),
             Err(message) => {
                 eprintln!("error: {message}");
                 std::process::exit(1);
@@ -340,12 +345,13 @@ fn main() -> anyhow::Result<()> {
                 .iter()
                 .map(|word| word.to_string_lossy().into_owned())
                 .collect();
-            match xmas_runtime::entry::run_file_with_preloads(
+            match xmas_runtime::entry::run_file_with_preloads_exit(
                 &file,
                 &cli.preload,
                 (!cli.preload.is_empty()).then_some(script_args.as_slice()),
             ) {
-                Ok(()) => Ok(()),
+                Ok(0) => Ok(()),
+                Ok(code) => std::process::exit(code),
                 Err(message) => {
                     eprintln!("error: {message}");
                     std::process::exit(1)

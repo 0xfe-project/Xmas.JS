@@ -202,11 +202,12 @@ async function streams(): Promise<void> {
         value instanceof WritableStreamDefaultController ||
         value instanceof TransformStreamDefaultController;
 
-    // @ts-expect-error the spec's "bytes" is spelled "byte" in Xmas.JS
-    new ReadableStream({ type: "bytes" });
+    const specBytes = new ReadableStream({ type: "bytes" });
+    // @ts-expect-error invalid stream type
+    new ReadableStream({ type: "other" });
     // @ts-expect-error ReadableStream.from is not implemented
     ReadableStream.from([1, 2, 3]);
-    void [view, isWritable, count, isController];
+    void [specBytes, view, isWritable, count, isController];
 }
 void streams;
 

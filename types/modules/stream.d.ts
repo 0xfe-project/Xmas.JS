@@ -3,7 +3,7 @@
 // The classes are a compact re-implementation of Node's, with the buffer held natively. What is
 // implemented is the option-callback form (`new Readable({ read() {} })`, `new Writable({ write })`,
 // `new Transform({ transform, flush })`): overriding `_read`/`_write`/`_transform`/`_flush` in a
-// subclass is NOT picked up. Missing next to Node: setEncoding, cork/uncork, Writable#destroy,
+// subclass is NOT picked up. Missing next to Node: Writable#destroy,
 // readableHighWaterMark & co, the iterator helpers (map, filter, ...), Readable.toWeb/fromWeb,
 // compose, addAbortSignal, and Duplex.from. `duplex instanceof Writable` is false.
 
@@ -90,6 +90,12 @@ declare module "node:stream" {
         readableEnded: boolean;
         /** `null` until a mode is chosen, then whether data is flowing. */
         readableFlowing: boolean | null;
+        /** Encoding configured via `setEncoding()`, or `null` for raw bytes. */
+        readonly readableEncoding: string | null;
+        /** True once any data has been read or emitted. */
+        readonly readableDidRead: boolean;
+        /** Decodes incoming byte chunks as strings using `encoding`. */
+        setEncoding(encoding: BufferEncoding): this;
         /** Queues a chunk; `null` ends the stream. Returns false once over the high-water mark. */
         push(chunk: Chunk | null): boolean;
         /** Puts a chunk back at the front of the queue. */
@@ -112,7 +118,7 @@ declare module "node:stream" {
 
     /**
      * A writable stream. Events: `'drain'`, `'finish'`, `'close'`, `'error'`. There is no
-     * `destroy`, `cork` or `setDefaultEncoding`.
+     * `destroy` or `setDefaultEncoding`.
      */
     export class Writable extends Stream {
         constructor(options?: WritableOptions);
@@ -121,6 +127,9 @@ declare module "node:stream" {
         writable: boolean;
         writableEnded: boolean;
         writableFinished: boolean;
+        readonly writableCorked: number;
+        cork(): void;
+        uncork(): void;
         /** Queues a chunk; returns false once the pending size reaches the high-water mark. */
         write(chunk: Chunk, callback?: (error?: Error | null) => void): boolean;
         write(chunk: Chunk, encoding?: string, callback?: (error?: Error | null) => void): boolean;
@@ -136,6 +145,9 @@ declare module "node:stream" {
         writable: boolean;
         writableEnded: boolean;
         writableFinished: boolean;
+        readonly writableCorked: number;
+        cork(): void;
+        uncork(): void;
         write(chunk: Chunk, callback?: (error?: Error | null) => void): boolean;
         write(chunk: Chunk, encoding?: string, callback?: (error?: Error | null) => void): boolean;
         end(callback?: () => void): this;
@@ -178,6 +190,10 @@ declare module "node:stream" {
 
     /** `pipeline` and `finished` (the promise forms). */
     export const promises: typeof import("node:stream/promises");
+
+    export function isDisturbed(stream: unknown): boolean;
+    export function isErrored(stream: unknown): boolean;
+    export function isReadable(stream: unknown): boolean;
 
     const stream: typeof import("node:stream");
     export default stream;

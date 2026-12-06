@@ -74,6 +74,15 @@ pub struct StdioConfig {
     pub stderr: StreamMode,
 }
 
+/// Process-creation flags for [`spawn_with_options`].
+#[derive(Clone, Copy, Default)]
+pub struct SpawnOptions {
+    /// Start the child in its own session / process group (`setsid` on Unix; detached/new group on Windows).
+    pub detached: bool,
+    /// Suppress creating a console window on Windows (`CREATE_NO_WINDOW`).
+    pub windows_hide: bool,
+}
+
 /// One running command.
 pub struct Running {
     child: Arc<Mutex<Child>>,
@@ -211,6 +220,7 @@ pub fn spawn(
             stderr: StreamMode::Pipe,
         },
         true,
+        SpawnOptions::default(),
     )
 }
 
@@ -239,6 +249,7 @@ pub fn spawn_with_stdout(
             stderr: mode,
         },
         false,
+        SpawnOptions::default(),
     )
 }
 
@@ -249,22 +260,35 @@ pub fn spawn_with_stdio(
     env: &[(String, String)],
     stdio: StdioConfig,
 ) -> Result<Running, String> {
-    launch(recipe, cwd, env, stdio, false)
+    spawn_with_options(recipe, cwd, env, stdio, SpawnOptions::default())
+}
+
+/// Start a command with independent stdio configuration and process-creation flags.
+pub fn spawn_with_options(
+    recipe: Recipe<'_>,
+    cwd: Option<&str>,
+    env: &[(String, String)],
+    stdio: StdioConfig,
+    options: SpawnOptions,
+) -> Result<Running, String> {
+    launch(recipe, cwd, env, stdio, false, options)
 }
 
 /// Start a command, in a process group of its own when `group` is set (unix only; elsewhere it is
 /// ignored). Only [`spawn`] asks for one: `child_process` keeps Node's meaning, where a signal goes
-/// to the child alone and the child shares the terminal's group, so Ctrl-C reaches it.
+/// to the child alone unless `options.detached` puts it in its own session (`setsid`), and otherwise
+/// the child shares the terminal's group so Ctrl-C reaches it.
 fn launch(
     recipe: Recipe<'_>,
     cwd: Option<&str>,
     env: &[(String, String)],
     stdio: StdioConfig,
     group: bool,
+    options: SpawnOptions,
 ) -> Result<Running, String> {
     // On windows there are no process groups; `group` there means `kill` takes the whole tree.
     let group = group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_)));
-    let mut child = start(recipe, cwd, env, stdio, group)?;
+    let mut child = start(recipe, cwd, env, stdio, group, options)?;
     let pid = child.id();
 
     let (stdout_tx, stdout) = smol::channel::bounded(BACKLOG);
@@ -324,6 +348,7 @@ pub fn capture(
             stderr: StreamMode::Pipe,
         },
         false,
+        SpawnOptions::default(),
     )?;
     let pid = child.id();
 
@@ -408,6 +433,7 @@ fn start(
     env: &[(String, String)],
     stdio: StdioConfig,
     group: bool,
+    options: SpawnOptions,
 ) -> Result<Child, String> {
     let mut builder = match recipe {
         Recipe::Shell(command) => shell(command),
@@ -444,12 +470,48 @@ fn start(
         .stderr(map_out(stdio.stderr));
 
     #[cfg(unix)]
-    if group {
+    {
         use std::os::unix::process::CommandExt;
-        builder.process_group(0);
+        if options.detached {
+            // `setsid` puts the child into its own session and process group (`pgid == pid`) so
+            // `process.kill(-pid)` reaches the entire process subtree even without a terminal.
+            unsafe {
+                builder.pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        } else if group {
+            builder.process_group(0);
+        }
     }
-    #[cfg(not(unix))]
-    let _ = group;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = group;
+        let mut flags = 0u32;
+        if options.windows_hide {
+            flags |= CREATE_NO_WINDOW;
+        }
+        if options.detached {
+            flags |= CREATE_NEW_PROCESS_GROUP;
+            // Win32 CreateProcessW rejects combining DETACHED_PROCESS and CREATE_NO_WINDOW
+            // (ERROR_INVALID_PARAMETER); when both are requested, CREATE_NO_WINDOW keeps it hidden.
+            if !options.windows_hide {
+                flags |= DETACHED_PROCESS;
+            }
+        }
+        if flags != 0 {
+            builder.creation_flags(flags);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    let _ = (group, options);
 
     builder
         .spawn()

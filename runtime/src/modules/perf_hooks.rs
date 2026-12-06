@@ -63,7 +63,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     ];
     let mut exports = vec![("performance".to_string(), performance.clone())];
     exports.extend(super::collect(driver, &module, &names)?);
-    exports.push(("default".to_string(), performance));
+    exports.push(("default".to_string(), module));
     super::define_with_alias(driver, "perf_hooks", exports)?;
     Ok(())
 }

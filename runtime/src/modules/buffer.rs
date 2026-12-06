@@ -8,7 +8,7 @@
 //! by a third and needs a codec on both sides. A 4 KiB string chunk used to
 //! spend ~360 us in the JS base64 decoder; the ArrayBuffer path is a memcpy.
 
-use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
+use quickjs_oxide::engine::api::core::{JsString, NativeErrorKind, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::bytes;
@@ -61,6 +61,32 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .map_err(|error| format!("__bytes_to_text: {error}"))?;
 
     driver
+        .context()
+        .define_function(
+            &global,
+            "__bytes_to_text_fatal",
+            2,
+            |scope: &mut Scope<'_>,
+             value: Value,
+             encoding: String|
+             -> Result<Value, RuntimeError> {
+                let decoded =
+                    bytes::with_bytes(scope, &value, |raw| decode_fatal(raw, &encoding))?;
+                let text = match decoded {
+                    Ok(text) => text,
+                    Err(error) => {
+                        let thrown = scope.new_native_error(NativeErrorKind::Type, &error)?;
+                        return Err(RuntimeError::Exception(thrown));
+                    }
+                };
+                Ok(Value::String(JsString::try_from_utf8(&text).map_err(
+                    |error| RuntimeError::Internal(error.to_string()),
+                )?))
+            },
+        )
+        .map_err(|error| format!("__bytes_to_text_fatal: {error}"))?;
+
+    driver
         .eval(PRELUDE)
         .map_err(|error| format!("buffer prelude: {error}"))?;
     driver
@@ -109,6 +135,27 @@ fn encode(text: &str, encoding: &str) -> Result<Vec<u8>, String> {
         // Node decodes either alphabet under either name, padded or not.
         "base64" | "base64url" => Ok(base64_decode(text)),
         other => Err(format!("unknown encoding: {other}")),
+    }
+}
+
+pub(crate) fn decode_fatal(bytes: &[u8], encoding: &str) -> Result<String, String> {
+    match encoding {
+        "utf8" => std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| "The encoded data was not valid.".to_string()),
+        "utf16le" => {
+            if !bytes.len().is_multiple_of(2) {
+                return Err("The encoded data was not valid.".to_string());
+            }
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            String::from_utf16(&units).map_err(|_| "The encoded data was not valid.".to_string())
+        }
+        other => decode(bytes, other),
     }
 }
 

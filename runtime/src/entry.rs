@@ -48,6 +48,16 @@ pub fn run_file_with_preloads(
     preloads: &[PathBuf],
     script_args: Option<&[String]>,
 ) -> Result<(), String> {
+    let _ = run_file_with_preloads_exit(path, preloads, script_args)?;
+    Ok(())
+}
+
+/// Like [`run_file_with_preloads`], returning the `process.exitCode` (0 when unset).
+pub fn run_file_with_preloads_exit(
+    path: &Path,
+    preloads: &[PathBuf],
+    script_args: Option<&[String]>,
+) -> Result<i32, String> {
     let host = Host::new();
     if let Some(args) = script_args {
         let exe = std::env::current_exe()
@@ -66,13 +76,7 @@ pub fn run_file_with_preloads(
     }
     let path = crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     evaluate_file(&mut driver, &path)?;
-    driver.run_until_idle_blocking()?;
-    let rejected = driver.take_rejections();
-    if rejected.is_empty() {
-        Ok(())
-    } else {
-        Err(rejected.join("\n"))
-    }
+    finish_driver(&mut driver)
 }
 
 /// Evaluate an inline script string (`xmas -e "..." [args...]`) rooted at the current working
@@ -86,6 +90,16 @@ pub fn run_eval_with_preloads(
     preloads: &[PathBuf],
     script_args: &[String],
 ) -> Result<(), String> {
+    let _ = run_eval_with_preloads_exit(code, preloads, script_args)?;
+    Ok(())
+}
+
+/// Like [`run_eval_with_preloads`], returning the `process.exitCode` (0 when unset).
+pub fn run_eval_with_preloads_exit(
+    code: &str,
+    preloads: &[PathBuf],
+    script_args: &[String],
+) -> Result<i32, String> {
     let host = Host::new();
     let exe = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
@@ -107,12 +121,22 @@ pub fn run_eval_with_preloads(
         evaluate_file(&mut driver, &preload_path)?;
     }
     evaluate_named(&mut driver, &name, code)?;
+    finish_driver(&mut driver)
+}
+
+fn finish_driver(driver: &mut Driver) -> Result<i32, String> {
     driver.run_until_idle_blocking()?;
     let rejected = driver.take_rejections();
-    if rejected.is_empty() {
-        Ok(())
+    if !rejected.is_empty() {
+        return Err(rejected.join("\n"));
+    }
+    let code = driver.eval_number(
+        "typeof globalThis.__process_finish === 'function' ? globalThis.__process_finish() : 0",
+    )?;
+    if code.is_finite() {
+        Ok(code as i32)
     } else {
-        Err(rejected.join("\n"))
+        Ok(0)
     }
 }
 

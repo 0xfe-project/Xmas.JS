@@ -93,4 +93,30 @@
 
   globalThis.DOMException = DOMException;
   globalThis.QuotaExceededError = QuotaExceededError;
+
+  if (typeof Error.captureStackTrace !== 'function') {
+    Object.defineProperty(Error, 'captureStackTrace', {
+      value(target, constructorOpt) {
+        if (!target || typeof target !== 'object') {
+          throw new TypeError('The "targetObject" argument must be of type object');
+        }
+        const raw = String((new Error()).stack || '');
+        let lines = raw ? raw.split('\n') : [];
+        if (lines.length > 0 && /captureStackTrace/.test(lines[0])) {
+          lines = lines.slice(1);
+        }
+        if (typeof constructorOpt === 'function' && constructorOpt.name) {
+          const idx = lines.findIndex((line) => line.includes(constructorOpt.name));
+          if (idx >= 0) lines = lines.slice(idx + 1);
+        }
+        const name = target.name === undefined ? 'Error' : String(target.name);
+        const message = target.message === undefined ? '' : String(target.message);
+        const header = message ? `${name}: ${message}` : name;
+        target.stack = lines.length ? `${header}\n${lines.join('\n')}` : header;
+      },
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
 })();

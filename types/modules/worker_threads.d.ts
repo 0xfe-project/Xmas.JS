@@ -102,6 +102,9 @@ declare module "node:worker_threads" {
    */
   function receiveMessageOnPort(port: MessagePort): { message: unknown } | undefined;
 
+  /** Marks an object as non-transferable / uncloneable for Worker serialization. */
+  function markAsUncloneable(object: object): void;
+
   interface WorkerOptions {
     /** Cloned and handed to the worker as its `workerData`. */
     workerData?: unknown;
@@ -155,6 +158,7 @@ declare module "node:worker_threads" {
     MessagePort,
     MessageChannel,
     receiveMessageOnPort,
+    markAsUncloneable,
     WorkerOptions,
     Worker,
   };

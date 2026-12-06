@@ -168,7 +168,10 @@
       await promises.copyFile(source, target);
     },
     async opendir(path) { return new Dir(pathOf(path)); },
-    async access(path) { await promises.stat(path); },
+    access(path, mode = constants.F_OK) {
+      const bits = typeof mode === 'number' ? mode : accessBits(mode);
+      return __fs_access(pathOf(path), bits).then(() => undefined);
+    },
     async open(path, flags = 'r', mode = 0o666) {
       try { return new FileHandle(Number(__fs_open_sync(pathOf(path), String(flags), mode))); } catch (error) { throw coded(error); }
     },

@@ -487,6 +487,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "createCipheriv",
         "createDecipheriv",
         "getCiphers",
+        "getHashes",
     ];
     let mut exports = super::collect(driver, &module, &names)?;
     // Node's core modules are CJS, so each one carries a default that is the whole object. A caller

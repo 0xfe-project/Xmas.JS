@@ -300,9 +300,8 @@ declare var EventTarget: {
 // ---------------------------------------------------------------------------------------------
 
 /**
- * A signal that something should stop. The reasons this runtime makes itself (abort() without a
- * reason, AbortSignal.abort(), AbortSignal.timeout()) are plain Errors whose name is "AbortError",
- * not DOMExceptions.
+ * A signal that something should stop. `abort()` without a reason and `AbortSignal.abort()`
+ * carry an Error named "AbortError"; `AbortSignal.timeout()` carries a "TimeoutError" DOMException.
  */
 interface AbortSignal extends EventTarget {
     readonly aborted: boolean;
@@ -325,8 +324,8 @@ declare var AbortSignal: {
     /** An already-aborted signal; without a reason, an Error named "AbortError". */
     abort(reason?: unknown): AbortSignal;
     /**
-     * A signal that aborts after `milliseconds` (at once if not positive). Its reason is an Error
-     * named "AbortError" -- not the spec's "TimeoutError" DOMException.
+     * A signal that aborts after `milliseconds` (at once if not positive) with a `"TimeoutError"`
+     * DOMException.
      */
     timeout(milliseconds: number): AbortSignal;
     /** A signal that aborts with the reason of the first of `signals` to abort. */
@@ -375,9 +374,9 @@ declare var TextEncoder: {
 };
 
 interface TextDecoderOptions {
-    /** Recorded on the decoder but not enforced: invalid input is never an error. */
+    /** Throw a TypeError on invalid input (for utf-8 and utf-16le). */
     fatal?: boolean;
-    /** Recorded on the decoder but not enforced. */
+    /** When false (default), strip a leading BOM on utf-8 / utf-16le input. */
     ignoreBOM?: boolean;
 }
 
@@ -783,10 +782,8 @@ declare var CountQueuingStrategy: {
 // Streams: readable
 // ---------------------------------------------------------------------------------------------
 
-/**
- * Xmas.JS spells the byte-stream type "byte". The spec's "bytes" is rejected with a RangeError.
- */
-type ReadableStreamType = "byte";
+/** Both the WHATWG spec spelling `"bytes"` and legacy `"byte"` create a readable byte stream. */
+type ReadableStreamType = "bytes" | "byte";
 
 /** Handed to a default source's start/pull. Exported by node:stream/web; not a global. */
 interface ReadableStreamDefaultController<R = unknown> {
@@ -822,8 +819,7 @@ interface UnderlyingDefaultSource<R = unknown> {
 }
 
 interface UnderlyingByteSource {
-    /** Note: "byte", not the spec's "bytes". */
-    type: "byte";
+    type: "bytes" | "byte";
     /** Recorded; BYOB reads are served from the queue (byobRequest is always null). */
     autoAllocateChunkSize?: number;
     start?(controller: ReadableByteStreamController): unknown;
@@ -1042,3 +1038,17 @@ declare var TransformStream: {
     prototype: TransformStream;
     new <I = unknown, O = I>(transformer?: Transformer<I, O>, writableStrategy?: QueuingStrategy<I>, readableStrategy?: QueuingStrategy<O>): TransformStream<I, O>;
 };
+
+// ---------------------------------------------------------------------------------------------
+// Node / V8 globals exposed alongside web APIs
+// ---------------------------------------------------------------------------------------------
+
+interface ErrorConstructor {
+    captureStackTrace(targetObject: object, constructorOpt?: (...args: any[]) => unknown): void;
+}
+
+type MessageChannel = import("node:worker_threads").MessageChannel;
+declare var MessageChannel: typeof import("node:worker_threads").MessageChannel;
+
+type MessagePort = import("node:worker_threads").MessagePort;
+declare var MessagePort: typeof import("node:worker_threads").MessagePort;

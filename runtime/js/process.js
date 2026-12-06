@@ -123,14 +123,32 @@
     return stream;
   };
 
+  let exited = false;
+  const finishStatus = (code) => {
+    const raw = code === undefined ? process.exitCode : code;
+    return raw === undefined || raw === null ? 0 : Number(raw) | 0;
+  };
   const exit = (code) => {
-    const status = code === undefined ? 0 : Number(code) | 0;
+    const status = finishStatus(code);
     process.exitCode = status;
-    process.emit('exit', status);
+    if (!exited) {
+      exited = true;
+      process.emit('exit', status);
+    }
     // Returns only when the host captures output, where exiting would take the
     // harness down with it; in that case it throws instead.
     __process_exit(status);
   };
+  Object.defineProperty(globalThis, '__process_finish', {
+    value: () => {
+      const status = finishStatus(undefined);
+      if (!exited) {
+        exited = true;
+        process.emit('exit', status);
+      }
+      return finishStatus(undefined);
+    },
+  });
 
   process.argv = meta.argv;
   process.argv0 = meta.argv.length > 0 ? meta.argv[0] : '';

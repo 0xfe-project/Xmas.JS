@@ -83,8 +83,57 @@ fn a_cycle_sees_the_exports_made_so_far() {
         ("a.js", "exports.early = 'e';\nconst b = require('./b');\nexports.seen = b.sawEarly;\nexports.done = true;\n"),
         ("b.js", "const a = require('./a');\nexports.sawEarly = String(a.early);\n"),
     ]);
-    // b runs before a's body (its dependencies run first), so a has no exports yet: undefined, not a crash.
-    assert_eq!(body, "undefined/true");
+    // a runs top-down before b does, so b sees the exports a set before require('./b').
+    assert_eq!(body, "e/true");
+}
+
+#[test]
+fn a_cycle_sees_replaced_constructor_export_before_require() {
+    // Matches @mixmark-io/domino's DOMImplementation.js <-> Document.js cycle and a 3-node cycle
+    // plus ESM named import across the cycle.
+    tested(&[
+        (
+            "a.test.mjs",
+            &checks(
+                "import idx, { makeDoc } from './index.js';",
+                "const doc = makeDoc(); expect(doc.tag).toBe('doc'); expect(doc.impl.kind).toBe('dom');\
+                 expect(idx.tri()).toBe('a:b:c');",
+            ),
+        ),
+        (
+            "index.js",
+            "var DOMImplementation = require('./DOMImplementation');\n\
+             var Document = require('./Document');\n\
+             var A = require('./tri_a');\n\
+             exports.makeDoc = function () { return new Document(); };\n\
+             exports.tri = function () { return A.value; };\n",
+        ),
+        (
+            "DOMImplementation.js",
+            "module.exports = DOMImplementation;\n\
+             var Document = require('./Document');\n\
+             function DOMImplementation() { this.kind = 'dom'; }\n\
+             DOMImplementation.prototype.doc = function () { return new Document(); };\n",
+        ),
+        (
+            "Document.js",
+            "module.exports = Document;\n\
+             var DOMImplementation = require('./DOMImplementation');\n\
+             function Document() { this.tag = 'doc'; this.impl = new DOMImplementation(); }\n",
+        ),
+        (
+            "tri_a.js",
+            "exports.pre = 'a';\nvar b = require('./tri_b');\nexports.value = b.value;\n",
+        ),
+        (
+            "tri_b.js",
+            "exports.pre = 'b';\nvar c = require('./tri_c');\nexports.value = c.value;\n",
+        ),
+        (
+            "tri_c.js",
+            "var a = require('./tri_a');\nvar b = require('./tri_b');\nexports.value = a.pre + ':' + b.pre + ':c';\n",
+        ),
+    ]);
 }
 
 #[test]

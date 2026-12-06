@@ -23,7 +23,7 @@ use std::time::Duration;
 use futures_lite::future;
 use quickjs_oxide::engine::api::core::{CallableRef, FromJs, IntoJs, RuntimeError, Scope, Value};
 use trillium::{Conn, Transport};
-use trillium_http::{Body, HttpContext};
+use trillium_http::{Body, HttpConfig, HttpContext};
 use trillium_rustls::RustlsServerTransport;
 use trillium_rustls::futures_rustls::TlsAcceptor;
 use trillium_smol::SmolTransport;
@@ -39,7 +39,7 @@ const PRELUDE: &str = include_str!("../../js/http.js");
 
 /// A request body larger than this is refused instead of read into memory. A handler sees the
 /// whole body at once, so the cap is what keeps that promise affordable.
-const MAX_BODY: usize = 32 * 1024 * 1024;
+const MAX_BODY: usize = 128 * 1024 * 1024;
 
 /// How long a TLS client has to finish its handshake before the connection is dropped, so a peer
 /// that connects and says nothing does not hold a future open forever.
@@ -96,7 +96,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
                     let (stop, stopped) = smol::channel::bounded(1);
                     state.servers.borrow_mut().insert(id, stop);
-                    let context = Arc::new(HttpContext::new());
+                    let context = Arc::new(HttpContext::new().with_config(
+                        HttpConfig::default().with_received_body_max_len(128 * 1024 * 1024),
+                    ));
                     let acceptor = state.tls.borrow().get(&id).cloned();
                     bridge.spawn(accept(
                         listener,
@@ -349,6 +351,7 @@ async fn accept(
         };
         match accepted {
             Ok((stream, peer)) => {
+                let _ = stream.set_nodelay(true);
                 let context = Arc::clone(&context);
                 let connection_bridge = bridge.clone();
                 let realm_slots = Rc::clone(&realm_slots);

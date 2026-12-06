@@ -57,9 +57,52 @@
       this._flushing = false;
       this._error = null;
       this._waiters = [];
+      this._encoding = null;
+      this._utf8Tail = null;
       this.readable = true;
       this.readableEnded = false;
       this.readableFlowing = null;
+      this.readableEncoding = null;
+      this.readableDidRead = false;
+    }
+
+    setEncoding(encoding) {
+      this._encoding = encoding ? String(encoding).toLowerCase() : null;
+      this.readableEncoding = this._encoding;
+      this._utf8Tail = null;
+      return this;
+    }
+
+    _decodeChunk(chunk, flush) {
+      if (chunk === null || chunk === undefined || !this._encoding || this.objectMode) return chunk;
+      const enc = this._encoding;
+      if (enc === 'utf8' || enc === 'utf-8') {
+        let buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk);
+        if (this._utf8Tail && this._utf8Tail.length > 0) {
+          buf = Buffer.concat([this._utf8Tail, buf]);
+          this._utf8Tail = null;
+        }
+        if (!flush && buf.length > 0) {
+          let cut = buf.length;
+          const floor = Math.max(0, buf.length - 3);
+          for (let i = buf.length - 1; i >= floor; i -= 1) {
+            const byte = buf[i];
+            if (byte < 0x80) break;
+            if ((byte & 0xc0) === 0xc0) {
+              const need = (byte & 0xe0) === 0xc0 ? 2 : (byte & 0xf0) === 0xe0 ? 3 : (byte & 0xf8) === 0xf0 ? 4 : 1;
+              if (buf.length - i < need) cut = i;
+              break;
+            }
+          }
+          if (cut < buf.length) {
+            this._utf8Tail = buf.subarray(cut).slice();
+            buf = buf.subarray(0, cut);
+          }
+        }
+        return buf.length === 0 ? '' : buf.toString('utf8');
+      }
+      if (typeof chunk === 'string') return chunk;
+      return Buffer.from(chunk).toString(enc);
     }
 
     // Do not override on: EventEmitter's on forwards to this.addListener, so
@@ -82,7 +125,11 @@
       // Flowing with an empty queue and nobody waiting: hand the chunk straight
       // to the data listeners instead of queueing it in the native buffer.
       if (this._flowing && this._waiters.length === 0 && lengthOf(this) === 0) {
-        this.emit('data', asBytes(data));
+        const out = this._encoding ? this._decodeChunk(asBytes(data), false) : asBytes(data);
+        if (!this._encoding || out !== '') {
+          this.readableDidRead = true;
+          this.emit('data', out);
+        }
         // An asynchronous source (a child's pipe) is only asked for more when something pulls.
         if (!this._reading) this._flush();
         return true;
@@ -117,8 +164,10 @@
       if (chunk === null) return null;
       const value = wrap(chunk);
       this._buffered -= sizeOf(this, value);
+      const out = this._encoding ? this._decodeChunk(value, false) : value;
+      this.readableDidRead = true;
       this._flush();
-      return value;
+      return out;
     }
 
     resume() {
@@ -201,24 +250,42 @@
         let moved = false;
         if (this._error) break;
         while (this._flowing && this._waiters.length === 0 && this._buffered > 0) {
-          const chunk = wrap(__stream_read(this._stream, -1));
-          this._buffered -= sizeOf(this, chunk);
+          const raw = wrap(__stream_read(this._stream, -1));
+          this._buffered -= sizeOf(this, raw);
           moved = true;
-          this.emit('data', chunk);
+          const out = this._encoding ? this._decodeChunk(raw, false) : raw;
+          if (!this._encoding || out !== '') {
+            this.readableDidRead = true;
+            this.emit('data', out);
+          }
           if (this._destroyed || this._error) break;
         }
-        while (this._waiters.length && (this._buffered > 0 || this._ended)) {
+        while (this._waiters.length && (this._buffered > 0 || (this._ended && this._utf8Tail && this._utf8Tail.length > 0) || this._ended)) {
           const waiter = this._waiters.shift();
           moved = true;
           if (this._buffered > 0) {
-            const chunk = wrap(__stream_read(this._stream, -1));
-            this._buffered -= sizeOf(this, chunk);
-            waiter.resolve(chunk);
+            const raw = wrap(__stream_read(this._stream, -1));
+            this._buffered -= sizeOf(this, raw);
+            this.readableDidRead = true;
+            waiter.resolve(this._encoding ? this._decodeChunk(raw, false) : raw);
+          } else if (this._utf8Tail && this._utf8Tail.length > 0) {
+            const tail = this._utf8Tail.toString('utf8');
+            this._utf8Tail = null;
+            this.readableDidRead = true;
+            waiter.resolve(tail);
           } else {
             waiter.resolve(null);
           }
         }
         if (this._ended && this._buffered <= 0 && !this._endEmitted) {
+          if (this._utf8Tail && this._utf8Tail.length > 0) {
+            const tail = this._utf8Tail.toString('utf8');
+            this._utf8Tail = null;
+            if (this._flowing) {
+              this.readableDidRead = true;
+              this.emit('data', tail);
+            }
+          }
           this._endEmitted = true;
           this.readable = false;
           this.readableEnded = true;
@@ -239,9 +306,16 @@
     _nextChunk() {
       if (this._error) return Promise.reject(this._error);
       if (this._buffered > 0) {
-        const chunk = wrap(__stream_read(this._stream, -1));
-        this._buffered -= sizeOf(this, chunk);
-        return Promise.resolve(chunk);
+        const raw = wrap(__stream_read(this._stream, -1));
+        this._buffered -= sizeOf(this, raw);
+        this.readableDidRead = true;
+        return Promise.resolve(this._encoding ? this._decodeChunk(raw, false) : raw);
+      }
+      if (this._ended && this._utf8Tail && this._utf8Tail.length > 0) {
+        const tail = this._utf8Tail.toString('utf8');
+        this._utf8Tail = null;
+        this.readableDidRead = true;
+        return Promise.resolve(tail);
       }
       if (this._ended || this._destroyed) return Promise.resolve(null);
       return new Promise((resolve, reject) => {
@@ -304,9 +378,11 @@
     target._draining = false;
     target._ending = false;
     target._finishing = false;
+    target._corked = 0;
     target.writable = true;
     target.writableEnded = false;
     target.writableFinished = false;
+    target.writableCorked = 0;
   };
 
   const toWriteChunk = (data) => (typeof data === 'string' ? Buffer.from(data) : wrap(data));
@@ -349,14 +425,14 @@
       const data = asChunk(this, chunk, encoding);
       const size = sizeOf(this, data);
       this._pending += size;
-      // An idle writer takes the chunk straight to _write: queueing it in the
+      // An idle uncorked writer takes the chunk straight to _write: queueing it in the
       // native buffer only to shift it back out costs two host calls per write.
-      if (!this._writing && this._callbacks.length === 0) {
+      if (!this._writing && !this._corked && this._callbacks.length === 0) {
         this._writeNow(data, size, callback || null);
       } else {
         __stream_write(this._stream, data);
         this._callbacks.push(callback || null);
-        this._drainWrites();
+        if (!this._corked) this._drainWrites();
       }
       const writable = this._pending < this.highWaterMark;
       if (!writable) this._needDrain = true;
@@ -375,8 +451,26 @@
       this.writableEnded = true;
       this._ending = true;
       if (callback) this.once('finish', callback);
+      if (this._corked > 0) {
+        this._corked = 0;
+        this.writableCorked = 0;
+        this._drainWrites();
+      }
       this._finishIfDone();
       return this;
+    },
+
+    cork() {
+      this._corked += 1;
+      this.writableCorked = this._corked;
+    },
+
+    uncork() {
+      if (this._corked > 0) {
+        this._corked -= 1;
+        this.writableCorked = this._corked;
+        if (this._corked === 0) this._drainWrites();
+      }
     },
 
     _writeNow(data, size, callback) {
@@ -402,7 +496,7 @@
     _drainWrites() {
       if (this._draining) return;
       this._draining = true;
-      while (!this._writing && this._callbacks.length > 0) {
+      while (!this._writing && !this._corked && this._callbacks.length > 0) {
         const raw = __stream_shift_write(this._stream);
         if (raw === null) break;
         const callback = this._callbacks.shift();
@@ -588,10 +682,28 @@
     return promise;
   };
 
+  const isDisturbed = (stream) => Boolean(stream && (stream._disturbed || stream.readableDidRead || stream.readableEnded));
+  const isErrored = (stream) => Boolean(
+    stream &&
+      (stream._state === 'errored' ||
+        (stream._storedError !== undefined && stream._storedError !== null) ||
+        (typeof stream._error !== 'function' && Boolean(stream._error)))
+  );
+  const isReadable = (stream) => Boolean(
+    stream &&
+      ((typeof stream.readable === 'boolean' &&
+        stream.readable &&
+        !stream._destroyed &&
+        !stream._ended &&
+        (typeof stream._error === 'function' || !stream._error)) ||
+        stream._state === 'readable')
+  );
+
   const api = {
     Stream, Readable, Writable, Duplex, Transform, PassThrough,
     getDefaultHighWaterMark: (objectMode) => (objectMode ? 16 : 65536),
     pipeline, finished, promises: { pipeline, finished },
+    isDisturbed, isErrored, isReadable,
   };
   api.default = api;
   globalThis.stream = api;

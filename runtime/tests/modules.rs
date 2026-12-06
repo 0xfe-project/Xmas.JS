@@ -314,7 +314,7 @@ fn abort_signal_any_and_timeout() {
     .unwrap();
     idle(&mut h);
     assert_eq!(h.expect_text("which"), "both");
-    assert_eq!(h.expect_text("timeoutFired"), "AbortError");
+    assert_eq!(h.expect_text("timeoutFired"), "TimeoutError");
 }
 
 #[test]
