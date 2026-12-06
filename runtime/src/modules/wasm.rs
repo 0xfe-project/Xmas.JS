@@ -376,15 +376,6 @@ fn wasm_error_constructor(
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-fn wasm_engine() -> Engine {
-    // Avoid wnjr small-call JIT inlining on aarch64 (see 0xfe-project/wnjr#2) while
-    // still keeping full compilation enabled.
-    Engine::new(wnjr_core::Config::new().compiler_ram_budget_bytes(u32::MAX - 1))
-        .expect("default wasm engine config")
-}
-
-#[cfg(not(target_arch = "aarch64"))]
 fn wasm_engine() -> Engine {
     Engine::with_defaults()
 }

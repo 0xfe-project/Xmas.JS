@@ -437,6 +437,7 @@ mod imp {
         }
 
         pub fn close(&self) {
+            self.output.close();
             if let Ok(mut guard) = self.shared.wake_write.lock()
                 && let Some(wake_fd) = guard.take()
             {
@@ -464,6 +465,7 @@ mod imp {
     use std::io::{Read, Write};
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
@@ -657,6 +659,7 @@ mod imp {
         in_write: Mutex<Option<File>>,
         job: Mutex<Option<OwnedHandle>>,
         process: Mutex<Option<OwnedHandle>>,
+        closed: AtomicBool,
     }
 
     impl SharedHandles {
@@ -677,6 +680,20 @@ mod imp {
                 unsafe {
                     ClosePseudoConsole(hpc.0);
                 }
+            }
+        }
+
+        fn close_conpty_async(&self) {
+            if let Ok(mut guard) = self.hpc.lock()
+                && let Some(hpc) = guard.take()
+            {
+                drop(guard);
+                std::thread::spawn(move || {
+                    let hpc = hpc;
+                    unsafe {
+                        ClosePseudoConsole(hpc.0);
+                    }
+                });
             }
         }
 
@@ -947,6 +964,7 @@ mod imp {
                 in_write: Mutex::new(Some(in_write)),
                 job: Mutex::new(job),
                 process: Mutex::new(Some(process)),
+                closed: AtomicBool::new(false),
             });
 
             let (out_tx, output) = smol::channel::bounded(BACKLOG);
@@ -954,16 +972,27 @@ mod imp {
             let drained = Arc::new((Mutex::new(false), Condvar::new()));
 
             {
+                let shared = Arc::clone(&shared);
                 let drained = Arc::clone(&drained);
                 std::thread::spawn(move || {
                     let mut out_read = out_read;
+                    let mut out_tx = Some(out_tx);
                     let mut buf = vec![0u8; READ_BUF];
                     loop {
                         match out_read.read(&mut buf) {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                if smol::block_on(out_tx.send(buf[..n].to_vec())).is_err() {
-                                    break;
+                                let drop_tx = if shared.closed.load(Ordering::Acquire) {
+                                    true
+                                } else if let Some(tx) = out_tx.as_ref() {
+                                    smol::block_on(tx.send(buf[..n].to_vec())).is_err()
+                                } else {
+                                    false
+                                };
+                                if drop_tx {
+                                    // Keep draining out_read until EOF so ClosePseudoConsole cannot
+                                    // block on an un-drained pipe buffer after close().
+                                    out_tx = None;
                                 }
                             }
                         }
@@ -1078,8 +1107,10 @@ mod imp {
         }
 
         pub fn close(&self) {
+            self.shared.closed.store(true, Ordering::Release);
+            self.output.close();
             self.shared.close_in_write();
-            self.shared.close_conpty();
+            self.shared.close_conpty_async();
         }
     }
 

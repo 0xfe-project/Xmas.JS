@@ -291,3 +291,51 @@ fn mkdir_mode_700_is_preserved_under_umask_022() {
     assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert_eq!(stdout.trim(), "700:700");
 }
+
+#[test]
+fn worker_runner_does_not_hang_on_grandchild_holding_stdio() {
+    let dir = std::env::temp_dir().join(format!("xmas-worker-eof-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.test.ts"),
+        "import { spawn } from 'node:child_process';\n\
+         import { tmpdir } from 'node:os';\n\
+         import { test, expect } from 'xmas:test';\n\
+         test('spawns grandchild inheriting stdio', () => {\n\
+           const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], {\n\
+             cwd: tmpdir(),\n\
+             stdio: ['ignore', 'inherit', 'inherit'],\n\
+             detached: true,\n\
+           });\n\
+           c.unref();\n\
+           expect(typeof c.pid).toBe('number');\n\
+         });\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("b.test.ts"),
+        "import { test, expect } from 'xmas:test';\n\
+         test('second file', () => { expect(1).toBe(1); });\n",
+    )
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let out = xmas()
+        .current_dir(&dir)
+        .args(["test", "--concurrency", "2"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run xmas test --concurrency 2");
+    let elapsed = started.elapsed();
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("2 pass"), "stdout:\n{stdout}");
+    assert!(stdout.contains("0 fail"), "stdout:\n{stdout}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(6),
+        "test runner blocked {elapsed:?} waiting for grandchild pipe EOF"
+    );
+}

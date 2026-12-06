@@ -463,9 +463,6 @@ pub(crate) fn resolve_program(
         .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
         .map(|(_, v)| v.as_str())
         .unwrap_or("");
-    if path_val.is_empty() {
-        return Err(format!("ENOENT: no such file or directory, spawn '{program}'"));
-    }
     let pathext = env
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("PATHEXT"))
@@ -477,12 +474,29 @@ pub(crate) fn resolve_program(
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| exts.iter().any(|p| p.trim_start_matches('.').eq_ignore_ascii_case(e)));
-    for raw_dir in path_val.split(';') {
-        let dir_str = raw_dir.trim().trim_matches('"');
-        if dir_str.is_empty() {
-            continue;
-        }
-        let dir = std::path::Path::new(dir_str);
+    let mut dirs: Vec<std::path::PathBuf> = path_val
+        .split(';')
+        .map(|s| s.trim().trim_matches('"'))
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect();
+    // Win32 shells fall back to %SystemRoot%\System32 and %SystemRoot% when callers pass an
+    // explicit environment without PATH (e.g. `{}`). Keep an explicit non-empty PATH scoped so
+    // callers restricting PATH do not accidentally pick up system binaries.
+    if dirs.is_empty() {
+        let system_root = env
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case("SystemRoot") && !v.is_empty())
+            .or_else(|| env.iter().find(|(k, v)| k.eq_ignore_ascii_case("windir") && !v.is_empty()))
+            .map(|(_, v)| v.clone())
+            .or_else(|| std::env::var("SystemRoot").ok().filter(|v| !v.is_empty()))
+            .or_else(|| std::env::var("windir").ok().filter(|v| !v.is_empty()))
+            .unwrap_or_else(|| r"C:\Windows".to_string());
+        let root_path = std::path::PathBuf::from(system_root.trim_end_matches(['\\', '/']));
+        dirs.push(root_path.join("System32"));
+        dirs.push(root_path);
+    }
+    for dir in &dirs {
         if has_exec_ext {
             let candidate = dir.join(program);
             if candidate.is_file() {

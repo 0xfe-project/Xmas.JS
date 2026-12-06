@@ -586,6 +586,12 @@ fn windows_spawn_respects_custom_path_and_verbatim_arguments() {
                 encoding: 'utf8',
             }});
             globalThis.verbatimOut = String(verbatim.stdout).trim();
+            const bare = spawnSync('cmd.exe', ['/c', 'echo', 'bare-ok'], {{
+                env: {{}},
+                encoding: 'utf8',
+            }});
+            globalThis.bareErr = bare.error ? bare.error.code : 'none';
+            globalThis.bareOut = String(bare.stdout).trim();
             globalThis.done = 'yes';
         }})()"#,
         dir = dir.to_string_lossy().into_owned(),
@@ -594,4 +600,6 @@ fn windows_spawn_respects_custom_path_and_verbatim_arguments() {
     run(&mut h, "done");
     assert_eq!(h.expect_text("String(globalThis.errCode)"), "ENOENT");
     assert_eq!(h.expect_text("String(globalThis.verbatimOut)"), "ok");
+    assert_eq!(h.expect_text("String(globalThis.bareErr)"), "none");
+    assert_eq!(h.expect_text("String(globalThis.bareOut)"), "bare-ok");
 }

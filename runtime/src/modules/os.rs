@@ -235,13 +235,36 @@ fn snapshot(env: &Env) -> String {
     let homedir = first(&["HOME", "USERPROFILE"]);
     let user = first(&["USER", "USERNAME", "LOGNAME"]);
     let shell = first(&["SHELL", "COMSPEC"]);
+    #[cfg(not(windows))]
     let tmpdir = {
-        let declared = first(&["TMPDIR", "TEMP", "TMP"]);
-        if declared.is_empty() {
-            std::env::temp_dir().to_string_lossy().into_owned()
-        } else {
-            declared
+        let mut dir = first(&["TMPDIR", "TMP", "TEMP"]);
+        if dir.is_empty() {
+            dir = "/tmp".to_string();
         }
+        while dir.len() > 1 && dir.ends_with('/') {
+            dir.pop();
+        }
+        dir
+    };
+    #[cfg(windows)]
+    let tmpdir = {
+        let mut dir = first(&["TEMP", "TMP"]);
+        if dir.is_empty() {
+            let root = first(&["SystemRoot", "windir"]);
+            if !root.is_empty() {
+                dir = format!("{}\\temp", root.trim_end_matches(['\\', '/']));
+            } else {
+                dir = std::env::temp_dir().to_string_lossy().into_owned();
+            }
+        }
+        while dir.len() > 1
+            && dir.ends_with(['\\', '/'])
+            && !dir.ends_with(":\\")
+            && !dir.ends_with(":/")
+        {
+            dir.pop();
+        }
+        dir
     };
     // The one thing asked of the kernel, and it goes through std: how many
     // threads that will actually run us. CPU counts size thread pools; they are

@@ -184,3 +184,41 @@ fn unsupported_pty_refuses_cleanly() {
     print!("{}", console.take());
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
+
+#[cfg(any(unix, windows))]
+#[test]
+fn closing_pty_with_unread_backlog_does_not_deadlock() {
+    let dir = tree(&[("blob.txt", &"x".repeat(700 * 1024))]);
+    let blob = dir.join("blob.txt").to_string_lossy().into_owned();
+    let test_src = format!(
+        r#"
+        import {{ expect, it }} from 'xmas:test';
+        import {{ spawn }} from 'xmas:pty';
+
+        it('closes cleanly even when unread output fills the backlog', async () => {{
+          const blob = {blob:?};
+          const file = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
+          const args = process.platform === 'win32'
+            ? ['/Q', '/C', 'type "' + blob + '" & ping -n 6 127.0.0.1 >nul']
+            : ['-c', 'cat "$1"; sleep 10', 'sh', blob];
+          const pty = spawn(file, args, {{ cols: 80, rows: 24 }});
+          // Hold the JS thread so ConPTY/PTY output fills the channel backlog before closing.
+          const until = Date.now() + 250;
+          while (Date.now() < until) {{}}
+          pty.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
+          pty.close();
+          const exit = await pty.exited;
+          expect(exit).toBeDefined();
+        }}, 15_000);
+        "#
+    );
+    let dir2 = tree(&[("backlog.test.ts", &test_src)]);
+    let console = Console::capture();
+    let r = run_file(
+        &dir2.join("backlog.test.ts"),
+        &Options::default(),
+        Host::with_console(console.clone()),
+    );
+    print!("{}", console.take());
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}

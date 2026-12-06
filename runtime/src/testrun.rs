@@ -4,11 +4,12 @@
 //! framework itself is js/test.js (see modules::testing); this side loads a file, starts the run
 //! it collected and reads the summary the framework leaves behind.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::host::Host;
 
@@ -369,10 +370,13 @@ fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (Strin
         cmd.arg("--test-name-pattern").arg(pattern);
     }
     let rel = path.strip_prefix(root).unwrap_or(path);
-    cmd.arg(rel);
+    cmd.arg(rel)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-    let output = match cmd.output() {
-        Ok(output) => output,
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
         Err(error) => {
             return (
                 String::new(),
@@ -385,8 +389,79 @@ fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (Strin
         }
     };
 
-    let raw_stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(500);
+    let stdout_buf = Arc::new(Mutex::new(Vec::new()));
+    let stderr_buf = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new((Mutex::new(0u8), Condvar::new()));
+
+    fn spawn_pipe_reader(
+        reader: Option<impl Read + Send + 'static>,
+        dest: Arc<Mutex<Vec<u8>>>,
+        done: Arc<(Mutex<u8>, Condvar)>,
+    ) {
+        std::thread::spawn(move || {
+            if let Some(mut reader) = reader {
+                let mut chunk = [0u8; 8192];
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            dest.lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .extend_from_slice(&chunk[..n]);
+                        }
+                    }
+                }
+            }
+            let (lock, cv) = &*done;
+            let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *count += 1;
+            cv.notify_all();
+        });
+    }
+
+    spawn_pipe_reader(child.stdout.take(), Arc::clone(&stdout_buf), Arc::clone(&done));
+    spawn_pipe_reader(child.stderr.take(), Arc::clone(&stderr_buf), Arc::clone(&done));
+
+    let status = match child.wait() {
+        Ok(status) => status,
+        Err(error) => {
+            return (
+                String::new(),
+                String::new(),
+                FileResult {
+                    error: Some(format!("failed to wait on test worker: {error}")),
+                    ..FileResult::default()
+                },
+            );
+        }
+    };
+
+    // Wait briefly for pipe EOF after the worker exits, but do not block forever if a grandchild
+    // process kept stdout or stderr handles open.
+    {
+        let (lock, cv) = &*done;
+        let mut count = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + PIPE_DRAIN_GRACE;
+        while *count < 2 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let (next, res) = cv
+                .wait_timeout(count, left)
+                .unwrap_or_else(|e| e.into_inner());
+            count = next;
+            if res.timed_out() {
+                break;
+            }
+        }
+    }
+
+    let stdout_bytes = stdout_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let stderr_bytes = stderr_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let raw_stdout = String::from_utf8_lossy(&stdout_bytes);
+    let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
     let (kept, parsed) = if let Some(pos) = raw_stdout.rfind(WORKER_RESULT_PREFIX) {
         let payload = raw_stdout[pos + WORKER_RESULT_PREFIX.len()..].trim();
         let parsed = serde_json::from_str::<serde_json::Value>(payload).ok().map(|value| {
@@ -407,8 +482,7 @@ fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (Strin
 
     let result = parsed.unwrap_or_else(|| FileResult {
         error: Some(format!(
-            "test worker exited with {} without a summary",
-            output.status
+            "test worker exited with {status} without a summary"
         )),
         ..FileResult::default()
     });
