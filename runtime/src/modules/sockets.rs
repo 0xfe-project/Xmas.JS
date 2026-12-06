@@ -34,13 +34,522 @@ const PRELUDE: &str = include_str!("../../js/sockets.js");
 /// What a read resolves with when the other side has nothing more to say.
 const EOF: &str = "eof";
 
-/// A connected stream: TCP, or on Unix a domain socket named by a path. Both are smol::Async
-/// over the std type, so a read and a write are the same code for either.
+#[cfg(windows)]
+mod win_pipe {
+    use std::ffi::c_void;
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
+    const INVALID_HANDLE_VALUE: isize = -1;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    const FILE_FLAG_FIRST_PIPE_INSTANCE: u32 = 0x0008_0000;
+    const PIPE_ACCESS_DUPLEX: u32 = 0x0000_0003;
+    const PIPE_TYPE_BYTE: u32 = 0x0000_0000;
+    const PIPE_READMODE_BYTE: u32 = 0x0000_0000;
+    const PIPE_WAIT: u32 = 0x0000_0000;
+    const PIPE_UNLIMITED_INSTANCES: u32 = 255;
+    const PIPE_BUFFER_SIZE: u32 = 64 * 1024;
+    const WAIT_OBJECT_0: u32 = 0;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+    const ERROR_BROKEN_PIPE: u32 = 109;
+    const ERROR_PIPE_BUSY: u32 = 231;
+    const ERROR_NO_DATA: u32 = 232;
+    const ERROR_PIPE_NOT_CONNECTED: u32 = 233;
+    const ERROR_PIPE_CONNECTED: u32 = 535;
+    const ERROR_OPERATION_ABORTED: u32 = 995;
+    const ERROR_IO_PENDING: u32 = 997;
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        h_event: isize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateNamedPipeW(
+            name: *const u16,
+            open_mode: u32,
+            pipe_mode: u32,
+            max_instances: u32,
+            out_buffer_size: u32,
+            in_buffer_size: u32,
+            default_timeout: u32,
+            security_attributes: *mut c_void,
+        ) -> isize;
+        fn ConnectNamedPipe(handle: isize, overlapped: *mut Overlapped) -> i32;
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: isize,
+        ) -> isize;
+        fn WaitNamedPipeW(named_pipe_name: *const u16, timeout: u32) -> i32;
+        fn ReadFile(
+            handle: isize,
+            buffer: *mut u8,
+            bytes_to_read: u32,
+            bytes_read: *mut u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        fn WriteFile(
+            handle: isize,
+            buffer: *const u8,
+            bytes_to_write: u32,
+            bytes_written: *mut u32,
+            overlapped: *mut Overlapped,
+        ) -> i32;
+        fn CancelIoEx(handle: isize, overlapped: *mut Overlapped) -> i32;
+        fn CloseHandle(handle: isize) -> i32;
+        fn CreateEventW(
+            event_attributes: *mut c_void,
+            manual_reset: i32,
+            initial_state: i32,
+            name: *const u16,
+        ) -> isize;
+        fn SetEvent(handle: isize) -> i32;
+        fn GetOverlappedResult(
+            handle: isize,
+            overlapped: *mut Overlapped,
+            bytes_transferred: *mut u32,
+            wait: i32,
+        ) -> i32;
+        fn WaitForMultipleObjects(
+            count: u32,
+            handles: *const isize,
+            wait_all: i32,
+            milliseconds: u32,
+        ) -> u32;
+        fn GetLastError() -> u32;
+    }
+
+    pub(super) fn normalize_pipe_name(path: &str) -> Option<String> {
+        let slash = |b: u8| b == b'\\' || b == b'/';
+        let bytes = path.as_bytes();
+        if bytes.len() >= 9
+            && slash(bytes[0])
+            && slash(bytes[1])
+            && (bytes[2] == b'.' || bytes[2] == b'?')
+            && slash(bytes[3])
+            && path.get(4..8).is_some_and(|s| s.eq_ignore_ascii_case("pipe"))
+            && slash(bytes[8])
+        {
+            let root = bytes[2] as char;
+            let rest = path[9..].replace('/', "\\");
+            return Some(format!(r"\\{root}\pipe\{rest}"));
+        }
+        None
+    }
+
+    fn to_wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn is_eof_error(err: u32) -> bool {
+        matches!(
+            err,
+            ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED | ERROR_OPERATION_ABORTED
+        )
+    }
+
+    struct EventGuard(isize);
+
+    impl EventGuard {
+        fn new() -> io::Result<Self> {
+            let handle = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            if handle == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self(handle))
+        }
+    }
+
+    impl Drop for EventGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    pub(super) struct WinPipe {
+        handle: isize,
+        close_event: isize,
+        closed: AtomicBool,
+        pub(super) path: String,
+    }
+
+    impl WinPipe {
+        pub(super) fn connect(path: &str) -> io::Result<Self> {
+            let wide = to_wide(path);
+            let mut handle;
+            let mut retries = 0u32;
+            loop {
+                handle = unsafe {
+                    CreateFileW(
+                        wide.as_ptr(),
+                        GENERIC_READ | GENERIC_WRITE,
+                        0,
+                        std::ptr::null_mut(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_OVERLAPPED,
+                        0,
+                    )
+                };
+                if handle != INVALID_HANDLE_VALUE {
+                    break;
+                }
+                let err = unsafe { GetLastError() };
+                if err == ERROR_PIPE_BUSY && retries < 20 {
+                    retries += 1;
+                    unsafe {
+                        WaitNamedPipeW(wide.as_ptr(), 250);
+                    }
+                    continue;
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            let close_event =
+                unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            if close_event == 0 {
+                let err = io::Error::last_os_error();
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(err);
+            }
+            Ok(Self {
+                handle,
+                close_event,
+                closed: AtomicBool::new(false),
+                path: path.to_owned(),
+            })
+        }
+
+        pub(super) fn read_vec(&self, max_len: usize) -> io::Result<Vec<u8>> {
+            if self.closed.load(Ordering::SeqCst) {
+                return Ok(Vec::new());
+            }
+            let ev = EventGuard::new()?;
+            let mut buf = vec![0u8; max_len];
+            let mut ov = Overlapped {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                h_event: ev.0,
+            };
+            let to_read = u32::try_from(max_len).unwrap_or(u32::MAX);
+            let ok = unsafe {
+                ReadFile(
+                    self.handle,
+                    buf.as_mut_ptr(),
+                    to_read,
+                    std::ptr::null_mut(),
+                    &mut ov,
+                )
+            };
+            if ok == 0 {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_IO_PENDING {
+                    let handles = [ev.0, self.close_event];
+                    let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    if waited != WAIT_OBJECT_0 {
+                        unsafe {
+                            CancelIoEx(self.handle, &mut ov);
+                            let mut transferred = 0u32;
+                            GetOverlappedResult(self.handle, &mut ov, &mut transferred, 1);
+                        }
+                        return Ok(Vec::new());
+                    }
+                } else if is_eof_error(err) {
+                    return Ok(Vec::new());
+                } else {
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
+            }
+            let mut transferred = 0u32;
+            if unsafe { GetOverlappedResult(self.handle, &mut ov, &mut transferred, 1) } == 0 {
+                let err = unsafe { GetLastError() };
+                if is_eof_error(err) {
+                    return Ok(Vec::new());
+                }
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+            buf.truncate(transferred as usize);
+            Ok(buf)
+        }
+
+        pub(super) fn write_all(&self, data: &[u8]) -> io::Result<()> {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "pipe is closed"));
+            }
+            let mut written = 0usize;
+            while written < data.len() {
+                let ev = EventGuard::new()?;
+                let mut ov = Overlapped {
+                    internal: 0,
+                    internal_high: 0,
+                    offset: 0,
+                    offset_high: 0,
+                    h_event: ev.0,
+                };
+                let chunk_len = u32::try_from(data.len() - written).unwrap_or(u32::MAX);
+                let ok = unsafe {
+                    WriteFile(
+                        self.handle,
+                        data[written..].as_ptr(),
+                        chunk_len,
+                        std::ptr::null_mut(),
+                        &mut ov,
+                    )
+                };
+                if ok == 0 {
+                    let err = unsafe { GetLastError() };
+                    if err != ERROR_IO_PENDING {
+                        return Err(io::Error::from_raw_os_error(err as i32));
+                    }
+                }
+                let mut transferred = 0u32;
+                if unsafe { GetOverlappedResult(self.handle, &mut ov, &mut transferred, 1) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if transferred == 0 {
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "write zero"));
+                }
+                written += transferred as usize;
+            }
+            Ok(())
+        }
+
+        pub(super) fn close_io(&self) {
+            self.closed.store(true, Ordering::SeqCst);
+            unsafe {
+                SetEvent(self.close_event);
+                CancelIoEx(self.handle, std::ptr::null_mut());
+            }
+        }
+    }
+
+    impl Drop for WinPipe {
+        fn drop(&mut self) {
+            unsafe {
+                CancelIoEx(self.handle, std::ptr::null_mut());
+                // Close without DisconnectNamedPipe so buffered bytes stay readable until drained.
+                CloseHandle(self.handle);
+                CloseHandle(self.close_event);
+            }
+        }
+    }
+
+    pub(super) struct WinPipeListener {
+        pub(super) path: String,
+        wide_name: Vec<u16>,
+        next_instance: Mutex<Option<isize>>,
+        stop_event: isize,
+        closed: AtomicBool,
+    }
+
+    fn create_instance(wide_name: &[u16], first: bool) -> io::Result<isize> {
+        let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first {
+            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        let handle = unsafe {
+            CreateNamedPipeW(
+                wide_name.as_ptr(),
+                open_mode,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                PIPE_BUFFER_SIZE,
+                PIPE_BUFFER_SIZE,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(handle)
+    }
+
+    impl WinPipeListener {
+        pub(super) fn bind(path: &str) -> io::Result<Self> {
+            let wide_name = to_wide(path);
+            let stop_event =
+                unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            if stop_event == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let handle = match create_instance(&wide_name, true) {
+                Ok(handle) => handle,
+                Err(err) => {
+                    unsafe {
+                        CloseHandle(stop_event);
+                    }
+                    return Err(err);
+                }
+            };
+            Ok(Self {
+                path: path.to_owned(),
+                wide_name,
+                next_instance: Mutex::new(Some(handle)),
+                stop_event,
+                closed: AtomicBool::new(false),
+            })
+        }
+
+        pub(super) fn accept(&self) -> io::Result<WinPipe> {
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "listener closed"));
+            }
+            let cached = self
+                .next_instance
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            let handle = match cached {
+                Some(handle) => handle,
+                None => {
+                    if self.closed.load(Ordering::SeqCst) {
+                        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "listener closed"));
+                    }
+                    create_instance(&self.wide_name, false)?
+                }
+            };
+            let ev = match EventGuard::new() {
+                Ok(ev) => ev,
+                Err(err) => {
+                    unsafe {
+                        CloseHandle(handle);
+                    }
+                    return Err(err);
+                }
+            };
+            let mut ov = Overlapped {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                h_event: ev.0,
+            };
+            let ok = unsafe { ConnectNamedPipe(handle, &mut ov) };
+            if ok == 0 {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_PIPE_CONNECTED {
+                    // Client connected between CreateNamedPipeW and ConnectNamedPipe.
+                } else if err == ERROR_IO_PENDING {
+                    let handles = [ev.0, self.stop_event];
+                    let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    if waited == WAIT_OBJECT_0 {
+                        let mut transferred = 0u32;
+                        if unsafe { GetOverlappedResult(handle, &mut ov, &mut transferred, 0) } == 0
+                        {
+                            let gerr = unsafe { GetLastError() };
+                            unsafe {
+                                CloseHandle(handle);
+                            }
+                            return Err(io::Error::from_raw_os_error(gerr as i32));
+                        }
+                    } else {
+                        unsafe {
+                            CancelIoEx(handle, &mut ov);
+                            let mut transferred = 0u32;
+                            GetOverlappedResult(handle, &mut ov, &mut transferred, 1);
+                            CloseHandle(handle);
+                        }
+                        return Err(io::Error::new(io::ErrorKind::BrokenPipe, "listener closed"));
+                    }
+                } else {
+                    unsafe {
+                        CloseHandle(handle);
+                    }
+                    return Err(io::Error::from_raw_os_error(err as i32));
+                }
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, "listener closed"));
+            }
+            if let Ok(next_handle) = create_instance(&self.wide_name, false) {
+                let mut guard = self
+                    .next_instance
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.closed.load(Ordering::SeqCst) || guard.is_some() {
+                    unsafe {
+                        CloseHandle(next_handle);
+                    }
+                } else {
+                    *guard = Some(next_handle);
+                }
+            }
+            let close_event =
+                unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            if close_event == 0 {
+                let err = io::Error::last_os_error();
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return Err(err);
+            }
+            Ok(WinPipe {
+                handle,
+                close_event,
+                closed: AtomicBool::new(false),
+                path: self.path.clone(),
+            })
+        }
+
+        pub(super) fn close(&self) {
+            self.closed.store(true, Ordering::SeqCst);
+            unsafe {
+                SetEvent(self.stop_event);
+            }
+            let mut guard = self
+                .next_instance
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(handle) = guard.take() {
+                unsafe {
+                    CloseHandle(handle);
+                }
+            }
+        }
+    }
+
+    impl Drop for WinPipeListener {
+        fn drop(&mut self) {
+            self.close();
+            unsafe {
+                CloseHandle(self.stop_event);
+            }
+        }
+    }
+}
+
+/// A connected stream: TCP, Unix domain socket, or Windows named pipe / AF_UNIX socket.
 #[derive(Clone)]
 enum Stream {
     Tcp(Arc<smol::Async<std::net::TcpStream>>),
     #[cfg(unix)]
     Unix(Arc<smol::Async<std::os::unix::net::UnixStream>>),
+    #[cfg(windows)]
+    WinPipe(Arc<win_pipe::WinPipe>),
+    #[cfg(windows)]
+    WinUnix(Arc<smol::Async<socket2::Socket>>, String),
 }
 
 impl Stream {
@@ -49,6 +558,20 @@ impl Stream {
             Stream::Tcp(stream) => (&**stream).read(buf).await,
             #[cfg(unix)]
             Stream::Unix(stream) => (&**stream).read(buf).await,
+            #[cfg(windows)]
+            Stream::WinPipe(pipe) => {
+                let len = buf.len();
+                let pipe = Arc::clone(pipe);
+                let chunk = smol::unblock(move || pipe.read_vec(len)).await?;
+                let count = chunk.len();
+                buf[..count].copy_from_slice(&chunk);
+                Ok(count)
+            }
+            #[cfg(windows)]
+            Stream::WinUnix(stream, _) => {
+                use std::io::Read as _;
+                stream.read_with(|s| (&*s).read(buf)).await
+            }
         }
     }
 
@@ -57,6 +580,28 @@ impl Stream {
             Stream::Tcp(stream) => (&**stream).write_all(buf).await,
             #[cfg(unix)]
             Stream::Unix(stream) => (&**stream).write_all(buf).await,
+            #[cfg(windows)]
+            Stream::WinPipe(pipe) => {
+                let data = buf.to_vec();
+                let pipe = Arc::clone(pipe);
+                smol::unblock(move || pipe.write_all(&data)).await
+            }
+            #[cfg(windows)]
+            Stream::WinUnix(stream, _) => {
+                use std::io::Write as _;
+                let mut written = 0usize;
+                while written < buf.len() {
+                    let count = stream.write_with(|s| (&*s).write(&buf[written..])).await?;
+                    if count == 0 {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::WriteZero,
+                            "write zero",
+                        ));
+                    }
+                    written += count;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -65,17 +610,29 @@ impl Stream {
             Stream::Tcp(stream) => stream.get_ref().shutdown(how),
             #[cfg(unix)]
             Stream::Unix(stream) => stream.get_ref().shutdown(how),
+            #[cfg(windows)]
+            Stream::WinPipe(pipe) => {
+                if how != Shutdown::Write {
+                    pipe.close_io();
+                }
+                Ok(())
+            }
+            #[cfg(windows)]
+            Stream::WinUnix(stream, _) => stream.get_ref().shutdown(how),
         }
     }
 }
 
-
-/// A bound TCP or Unix domain socket listener.
+/// A bound TCP, Unix domain socket, or Windows named pipe listener.
 #[derive(Clone)]
 enum ListenerSocket {
     Tcp(Arc<smol::Async<std::net::TcpListener>>),
     #[cfg(unix)]
     Unix(Arc<smol::Async<std::os::unix::net::UnixListener>>),
+    #[cfg(windows)]
+    WinPipe(Arc<win_pipe::WinPipeListener>),
+    #[cfg(windows)]
+    WinUnix(Arc<smol::Async<socket2::Socket>>, String),
 }
 
 struct Listener {
@@ -83,8 +640,6 @@ struct Listener {
     stop: smol::channel::Sender<()>,
     stopped: smol::channel::Receiver<()>,
 }
-
-
 
 impl ListenerSocket {
     async fn accept(&self) -> std::io::Result<(Stream, String)> {
@@ -104,6 +659,26 @@ impl ListenerSocket {
                     .unwrap_or_else(|| "(unnamed)".to_string());
                 Ok((Stream::Unix(Arc::new(stream)), remote))
             }
+            #[cfg(windows)]
+            ListenerSocket::WinPipe(listener) => {
+                let listener = Arc::clone(listener);
+                let pipe = smol::unblock(move || listener.accept()).await?;
+                let remote = pipe.path.clone();
+                Ok((Stream::WinPipe(Arc::new(pipe)), remote))
+            }
+            #[cfg(windows)]
+            ListenerSocket::WinUnix(listener, path) => {
+                let (client, _) = listener.read_with(|s| s.accept()).await?;
+                let async_client = smol::Async::new(client)?;
+                Ok((Stream::WinUnix(Arc::new(async_client), path.clone()), path.clone()))
+            }
+        }
+    }
+
+    fn close(&self) {
+        #[cfg(windows)]
+        if let ListenerSocket::WinPipe(listener) = self {
+            listener.close();
         }
     }
 }
@@ -790,6 +1365,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                                     Stream::Tcp(s) => s.get_ref().local_addr().ok().map(|a| a.to_string()).unwrap_or_default(),
                                     #[cfg(unix)]
                                     Stream::Unix(s) => s.get_ref().local_addr().ok().and_then(|a| a.as_pathname().map(|p| p.display().to_string())).unwrap_or_default(),
+                                    #[cfg(windows)]
+                                    Stream::WinPipe(pipe) => pipe.path.clone(),
+                                    #[cfg(windows)]
+                                    Stream::WinUnix(_, path) => path.clone(),
                                 };
                                 let _ = stream_tx.send(stream).await;
                                 Ok(Payload::Text(format!("{remote}\0{local}")))
@@ -817,6 +1396,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |_scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
                     if let Some(listener) = state.listeners.borrow_mut().remove(&(id as u64)) {
                         // Wake an accept that is waiting; dropping the last Arc closes the socket.
+                        listener.socket.close();
                         let _ = listener.stop.try_send(());
                     }
                     state.listening.borrow_mut().remove(&(id as u64));
@@ -885,7 +1465,40 @@ async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
 
 #[cfg(windows)]
 async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
-    Err(format!("{path}: named pipes are not supported on Windows yet"))
+    if let Some(pipe_name) = win_pipe::normalize_pipe_name(path) {
+        let name_for_open = pipe_name.clone();
+        let pipe = smol::unblock(move || win_pipe::WinPipe::connect(&name_for_open))
+            .await
+            .map_err(|error| format!("{path}: {error}"))?;
+        return Ok((Stream::WinPipe(Arc::new(pipe)), pipe_name.clone(), pipe_name));
+    }
+    let addr = socket2::SockAddr::unix(path).map_err(|error| format!("{path}: {error}"))?;
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+        .map_err(|error| format!("{path}: {error}"))?;
+    socket
+        .set_nonblocking(true)
+        .map_err(|error| format!("{path}: {error}"))?;
+    match socket.connect(&addr) {
+        Ok(()) => {}
+        Err(error)
+            if error.kind() == std::io::ErrorKind::WouldBlock
+                || error.raw_os_error() == Some(10035) => {}
+        Err(error) => return Err(format!("{path}: {error}")),
+    }
+    let async_sock =
+        smol::Async::new_nonblocking(socket).map_err(|error| format!("{path}: {error}"))?;
+    async_sock
+        .writable()
+        .await
+        .map_err(|error| format!("{path}: {error}"))?;
+    if let Ok(Some(error)) = async_sock.get_ref().take_error() {
+        return Err(format!("{path}: {error}"));
+    }
+    Ok((
+        Stream::WinUnix(Arc::new(async_sock), path.to_string()),
+        path.to_string(),
+        path.to_string(),
+    ))
 }
 
 /// Bind a Unix domain socket or Windows named pipe listener.
@@ -901,7 +1514,28 @@ async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
 
 #[cfg(windows)]
 async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
-    Err(format!("{path}: named pipes are not supported on Windows yet"))
+    if let Some(pipe_name) = win_pipe::normalize_pipe_name(path) {
+        let name_for_bind = pipe_name.clone();
+        let listener = smol::unblock(move || win_pipe::WinPipeListener::bind(&name_for_bind))
+            .await
+            .map_err(|error| format!("bind {path}: {error}"))?;
+        return Ok((ListenerSocket::WinPipe(Arc::new(listener)), pipe_name));
+    }
+    let _ = std::fs::remove_file(path);
+    let addr = socket2::SockAddr::unix(path).map_err(|error| format!("bind {path}: {error}"))?;
+    let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
+        .map_err(|error| format!("bind {path}: {error}"))?;
+    socket
+        .bind(&addr)
+        .map_err(|error| format!("bind {path}: {error}"))?;
+    socket
+        .listen(128)
+        .map_err(|error| format!("bind {path}: {error}"))?;
+    let async_sock = smol::Async::new(socket).map_err(|error| format!("bind {path}: {error}"))?;
+    Ok((
+        ListenerSocket::WinUnix(Arc::new(async_sock), path.to_string()),
+        path.to_string(),
+    ))
 }
 
 /// Bind a TCP listener on every address the name resolves to until one takes, and report the

@@ -277,10 +277,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match state.children.borrow().get(&(id as u64)) {
                         Some(child) => match child.signal(number) {
-                            Ok(()) => Ok(Value::Bool(true)),
+                            Ok(sent) => Ok(Value::Bool(sent)),
                             Err(message) => Err(throw(scope, &message)),
                         },
-                        None => Err(throw(scope, "no such child")),
+                        None => Ok(Value::Bool(false)),
                     }
                 },
             )

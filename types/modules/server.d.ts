@@ -65,7 +65,7 @@ declare module "xmas:server" {
     export interface WebSocketHandler<T = undefined> {
         open?(ws: ServerWebSocket<T>): void;
         message?(ws: ServerWebSocket<T>, message: string | ArrayBuffer): void;
-        close?(ws: ServerWebSocket<T>): void;
+        close?(ws: ServerWebSocket<T>, code: number, reason: string): void;
     }
 
     /**

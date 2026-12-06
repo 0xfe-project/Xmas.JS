@@ -461,3 +461,81 @@ fn the_prelude_leaves_no_helpers_on_the_global() {
         r#"["undefined","undefined","undefined","undefined","undefined","undefined","undefined","undefined","function"]"#
     );
 }
+
+#[test]
+fn net_pipe_server_and_client_roundtrip() {
+    let mut h = Harness::with_modules();
+    let dir = std::env::temp_dir().join(format!(
+        "xmas-net-pipe-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let sock_path = dir.join("test.sock");
+    let sock_json = serde_json::to_string(sock_path.to_string_lossy().as_ref()).expect("json");
+    let pipe_json = if cfg!(windows) {
+        serde_json::to_string(&format!(r"\\.\pipe\xmas-test-{}", std::process::id()))
+            .expect("json")
+    } else {
+        "null".to_string()
+    };
+    h.module(
+        "app",
+        &format!(
+            r#"import net from 'node:net';
+               const targets = [{{ path: {sock_json}, halfClose: true }}];
+               const namedPipe = {pipe_json};
+               if (namedPipe !== null) targets.push({{ path: namedPipe, halfClose: false }});
+               (async () => {{
+                   const results = [];
+                   for (const target of targets) {{
+                       const received = [];
+                       const server = net.createServer((socket) => {{
+                           let buf = '';
+                           socket.on('data', (chunk) => {{
+                               buf += chunk.toString('utf8');
+                               if (buf.includes('\n')) {{
+                                   received.push(buf.trim());
+                                   if (target.halfClose) {{
+                                       socket.write('pong:' + buf);
+                                       socket.end();
+                                   }} else {{
+                                       socket.write('pong:' + buf, () => socket.destroy());
+                                   }}
+                               }}
+                           }});
+                       }});
+                       await new Promise((resolve, reject) => {{
+                           server.once('error', reject);
+                           server.listen(target.path, resolve);
+                       }});
+                       for (const msg of ['one', 'two']) {{
+                           const reply = await new Promise((resolve, reject) => {{
+                               const client = net.connect(target.path, () => {{
+                                   client.write(msg + '\n');
+                               }});
+                               let out = '';
+                               client.on('data', (chunk) => {{ out += chunk.toString('utf8'); }});
+                               client.on('end', () => resolve(out.trim()));
+                               client.on('error', reject);
+                           }});
+                           results.push(reply);
+                       }}
+                       await new Promise((resolve) => server.close(resolve));
+                       results.push('srv:' + received.join(','));
+                   }}
+                   globalThis.out = results.join('|');
+                   globalThis.done = 'yes';
+               }})();"#
+        ),
+    )
+    .expect("module");
+    run(&mut h, "done");
+    let expected = if cfg!(windows) {
+        "pong:one|pong:two|srv:one,two|pong:one|pong:two|srv:one,two"
+    } else {
+        "pong:one|pong:two|srv:one,two"
+    };
+    assert_eq!(h.expect_text("String(globalThis.out)"), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}
