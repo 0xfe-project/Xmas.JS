@@ -133,6 +133,7 @@ fn windows_conpty_runs_resizes_interrupts_and_closes() {
               pty.write("printf 'pty-%s\\n' ok\r\n");
               await until(() => clean().includes('pty-ok'), diag('sh-hello'));
               pty.resize(100, 40);
+              await new Promise((r) => setTimeout(r, 200));
               pty.write("stty size\r\n");
               await until(() => clean().includes('40 100'), diag('sh-resize'));
               pty.write("printf 'go-%s\\n' now; sleep 30\r\n");
