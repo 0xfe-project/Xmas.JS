@@ -56,6 +56,7 @@ pub mod querystring;
 pub mod util_types;
 pub mod tls;
 pub mod worker_threads;
+pub mod worker;
 pub mod readline_promises;
 
 use crate::driver::Driver;
@@ -127,6 +128,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     util_types::install(driver)?;
     // tls and worker_threads exist for their names: what they cannot do is said at the call
     tls::install(driver)?;
+    // Worker and URL.createObjectURL need EventTarget, Event, Blob and URL.
+    worker::install(driver)?;
+    // node:worker_threads starts its workers through the same host functions, and reads its
+    // workerData with worker.js's message decoder, so it comes after it.
     worker_threads::install(driver)?;
     // readline/promises wraps node:readline, so it comes after it
     readline_promises::install(driver)?;

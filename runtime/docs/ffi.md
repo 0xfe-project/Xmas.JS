@@ -1,8 +1,8 @@
 # FFI: `xmas:ffi`
 
 A foreign function interface in the shape of [`bun:ffi`](https://bun.sh/docs/api/ffi): open a
-shared library, call its C functions, give C a JS function as a function pointer, read and write raw
-memory. Code written against `bun:ffi` runs once its import says `xmas:ffi` (and it stays inside
+shared library, call its C functions, give C a JS function as a function pointer (one C may call from
+any thread, if it is made `threadsafe`), read and write raw memory. Code written against `bun:ffi` runs once its import says `xmas:ffi` (and it stays inside
 what is listed below).
 
 ```js
@@ -60,11 +60,11 @@ module would be one more name to keep. Importing `bun:ffi` fails with a message 
 
 | Export | Notes |
 | --- | --- |
-| `dlopen(path, symbols)` | `{ symbols, close() }`. Each symbol is looked up by its key. `path` is a string, a `URL`, or `null` for the running program (and everything it already linked). A library or symbol that cannot be found throws an `Error`. |
+| `dlopen(path, symbols)` | `{ symbols, close() }`. Each symbol is looked up by its key, and each bound function has its address as `.ptr`. `path` is a string, a `URL`, or `null` for the running program (and everything it already linked). A library or symbol that cannot be found throws an `Error`. |
 | `linkSymbols(symbols)` | the same, over addresses you already have: each declaration has a `ptr` (number or BigInt). |
 | `CFunction({ args, returns, ptr })` | one function, as `linkSymbols` binds it; it has a `close()`. |
 | `FFIType` | Bun's numbering, with every alias as a key (below). |
-| `JSCallback(fn, { args, returns })` | a libffi closure: `.ptr`, `.threadsafe` (always `false`), `.close()`, `[Symbol.dispose]`. |
+| `JSCallback(fn, { args, returns, threadsafe? })` | a libffi closure: `.ptr`, `.threadsafe`, `.close()`, `[Symbol.dispose]`. |
 | `ptr(view, byteOffset?)` | the address of a TypedArray's, DataView's or ArrayBuffer's first byte. |
 | `toArrayBuffer(ptr, byteOffset?, byteLength?, context?, deallocator?)` | an ArrayBuffer **over** the memory, not a copy. Without `byteLength` the memory is read as a NUL-terminated string. |
 | `toBuffer(...)` | the same, as a `Buffer`. |
@@ -116,9 +116,10 @@ throws instead:
 
 ## Callbacks and threads
 
-A `JSCallback` is a libffi closure. C may call it **only on the JS thread, and only while an FFI call
-made from JS is running** – `qsort`'s comparator, an `EnumWindows` callback, a visitor passed to a
-walk function. That covers callbacks that are called before the C function returns.
+A `JSCallback` is a libffi closure. Made without `threadsafe`, C may call it **only on the JS thread,
+and only while an FFI call made from JS is running** – `qsort`'s comparator, an `EnumWindows`
+callback, a visitor passed to a walk function. That covers callbacks that are called before the C
+function returns.
 
 Anything else has no engine to run the function in, and so it stops the process:
 
@@ -128,9 +129,22 @@ Anything else has no engine to run the function in, and so it stops the process:
   signal handler, or from a deallocator run by the garbage collector): xmas prints `xmas:ffi: a
   JSCallback was called on the JS thread while no FFI call was running ...; aborting` and aborts.
 
-Returning a made-up value to C instead would let it go on with garbage. `threadsafe: true` is refused
-with a TypeError when the callback is made, so code that needs Bun's thread-safe callbacks finds out
-at once.
+Returning a made-up value to C instead would let it go on with garbage.
+
+### `threadsafe: true`
+
+A callback made with `threadsafe: true` may be called from **any thread, at any time**: a thread C
+started, a thread pool, Windows calling a service's `ServiceMain` on a thread of its own. A call that
+cannot run where it is made – on another thread, or on the JS thread with no FFI call running – is
+posted to the JS thread: its arguments are copied (a `cstring` argument is read into a string before C
+gets control back), C gets **zero** back at once, and the function runs on a later turn of the event
+loop, in the order the calls were made. A call on the JS thread during an FFI call runs at once, as
+any callback does.
+
+So what a threadsafe callback returns reaches C only when it runs at once; give C a callback whose
+result C does not need (`void`, or a value C ignores), as with Bun. What it throws is printed, as a
+timer callback's is. A threadsafe callback does not keep the process alive by itself. Closing it while
+C may still call it is the same mistake as freeing memory C still uses.
 
 If the JS function throws, the exception cannot unwind through C. The callback returns zero to C,
 any further callback within the same FFI call returns zero without running, and the FFI call rethrows
@@ -140,8 +154,6 @@ A `JSCallback` keeps its function alive until `close()`. One that is never close
 
 ## Differences from Bun
 
-- **Thread-safe callbacks** (`threadsafe: true`) are not supported (see above). Bun marshals them to
-  the JS thread; here they are refused.
 - **`cc()` and TinyCC** are not there, nor `napi_env`/`napi_value`, nor `buffer_length`, nor
   `viewSource`.
 - **`cstring` results** are plain strings (or `null`), not `CString` objects; `new CString(ptr)` is
@@ -171,7 +183,8 @@ does not. libloading is pure Rust over `dlopen`/`LoadLibraryW`.
 
 | File | Holds |
 | --- | --- |
-| `runtime/src/modules/ffi.rs` | libraries, calls, closures, every touch of raw memory |
+| `runtime/src/modules/ffi.rs` | libraries, calls, closures (threadsafe ones post through the realm's mailbox, `host/pending.rs`), every touch of raw memory |
 | `runtime/js/ffi.js` | the API's shape: `FFIType`, declarations, `CString`, `read`, `toBuffer` |
-| `runtime/tests/ffi.rs` | end to end against the system C library (and kernel32 on Windows), and the import error of the default build |
+| `runtime/tests/ffi.rs` | end to end against the system C library (and kernel32 on Windows): threadsafe callbacks from C's own threads, a Worker posting from inside a blocking call; and the import error of the default build |
+| `tests/windows_service.rs` | Windows only: a real service run by xmas, started and stopped by the Service Control Manager |
 | `types/modules/ffi.d.ts` | the declarations |

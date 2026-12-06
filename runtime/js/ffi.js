@@ -67,7 +67,11 @@
       for (const name of Object.keys(declarations)) {
         const declaration = declarations[name];
         const { args, returns } = signatureOf(name, declaration);
-        symbols[name] = __ffi_bind(id, address(name, declaration), name, args, returns);
+        const at = address(name, declaration);
+        const bound = __ffi_bind(id, at, name, args, returns);
+        // Bun puts the function's address on it, and code passes it on to C as a function pointer.
+        Object.defineProperty(bound, 'ptr', { value: typeof at === 'bigint' ? Number(at) : at, enumerable: true });
+        symbols[name] = bound;
       }
     } catch (error) {
       __ffi_close(id);
@@ -115,24 +119,22 @@
   class JSCallback {
     #id;
     #ptr;
+    #threadsafe;
     constructor(callback, definition) {
       if (typeof callback !== 'function') throw new TypeError('JSCallback needs a function');
       definition = definition ?? {};
-      if (definition.threadsafe) {
-        throw new TypeError(
-          'threadsafe JSCallbacks are not supported by xmas:ffi: a callback runs only on the JS thread, during an FFI call (see docs/ffi.md)',
-        );
-      }
+      const threadsafe = Boolean(definition.threadsafe);
       const { args, returns } = signatureOf('JSCallback', definition);
-      const [id, address] = __ffi_callback(callback, args, returns);
+      const [id, address] = __ffi_callback(callback, args, returns, threadsafe);
       this.#id = id;
       this.#ptr = address;
+      this.#threadsafe = threadsafe;
     }
     get ptr() {
       return this.#ptr;
     }
     get threadsafe() {
-      return false;
+      return this.#threadsafe;
     }
     close() {
       if (this.#ptr === null) return;

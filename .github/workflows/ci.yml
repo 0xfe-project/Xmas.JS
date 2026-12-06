@@ -100,6 +100,14 @@ jobs:
         working-directory: Xmas.JS
         shell: bash
         run: mbx test -p xmas-runtime --features libc --test ffi --test types
+      # eta's Windows service layer end to end: the SCM starts xmas as a service, calls ServiceMain
+      # (a threadsafe JSCallback) and stops it through HandlerEx in a Worker. The runner is an
+      # administrator, which creating a service needs.
+      - name: A Windows service run by xmas
+        if: runner.os == 'Windows'
+        working-directory: Xmas.JS
+        shell: bash
+        run: mbx test --features libc --test windows_service -- --nocapture
       - name: The libc build says so
         working-directory: Xmas.JS
         shell: bash

@@ -1,18 +1,40 @@
-// node:worker_threads: the single-thread parts (MessageChannel, MessagePort) work; starting a
-// worker is refused. Xmas.JS has one realm per runtime, so there is no second thread to run a
-// worker on. Implementation: runtime/js/worker_threads.js.
+// node:worker_threads: Worker runs a module in a realm of its own on a thread of its own (the same
+// machinery as the global `Worker`, see runtime/docs/worker.md); MessageChannel and MessagePort are
+// the single-thread kind. Implementation: runtime/js/worker_threads.js.
 
 declare module "node:worker_threads" {
-  /** Always `true`: there are no worker threads. */
-  const isMainThread: true;
-  /** Always `0`. */
-  const threadId: 0;
-  /** Always `null`: this is never a worker. */
-  const parentPort: null;
+  /** `false` inside a worker, `true` elsewhere. */
+  const isMainThread: boolean;
+  /** `0` on the main thread; a worker's number, unique in the process, inside one. */
+  const threadId: number;
+  /**
+   * Inside a worker started by this module's `Worker`: the port to the parent. `on("message")`
+   * receives the value itself, as in Node, and keeps the worker alive; `close()` lets it end.
+   * `null` elsewhere.
+   */
+  const parentPort: ParentPort | null;
+  /** A structured clone of the `workerData` the worker was started with; `null` when none. */
+  const workerData: any;
   /** Always an empty frozen object. */
   const resourceLimits: Readonly<Record<string, never>>;
-  /** `Symbol.for("nodejs.worker_threads.SHARE_ENV")`; accepted nowhere, since `Worker` cannot be built. */
+  /** `Symbol.for("nodejs.worker_threads.SHARE_ENV")`; not acted on. */
   const SHARE_ENV: unique symbol;
+
+  /** A worker's side of its channel to the parent. */
+  interface ParentPort {
+    postMessage(value: unknown, transferList?: readonly unknown[]): void;
+    on(type: "message", listener: (value: any) => void): this;
+    on(type: "close", listener: () => void): this;
+    once(type: "message", listener: (value: any) => void): this;
+    off(type: "message", listener: (value: any) => void): this;
+    addEventListener(type: "message", listener: (event: { data: any }) => void): void;
+    removeEventListener(type: "message", listener: (event: { data: any }) => void): void;
+    onmessage: ((event: { data: any }) => void) | null;
+    start(): this;
+    ref(): this;
+    unref(): this;
+    close(): void;
+  }
 
   /**
    * What a port's listeners receive: an event-shaped object. Note that this differs from Node,
@@ -80,29 +102,52 @@ declare module "node:worker_threads" {
    */
   function receiveMessageOnPort(port: MessagePort): { message: unknown } | undefined;
 
-  /** Node's worker options; never read, since the constructor always throws. */
   interface WorkerOptions {
+    /** Cloned and handed to the worker as its `workerData`. */
+    workerData?: unknown;
+    /** `filename` is the module's source, not where it is. */
+    eval?: boolean;
+    name?: string;
     [option: string]: unknown;
   }
 
   /**
-   * Not supported. The constructor always throws an `Error` with code `ENOTSUP`
-   * ("this runtime has one realm per runtime, so it cannot start a worker thread"). Run the work
-   * inline instead.
+   * A module run in a realm of its own, on a thread of its own. `filename` is a path, a `file:` or
+   * `blob:` URL, or (with `eval: true`) the source. Messages are structured clones (nothing is
+   * transferred; a SharedArrayBuffer is copied, not shared). Events: `online`, `message`, `error`
+   * (an uncaught error in the worker), `exit` (the code: 0, or 1 after an error or `terminate()`).
+   * `process.exit()` in a worker ends the whole process.
    */
   class Worker {
-    /** @throws Error with code `ENOTSUP`, always. */
     constructor(filename: string | URL, options?: WorkerOptions);
+    /** The worker's thread id; `-1` once it has exited. */
+    readonly threadId: number;
+    postMessage(value: unknown, transferList?: readonly unknown[]): void;
+    on(type: "message", listener: (value: any) => void): this;
+    on(type: "error", listener: (error: Error) => void): this;
+    on(type: "exit", listener: (code: number) => void): this;
+    on(type: "online" | "messageerror", listener: (...args: any[]) => void): this;
+    once(type: "message", listener: (value: any) => void): this;
+    once(type: "error", listener: (error: Error) => void): this;
+    once(type: "exit", listener: (code: number) => void): this;
+    once(type: "online" | "messageerror", listener: (...args: any[]) => void): this;
+    off(type: string, listener: (...args: any[]) => void): this;
+    /** Ends it; settles with its exit code. */
+    terminate(): Promise<number>;
+    ref(): this;
+    unref(): this;
   }
 
-  /** The module object; it also has `workerData: undefined`. */
-  const worker_threads: typeof import("node:worker_threads") & { workerData: undefined };
+  /** The module object. */
+  const worker_threads: typeof import("node:worker_threads");
   export default worker_threads;
 
   export {
     isMainThread,
     threadId,
     parentPort,
+    workerData,
+    ParentPort,
     resourceLimits,
     SHARE_ENV,
     PortMessageEvent,
