@@ -76,8 +76,8 @@ process.on("exit", (code) => {
 const dir: string = cwd();
 const same: boolean = processDefault === process && argv === process.argv;
 const xmasVersion: string = process.versions.xmas;
-// @ts-expect-error -- node:process does not export stdin (it is only a property of the object)
-import("node:process").then((m) => m.stdin);
+const stdinStream = import("node:process").then((m) => m.stdin);
+void stdinStream;
 // @ts-expect-error -- process.exit returns never; the code must be a number or string
 process.exit({});
 
