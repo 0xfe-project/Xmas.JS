@@ -4,7 +4,9 @@
 //! Use the classic runtime, set the pragma to h / Fragment, do not import react, and do not enable react-refresh.
 //! This way, the output entering the engine does not depend on any module resolution.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use oxc::allocator::Allocator;
@@ -72,15 +74,62 @@ fn source_type(kind: Kind) -> SourceType {
     }
 }
 
-fn transform_options() -> TransformOptions {
-    TransformOptions {
-        jsx: JsxOptions {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum JsxConfig {
+    ClassicDefault,
+    ClassicReact {
+        pragma: String,
+        pragma_frag: String,
+    },
+    Automatic {
+        development: bool,
+        import_source: String,
+    },
+}
+
+fn transform_options(kind: Kind, path: &str) -> TransformOptions {
+    let jsx = if matches!(kind, Kind::Tsx | Kind::Jsx) {
+        match jsx_config_for(path) {
+            JsxConfig::ClassicDefault => JsxOptions {
+                runtime: JsxRuntime::Classic,
+                development: false,
+                pragma: Some("h".to_owned()),
+                pragma_frag: Some("Fragment".to_owned()),
+                ..JsxOptions::default()
+            },
+            JsxConfig::ClassicReact {
+                pragma,
+                pragma_frag,
+            } => JsxOptions {
+                runtime: JsxRuntime::Classic,
+                development: false,
+                pragma: Some(pragma),
+                pragma_frag: Some(pragma_frag),
+                ..JsxOptions::default()
+            },
+            JsxConfig::Automatic {
+                development,
+                import_source,
+            } => JsxOptions {
+                runtime: JsxRuntime::Automatic,
+                development,
+                import_source: Some(import_source),
+                pragma: None,
+                pragma_frag: None,
+                ..JsxOptions::default()
+            },
+        }
+    } else {
+        JsxOptions {
             runtime: JsxRuntime::Classic,
             development: false,
             pragma: Some("h".to_owned()),
             pragma_frag: Some("Fragment".to_owned()),
             ..JsxOptions::default()
-        },
+        }
+    };
+    TransformOptions {
+        jsx,
         typescript: TypeScriptOptions {
             // Keep every import, including one whose binding nothing reads: a side-effect import
             // is a module that has to run, and an unused binding is still a module to resolve and
@@ -91,6 +140,214 @@ fn transform_options() -> TransformOptions {
         },
         ..TransformOptions::default()
     }
+}
+
+fn jsx_config_for(path: &str) -> JsxConfig {
+    if has_scheme(path) {
+        return JsxConfig::ClassicDefault;
+    }
+    let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+    else {
+        return JsxConfig::ClassicDefault;
+    };
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, JsxConfig>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(dir).cloned() {
+        return hit;
+    }
+    let resolved = resolve_jsx_from_ancestors(dir);
+    cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(dir.to_path_buf(), resolved.clone());
+    resolved
+}
+
+fn resolve_jsx_from_ancestors(start: &Path) -> JsxConfig {
+    let mut current = Some(start);
+    while let Some(dir) = current {
+        let candidate = dir.join("tsconfig.json");
+        if candidate.is_file() {
+            return parse_tsconfig_jsx(&candidate, 8).unwrap_or(JsxConfig::ClassicDefault);
+        }
+        current = dir.parent();
+    }
+    JsxConfig::ClassicDefault
+}
+
+#[derive(Default)]
+struct RawTsJsx {
+    jsx: Option<String>,
+    jsx_import_source: Option<String>,
+    jsx_factory: Option<String>,
+    jsx_fragment_factory: Option<String>,
+}
+
+fn parse_tsconfig_jsx(path: &Path, depth: usize) -> Option<JsxConfig> {
+    let raw = collect_tsconfig_jsx(path, depth)?;
+    match raw.jsx.as_deref() {
+        Some("react-jsx") => Some(JsxConfig::Automatic {
+            development: false,
+            import_source: raw.jsx_import_source.unwrap_or_else(|| "react".to_owned()),
+        }),
+        Some("react-jsxdev") => Some(JsxConfig::Automatic {
+            development: true,
+            import_source: raw.jsx_import_source.unwrap_or_else(|| "react".to_owned()),
+        }),
+        Some("react") => Some(JsxConfig::ClassicReact {
+            pragma: raw
+                .jsx_factory
+                .unwrap_or_else(|| "React.createElement".to_owned()),
+            pragma_frag: raw
+                .jsx_fragment_factory
+                .unwrap_or_else(|| "React.Fragment".to_owned()),
+        }),
+        _ => Some(JsxConfig::ClassicDefault),
+    }
+}
+
+fn collect_tsconfig_jsx(path: &Path, depth: usize) -> Option<RawTsJsx> {
+    if depth == 0 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let clean = strip_jsonc(&text);
+    let json: serde_json::Value = serde_json::from_str(&clean).ok()?;
+    let mut merged = RawTsJsx::default();
+
+    if let Some(extends) = json.get("extends") {
+        let bases: Vec<&str> = match extends {
+            serde_json::Value::String(s) => vec![s.as_str()],
+            serde_json::Value::Array(arr) => arr.iter().filter_map(|v| v.as_str()).collect(),
+            _ => Vec::new(),
+        };
+        let parent_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        for base in bases {
+            if !(base.starts_with("./") || base.starts_with("../") || base.ends_with(".json")) {
+                continue;
+            }
+            let direct = parent_dir.join(base);
+            let target = if direct.is_file() {
+                Some(direct)
+            } else if Path::new(base).extension().is_none() {
+                let with_ext = parent_dir.join(format!("{base}.json"));
+                with_ext.is_file().then_some(with_ext)
+            } else {
+                None
+            };
+            if let Some(base_path) = target
+                && let Some(parent_opts) = collect_tsconfig_jsx(&base_path, depth - 1)
+            {
+                if parent_opts.jsx.is_some() {
+                    merged.jsx = parent_opts.jsx;
+                }
+                if parent_opts.jsx_import_source.is_some() {
+                    merged.jsx_import_source = parent_opts.jsx_import_source;
+                }
+                if parent_opts.jsx_factory.is_some() {
+                    merged.jsx_factory = parent_opts.jsx_factory;
+                }
+                if parent_opts.jsx_fragment_factory.is_some() {
+                    merged.jsx_fragment_factory = parent_opts.jsx_fragment_factory;
+                }
+            }
+        }
+    }
+
+    if let Some(opts) = json.get("compilerOptions").and_then(|v| v.as_object()) {
+        if let Some(v) = opts.get("jsx").and_then(|v| v.as_str()) {
+            merged.jsx = Some(v.to_owned());
+        }
+        if let Some(v) = opts.get("jsxImportSource").and_then(|v| v.as_str()) {
+            merged.jsx_import_source = Some(v.to_owned());
+        }
+        if let Some(v) = opts.get("jsxFactory").and_then(|v| v.as_str()) {
+            merged.jsx_factory = Some(v.to_owned());
+        }
+        if let Some(v) = opts.get("jsxFragmentFactory").and_then(|v| v.as_str()) {
+            merged.jsx_fragment_factory = Some(v.to_owned());
+        }
+    }
+    Some(merged)
+}
+
+/// Strip `//` line comments, `/* */` block comments, and trailing commas outside JSON string literals.
+fn strip_jsonc(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut no_comments = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut in_string = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_string {
+            no_comments.push(b);
+            if b == b'\\' && i + 1 < bytes.len() {
+                no_comments.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+            i += 1;
+        } else if b == b'"' {
+            in_string = true;
+            no_comments.push(b);
+            i += 1;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            no_comments.push(b);
+            i += 1;
+        }
+    }
+
+    let mut out = Vec::with_capacity(no_comments.len());
+    let mut j = 0;
+    in_string = false;
+    while j < no_comments.len() {
+        let b = no_comments[j];
+        if in_string {
+            out.push(b);
+            if b == b'\\' && j + 1 < no_comments.len() {
+                out.push(no_comments[j + 1]);
+                j += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_string = false;
+            }
+            j += 1;
+        } else if b == b'"' {
+            in_string = true;
+            out.push(b);
+            j += 1;
+        } else if b == b',' {
+            let mut k = j + 1;
+            while k < no_comments.len() && no_comments[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < no_comments.len() && matches!(no_comments[k], b'}' | b']') {
+                j += 1;
+                continue;
+            }
+            out.push(b);
+            j += 1;
+        } else {
+            out.push(b);
+            j += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The location of a byte offset, 1-based, so a diagnostic points at the line that caused it.
@@ -193,7 +450,7 @@ pub fn compile(
         .build(&program)
         .semantic
         .into_scoping();
-    let options = transform_options();
+    let options = transform_options(kind, path);
     let transformed = Transformer::new(&allocator, Path::new(path), &options)
         .build_with_scoping(scoping, &mut program);
     if let Some(error) = transformed.errors.first() {
@@ -252,5 +509,47 @@ mod kind_tests {
     fn a_path_keeps_its_question_mark_and_hash() {
         assert_eq!(kind_of("/a/what?.ts"), Kind::Ts);
         assert_eq!(kind_of("/a/#1.ts"), Kind::Ts);
+    }
+
+    #[test]
+    fn tsconfig_jsx_automatic_and_extends_work() {
+        let root = std::env::temp_dir().join(format!("xmas-tsconfig-jsx-{}", std::process::id()));
+        let sub = root.join("packages/app/src");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(
+            root.join("tsconfig.base.json"),
+            "{\n  // base settings\n  \"compilerOptions\": {\n    \"jsx\": \"react-jsx\",\n  },\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages/app/tsconfig.json"),
+            "{\n  /* child */ \"extends\": \"../../tsconfig.base.json\",\n  \"compilerOptions\": { \"jsxImportSource\": \"react\" },\n}\n",
+        )
+        .unwrap();
+        let file = sub.join("View.tsx");
+        let compiled = compile(
+            file.to_str().unwrap(),
+            "export function View() { return <Box>hi</Box>; }\n",
+            &crate::meta::Context::default(),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(compiled.contains("react/jsx-runtime"), "{compiled}");
+        assert!(!compiled.contains("h(Box"), "{compiled}");
+    }
+
+    #[test]
+    fn without_tsconfig_jsx_defaults_to_classic_h_and_fragment() {
+        let dir = std::env::temp_dir().join(format!("xmas-no-tsconfig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Comp.tsx");
+        let compiled = compile(
+            file.to_str().unwrap(),
+            "export const v = <><span/></>;\n",
+            &crate::meta::Context::default(),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(compiled.contains("h(Fragment"), "{compiled}");
     }
 }
