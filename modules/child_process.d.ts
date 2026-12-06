@@ -1,8 +1,8 @@
 // node:child_process, as runtime/js/child_process.js builds it (see runtime/docs/child-process.md).
 //
 // Options read: cwd, env, shell (only `true`), stdio ('pipe' | 'inherit' | 'ignore', one answer
-// for all three streams), encoding, and on the *Sync calls maxBuffer and failOnError. Everything
-// else (detached, uid, gid, timeout, signal, killSignal, argv0, input, windowsHide, ...) is
+// for all three streams), detached, windowsHide, encoding, and on the *Sync calls maxBuffer and
+// failOnError. Everything else (uid, gid, timeout, signal, killSignal, argv0, input, ...) is
 // ignored. No IPC: there is no `fork`, `send` or `disconnect`.
 
 declare module "node:child_process" {
@@ -34,6 +34,10 @@ declare module "node:child_process" {
          * a mix falls back to 'pipe'. With 'inherit', `stdout`/`stderr` are empty Readables.
          */
         stdio?: StdioOption | StdioOption[];
+        /** Start the child in its own session / process group (`setsid` on Unix; detached/new group on Windows). */
+        detached?: boolean;
+        /** Hide the child process's console window on Windows (`CREATE_NO_WINDOW`). */
+        windowsHide?: boolean;
     }
 
     export interface ExecOptions extends CommonOptions {

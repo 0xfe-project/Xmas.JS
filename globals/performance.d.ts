@@ -82,6 +82,8 @@ interface Performance extends EventTarget {
     toJSON(): { timeOrigin: number };
     /** Not measured in Xmas.JS: always `{ idle: 0, active: 0, utilization: 0 }`. Arguments are ignored. */
     eventLoopUtilization(): EventLoopUtilization;
+    /** No-op in Xmas.JS: resource timing entries are not recorded. */
+    markResourceTiming(...args: unknown[]): void;
 }
 
 /** The list a PerformanceObserver callback receives. */
