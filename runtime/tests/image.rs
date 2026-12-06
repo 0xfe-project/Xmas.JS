@@ -214,3 +214,44 @@ fn second_resize_starts_from_the_first_result() {
     // Chaining and calling one after the other are the same operation.
     assert_eq!(chained.as_raw(), consecutive.as_raw());
 }
+
+#[test]
+fn large_png_resize_and_encode_completes_quickly_and_rejects_bad_bytes() {
+    let img = image::RgbImage::from_fn(1450, 1450, |x, y| {
+        image::Rgb([((x * 31 + y) & 255) as u8, ((x + y * 17) & 255) as u8, ((x ^ y) & 255) as u8])
+    });
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    use base64::Engine as _;
+    let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+
+    let mut h = Harness::with_modules();
+    let src = format!(
+        "import {{ Image }} from 'xmas:image';
+         export async function test() {{
+             const bin = Buffer.from('{png_b64}', 'base64');
+             const meta = await new Image(bin).metadata();
+             const shrunk = await new Image(bin).resize(1088, 1088).png().buffer();
+             const shrunkMeta = await new Image(shrunk).metadata();
+             let badErr = '';
+             try {{ await new Image(Buffer.from([1, 2, 3, 4])).metadata(); }} catch (e) {{ badErr = String(e.message); }}
+             let badEncode = '';
+             try {{ await new Image(Buffer.from([1, 2, 3, 4])).png().buffer(); }} catch (e) {{ badEncode = String(e.message); }}
+             return JSON.stringify({{ meta, shrunkMeta, isU8: shrunk instanceof Uint8Array, hasDecode: badErr.includes('decode'), hasEncErr: badEncode.includes('decode') }});
+         }}"
+    );
+    let started = std::time::Instant::now();
+    let ns = h.module("app", &src).unwrap();
+    let promise = h.call(&ns, "test", &[]).unwrap();
+    let value = smol::block_on(h.settle(promise)).unwrap();
+    let elapsed = started.elapsed();
+    let out: serde_json::Value = serde_json::from_str(&text_of(&value).unwrap()).unwrap();
+    assert_eq!(out["meta"]["width"], 1450);
+    assert_eq!(out["shrunkMeta"]["width"], 1088);
+    assert_eq!(out["isU8"], true);
+    assert_eq!(out["hasDecode"], true);
+    assert_eq!(out["hasEncErr"], true);
+    assert!(elapsed < std::time::Duration::from_secs(4), "took {:?}", elapsed);
+}

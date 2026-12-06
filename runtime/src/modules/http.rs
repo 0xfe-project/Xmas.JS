@@ -362,6 +362,7 @@ async fn accept(
                         connection(
                             transport,
                             peer.ip(),
+                            None,
                             context,
                             connection_bridge,
                             realm_slots,
@@ -380,10 +381,12 @@ async fn accept(
                     // certificate it rejected, a port scanner) is that client's business: there is
                     // no request to answer and no one to tell.
                     if let Some(Ok(stream)) = handshake {
+                        let servername = stream.get_ref().1.server_name().map(str::to_owned);
                         let transport = RustlsServerTransport::from(stream);
                         connection(
                             transport,
                             peer.ip(),
+                            servername,
                             context,
                             connection_bridge,
                             realm_slots,
@@ -408,6 +411,7 @@ async fn accept(
 async fn connection<T: Transport>(
     transport: T,
     peer_ip: std::net::IpAddr,
+    servername: Option<String>,
     context: Arc<HttpContext>,
     bridge: Bridge,
     realm_slots: Rc<slots::State>,
@@ -419,7 +423,12 @@ async fn connection<T: Transport>(
             conn.set_peer_ip(Some(peer_ip));
             let bridge = bridge.clone();
             let realm_slots = Rc::clone(&realm_slots);
-            async move { answer(conn, bridge, realm_slots, server).await.into_inner() }
+            let servername = servername.clone();
+            async move {
+                answer(conn, bridge, realm_slots, server, servername)
+                    .await
+                    .into_inner()
+            }
         })
         .await;
 
@@ -453,6 +462,7 @@ async fn answer(
     bridge: Bridge,
     realm_slots: Rc<slots::State>,
     server: u64,
+    servername: Option<String>,
 ) -> Conn {
     let method = conn.method().to_string();
     let url = conn.path_and_query().to_string();
@@ -488,6 +498,7 @@ async fn answer(
         headers,
         body,
         peer,
+        servername,
     }));
 
     let ready = future::or(

@@ -112,6 +112,10 @@ impl Realms {
         if let Some(switch) = self.killed.borrow().get(id) {
             switch.store(true, Ordering::Relaxed);
         }
+        // JS-triggered kill() rejects waiting promises synchronously, so drop its running slots
+        // here; cross-thread KillSwitch::kill() intentionally keeps them so driver.slice() sees
+        // has_killed_running() and unwinds the spinning script.
+        self.running.borrow_mut().retain(|entry| entry.realm != id);
     }
 
     fn add(&self) -> usize {

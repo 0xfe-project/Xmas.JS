@@ -327,7 +327,7 @@ pub fn evaluate_named(driver: &mut Driver, name: &str, source: &str) -> Result<V
     // rejected promise rather than an error above. Drain the jobs it queued and report it here:
     // otherwise the entry merely looks handler-less and the reason it failed is lost.
     driver.slice()?;
-    let mut rejections = driver.take_rejections();
+    let (mut rejections, _dispatched) = driver.dispatch_rejections()?;
     if !rejections.is_empty() {
         let reason = rejections.remove(0);
         return Err(format!(

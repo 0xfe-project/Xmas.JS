@@ -1154,6 +1154,9 @@ fn abort_timeout_streams_net_lookup_crypto_perf_worker_globals_and_stack() {
           const { parseArgs } = await import('node:util');
           expect(() => parseArgs({ args: ['--nope'], options: {} })).toThrow("Unknown option '--nope'");
           expect(() => parseArgs({ args: ['extra'], allowPositionals: false })).toThrow("Unexpected argument 'extra'");
+          expect(() => parseArgs({ args: ['--port'], options: { port: { type: 'string' } } })).toThrow("Option '--port' argument missing");
+          expect(() => parseArgs({ args: ['-p'], options: { port: { type: 'string', short: 'p' } } })).toThrow("Option '-p' argument missing");
+          expect(() => parseArgs({ args: ['--flag=yes'], options: { flag: { type: 'boolean' } } })).toThrow("Option '--flag' does not take an argument");
         });
 
         test('net.Socket emits close when empty peer ends, and when resumed after data', async () => {
@@ -1184,22 +1187,28 @@ fn abort_timeout_streams_net_lookup_crypto_perf_worker_globals_and_stack() {
 
 #[test]
 fn unhandled_rejection_listener_and_error_cause_render() {
-    let dir = tree(&[(
-        "reject.ts",
+    let dir = tree(&[]);
+    let marker = dir.join("marker.txt");
+    let script = format!(
         r#"
+        import {{ writeFileSync }} from 'node:fs';
         import process from 'node:process';
         setTimeout(() => process.exit(0), 5000);
-        const onRej = (reason: unknown) => {
-          console.error('CAUGHT:' + String((reason as Error)?.message));
+        const onRej = (reason: unknown) => {{
+          writeFileSync({marker:?}, 'CAUGHT:' + String((reason as Error)?.message));
           process.off('unhandledRejection', onRej);
           void Promise.reject(reason);
-        };
+        }};
         process.on('unhandledRejection', onRej);
-        void Promise.reject(new Error('nobody waited', { cause: new Error('the real reason') }));
+        void Promise.reject(new Error('nobody waited', {{ cause: new Error('the real reason') }}));
         "#,
-    )]);
-    let err = xmas_runtime::entry::run_file_with_preloads_exit(&dir.join("reject.ts"), &[], None)
+        marker = marker,
+    );
+    let entry = dir.join("reject.ts");
+    std::fs::write(&entry, script).unwrap();
+    let err = xmas_runtime::entry::run_file_with_preloads_exit(&entry, &[], None)
         .expect_err("re-rejected promise must fail");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "CAUGHT:nobody waited");
     assert!(err.contains("nobody waited"), "{err}");
     assert!(err.contains("Caused by: Error: the real reason"), "{err}");
 }

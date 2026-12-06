@@ -849,6 +849,8 @@
 
   let nextId = 1;
 
+  const RAW_RESPONSE = Symbol.for('xmas.fetch.raw');
+
   function fetch(input, init) {
     return send(input, init, undefined);
   }
@@ -856,6 +858,7 @@
   // fetch with TLS options for this one request, NUL-joined (ca, insecure, cert, key). Only
   // node:https reaches for it: the web platform has no way to say any of this.
   function send(input, init, tls) {
+    const raw = Boolean(init && init[RAW_RESPONSE]);
     let request;
     try {
       request = new Request(input, init);
@@ -879,7 +882,7 @@
     };
 
     const body = request._bytes;
-    return __fetch(id, request.method, request.url, headersWire(request.headers), request.redirect, body, tls)
+    return __fetch(id, request.method, request.url, headersWire(request.headers), request.redirect, body, tls, !raw)
       .then((description) => Response._fromNative(id, description, cleanup), (error) => {
         cleanup();
         if (error && error.message === ABORTED) throw abortError();

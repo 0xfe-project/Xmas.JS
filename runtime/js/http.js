@@ -655,6 +655,7 @@
         this._chunks.length === 0 ? undefined : this._chunks.length === 1 ? this._chunks[0] : concat(this._chunks);
       try {
         const init = { method: this.method, headers, body, redirect: 'manual' };
+        init[Symbol.for('xmas.fetch.raw')] = true;
         const tls = tlsWire(this._options);
         const answer =
           tls === undefined ? await globalThis.fetch(url, init) : await globalThis.__fetch_tls(url, init, tls);
@@ -821,7 +822,7 @@
 
   // Called by Rust for every request, on the realm's thread, with the engine in hand. It must not
   // await: the answer arrives later through the response object, which is the whole design.
-  globalThis.__http_dispatch = function (serverId, requestId, method, url, headersText, body, peer) {
+  globalThis.__http_dispatch = function (serverId, requestId, method, url, headersText, body, peer, servername) {
     const server = servers.get(serverId);
     if (server === undefined) {
       // The server was closed while this request was on its way; nobody will answer it.
@@ -832,7 +833,12 @@
     const bytes = body === undefined || body === null ? EMPTY : new Uint8Array(body);
     const message = new IncomingMessage({ method, url, headers, rawHeaders, body: bytes, peer });
     // An https server's connections are TLS ones; the socket says so the way Node's TLSSocket does.
-    if (server._secure === true) message.socket.encrypted = true;
+    if (server._secure === true) {
+      message.socket.encrypted = true;
+      if (typeof servername === 'string' && servername !== '') {
+        message.socket.servername = servername;
+      }
+    }
     const response = new ServerResponse(requestId, message);
     try {
       server.emit('request', message, response);
