@@ -609,3 +609,37 @@ fn process_kill_with_signal_0_tells_whether_a_pid_is_alive() {
     ")], "a.test.ts");
     assert_eq!((r.pass, r.fail), (4, 0), "{:?}", r.error);
 }
+
+/// util.parseArgs: an option that was not given takes its `default` (eta's `--host` was read as
+/// `undefined` without it), and `-x` finds the option whose `short` is x.
+#[test]
+fn parse_args_defaults_and_short_aliases() {
+    let r = run(&[("a.test.ts", r"
+        import { test, expect } from 'xmas:test';
+        import { parseArgs } from 'node:util';
+        const options = {
+          host: { type: 'string', default: '127.0.0.1' },
+          port: { type: 'string', short: 'p', default: '8787' },
+          web: { type: 'boolean', default: true },
+          tag: { type: 'string', multiple: true, short: 't', default: ['a'] },
+          quiet: { type: 'boolean' },
+        } as const;
+        test('a missing option takes its default; one given keeps its value', () => {
+          const { values } = parseArgs({ args: ['--port', '18790'], options });
+          expect(values).toEqual({ port: '18790', host: '127.0.0.1', web: true, tag: ['a'] });
+          expect('quiet' in values).toBe(false);
+        });
+        test('short aliases set the long option, multiple ones collect', () => {
+          const { values } = parseArgs({ args: ['-p', '1', '-t', 'x', '-t', 'y', '--host=::1'], options });
+          expect(values.port).toBe('1');
+          expect(values.tag).toEqual(['x', 'y']);
+          expect(values.host).toBe('::1');
+        });
+        test('a default array is a copy', () => {
+          const first = parseArgs({ args: [], options }).values.tag as string[];
+          first.push('changed');
+          expect(parseArgs({ args: [], options }).values.tag).toEqual(['a']);
+        });
+    ")], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
+}
