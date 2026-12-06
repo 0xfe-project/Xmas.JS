@@ -49,6 +49,34 @@ pub fn run_file(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Evaluate an inline script string (`xmas -e "..." [args...]`) rooted at the current working
+/// directory, with `process.argv` set to `[execPath, ...script_args]`.
+pub fn run_eval(code: &str, script_args: &[String]) -> Result<(), String> {
+    let host = Host::new();
+    let exe = std::env::current_exe()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| std::env::args().next().unwrap_or_else(|| "xmas".to_string()));
+    let mut argv = Vec::with_capacity(1 + script_args.len());
+    argv.push(exe);
+    argv.extend_from_slice(script_args);
+    host.env.set_args(argv);
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let cwd = crate::paths::canonicalize(&cwd).unwrap_or(cwd);
+    let virtual_path = cwd.join("[eval].ts");
+    let name = crate::paths::specifier(&virtual_path);
+
+    let mut driver = realm(host, "")?;
+    evaluate_named(&mut driver, &name, code)?;
+    driver.run_until_idle_blocking()?;
+    let rejected = driver.take_rejections();
+    if rejected.is_empty() {
+        Ok(())
+    } else {
+        Err(rejected.join("\n"))
+    }
+}
+
 /// One realm, with the modules installed and nothing else.
 fn build(addr: &str) -> Result<Driver, String> {
     realm(Host::new(), addr)
@@ -161,7 +189,8 @@ pub fn evaluate_named(driver: &mut Driver, name: &str, source: &str) -> Result<V
     // requests resolved — the engine resolves a module's imports when it creates the record, and a
     // record that already exists is handed back as it is. So the entry is compiled once, by the
     // bootstrap's import below, which is the path that resolves what it imports.
-    let bootstrap = format!("import * as ns from '{name}'; globalThis.__xmas_entry = ns;");
+    let quoted = serde_json::to_string(name).map_err(|error| error.to_string())?;
+    let bootstrap = format!("import * as ns from {quoted}; globalThis.__xmas_entry = ns;");
     let bytecode = context
         .compile_module_with_filename(&bootstrap, "xmas:entry")
         .map_err(|error| format!("xmas:entry: {error}"))?;

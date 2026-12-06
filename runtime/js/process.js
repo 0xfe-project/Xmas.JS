@@ -83,19 +83,42 @@
     stream.columns = 80;
     stream.rows = 24;
     stream.write = (chunk, encoding, callback) => {
-      let text = chunk;
-      if (typeof chunk !== 'string') {
-        text = globalThis.Buffer && globalThis.Buffer.isBuffer(chunk)
-          ? chunk.toString(typeof encoding === 'string' ? encoding : 'utf8')
-          : String(chunk);
+      let enc = encoding;
+      let done = callback;
+      if (typeof enc === 'function') {
+        done = enc;
+        enc = undefined;
       }
-      __process_write(name, text);
-      const done = typeof encoding === 'function' ? encoding : callback;
-      if (typeof done === 'function') done();
+      let payload;
+      if (typeof chunk === 'string') {
+        if (enc && enc !== 'utf8' && enc !== 'utf-8' && globalThis.Buffer) {
+          payload = globalThis.Buffer.from(chunk, enc);
+        } else {
+          payload = chunk;
+        }
+      } else if (chunk instanceof ArrayBuffer || ArrayBuffer.isView(chunk)) {
+        payload = chunk;
+      } else {
+        payload = String(chunk);
+      }
+      __process_write(name, payload);
+      if (typeof done === 'function') done(null);
       return true;
     };
-    stream.end = (chunk) => {
-      if (chunk !== undefined) stream.write(chunk);
+    stream.end = (chunk, encoding, callback) => {
+      let data = chunk;
+      let enc = encoding;
+      let done = callback;
+      if (typeof data === 'function') {
+        done = data;
+        data = undefined;
+        enc = undefined;
+      } else if (typeof enc === 'function') {
+        done = enc;
+        enc = undefined;
+      }
+      if (data !== undefined && data !== null) stream.write(data, enc);
+      if (typeof done === 'function') done();
     };
     return stream;
   };
@@ -134,20 +157,261 @@
   process.uptime = () => __process_uptime();
   process.memoryUsage = () => JSON.parse(__process_memory());
   process.memoryUsage.rss = () => JSON.parse(__process_memory()).rss;
+  const base = EE.prototype;
   const stdin = new EE();
   stdin.fd = 0;
   stdin.isTTY = __process_isatty(0);
-  // A read is what the runtime can do; this has no pipe to block on, so it reports end of input
-  // instead of pretending a line arrived.
-  stdin.read = () => null;
-  stdin.pause = () => stdin;
-  stdin.resume = () => stdin;
-  stdin.setEncoding = () => stdin;
+  stdin.readable = true;
+  stdin.readableEnded = false;
+  stdin.readableFlowing = null;
+  stdin.destroyed = false;
+
+  let stdinEncoding = null;
+  let stdinDecoder = null;
+  const stdinBuffered = [];
+  const stdinIterWaiters = [];
+  const stdinPipes = [];
+  let stdinPumping = false;
+  let stdinPaused = false;
+  let stdinEnded = false;
+  let stdinUnrefed = false;
+
+  const isUtf8 = (enc) => {
+    const lower = String(enc).toLowerCase();
+    return lower === 'utf8' || lower === 'utf-8';
+  };
+  const decodeStdinChunk = (buf) => {
+    if (stdinEncoding === null) return buf;
+    if (stdinDecoder !== null) return stdinDecoder.decode(buf, { stream: true });
+    return buf.toString(stdinEncoding);
+  };
+  const flushStdinDecoder = () => {
+    if (stdinDecoder === null) return '';
+    return stdinDecoder.decode();
+  };
+  const hasStdinDemand = () =>
+    base.listenerCount.call(stdin, 'data') > 0 || stdinPipes.length > 0 || stdinIterWaiters.length > 0;
+
+  const deliverStdin = (value) => {
+    if (stdinIterWaiters.length > 0) {
+      const waiter = stdinIterWaiters.shift();
+      waiter.resolve({ value, done: false });
+      return;
+    }
+    stdin.emit('data', value);
+  };
+
+  const flushStdinBuffered = () => {
+    while (stdinBuffered.length > 0 && !stdinPaused && !stdin.destroyed && hasStdinDemand()) {
+      const buf = stdinBuffered.shift();
+      const value = decodeStdinChunk(buf);
+      if (value !== '') deliverStdin(value);
+    }
+  };
+
+  const pumpStdin = () => {
+    if (stdinPumping || stdinEnded || stdin.destroyed || stdinPaused || stdinUnrefed) return;
+    if (!hasStdinDemand()) return;
+    flushStdinBuffered();
+    if (stdinPaused || stdin.destroyed || !hasStdinDemand()) return;
+    stdinPumping = true;
+    __process_stdin_read().then(
+      (result) => {
+        stdinPumping = false;
+        if (result === 'paused') return;
+        if (result === 'eof') {
+          stdinEnded = true;
+          const tail = flushStdinDecoder();
+          if (tail !== '') deliverStdin(tail);
+          stdin.readable = false;
+          stdin.readableEnded = true;
+          while (stdinIterWaiters.length > 0) {
+            stdinIterWaiters.shift().resolve({ value: undefined, done: true });
+          }
+          stdin.emit('end');
+          stdin.emit('close');
+          return;
+        }
+        const buf = globalThis.Buffer ? globalThis.Buffer.from(new Uint8Array(result)) : new Uint8Array(result);
+        if (stdinPaused || stdin.destroyed || !hasStdinDemand()) {
+          stdinBuffered.push(buf);
+          return;
+        }
+        const value = decodeStdinChunk(buf);
+        if (value !== '') deliverStdin(value);
+        pumpStdin();
+      },
+      (error) => {
+        stdinPumping = false;
+        while (stdinIterWaiters.length > 0) {
+          stdinIterWaiters.shift().reject(error);
+        }
+        stdin.emit('error', error);
+      },
+    );
+  };
+
+  stdin.setEncoding = (encoding) => {
+    if (encoding === undefined || encoding === null) {
+      stdinEncoding = null;
+      stdinDecoder = null;
+    } else {
+      stdinEncoding = String(encoding);
+      stdinDecoder = isUtf8(stdinEncoding) && typeof TextDecoder === 'function'
+        ? new TextDecoder('utf-8', { fatal: false })
+        : null;
+    }
+    return stdin;
+  };
+  stdin.read = () => {
+    if (stdinBuffered.length === 0) return null;
+    const buf = stdinBuffered.shift();
+    return decodeStdinChunk(buf);
+  };
+  stdin.pause = () => {
+    stdinPaused = true;
+    stdin.readableFlowing = false;
+    __process_stdin_stop();
+    return stdin;
+  };
+  stdin.resume = () => {
+    stdinPaused = false;
+    stdinUnrefed = false;
+    stdin.readableFlowing = true;
+    pumpStdin();
+    return stdin;
+  };
   stdin.setRawMode = () => stdin;
-  stdin.ref = () => stdin;
-  stdin.unref = () => stdin;
-  stdin.destroy = () => stdin;
-  stdin.on = stdin.on.bind(stdin);
+  stdin.ref = () => {
+    stdinUnrefed = false;
+    if (stdin.readableFlowing === true && !stdinPaused) pumpStdin();
+    return stdin;
+  };
+  stdin.unref = () => {
+    stdinUnrefed = true;
+    __process_stdin_stop();
+    return stdin;
+  };
+  stdin.destroy = (error) => {
+    if (stdin.destroyed) return stdin;
+    stdin.destroyed = true;
+    stdin.readable = false;
+    stdin.readableFlowing = false;
+    __process_stdin_stop();
+    while (stdinIterWaiters.length > 0) {
+      const waiter = stdinIterWaiters.shift();
+      if (error) waiter.reject(error);
+      else waiter.resolve({ value: undefined, done: true });
+    }
+    if (error) stdin.emit('error', error);
+    stdin.emit('close');
+    return stdin;
+  };
+  stdin.pipe = (destination, options) => {
+    const settings = options || {};
+    const onData = (chunk) => {
+      if (destination.write(chunk) === false) stdin.pause();
+    };
+    const onDrain = () => stdin.resume();
+    const onEnd = () => {
+      if (settings.end !== false && typeof destination.end === 'function') destination.end();
+    };
+    const onError = (error) => {
+      cleanup();
+      if (typeof destination.destroy === 'function') destination.destroy(error);
+      else if (typeof destination.emit === 'function') destination.emit('error', error);
+    };
+    const cleanup = () => {
+      const at = stdinPipes.findIndex((entry) => entry.destination === destination);
+      if (at >= 0) stdinPipes.splice(at, 1);
+      stdin.removeListener('data', onData);
+      stdin.removeListener('end', onEnd);
+      stdin.removeListener('error', onError);
+      if (typeof destination.removeListener === 'function') destination.removeListener('drain', onDrain);
+    };
+    stdinPipes.push({ destination, cleanup });
+    stdin.on('data', onData);
+    stdin.once('end', onEnd);
+    stdin.once('error', onError);
+    if (typeof destination.on === 'function') destination.on('drain', onDrain);
+    return destination;
+  };
+  stdin.unpipe = (destination) => {
+    if (destination === undefined) {
+      for (const entry of stdinPipes.splice(0)) entry.cleanup();
+    } else {
+      for (let i = stdinPipes.length - 1; i >= 0; i -= 1) {
+        if (stdinPipes[i].destination === destination) stdinPipes[i].cleanup();
+      }
+    }
+    return stdin;
+  };
+  stdin.addListener = function (name, listener) {
+    base.addListener.call(this, name, listener);
+    if (name === 'data') {
+      stdinPaused = false;
+      stdin.readableFlowing = true;
+      pumpStdin();
+    }
+    return this;
+  };
+  stdin.prependListener = function (name, listener) {
+    base.prependListener.call(this, name, listener);
+    if (name === 'data') {
+      stdinPaused = false;
+      stdin.readableFlowing = true;
+      pumpStdin();
+    }
+    return this;
+  };
+  stdin.removeListener = function (name, listener) {
+    base.removeListener.call(this, name, listener);
+    if (name === 'data' && !hasStdinDemand()) {
+      stdinPaused = true;
+      stdin.readableFlowing = false;
+      __process_stdin_stop();
+    }
+    return this;
+  };
+  stdin.removeAllListeners = function (name) {
+    base.removeAllListeners.call(this, name);
+    if ((name === undefined || name === 'data') && !hasStdinDemand()) {
+      stdinPaused = true;
+      stdin.readableFlowing = false;
+      __process_stdin_stop();
+    }
+    return this;
+  };
+  stdin[Symbol.asyncIterator] = () => ({
+    next() {
+      if (stdinBuffered.length > 0) {
+        const value = decodeStdinChunk(stdinBuffered.shift());
+        if (value !== '') return Promise.resolve({ value, done: false });
+        return this.next();
+      }
+      if (stdinEnded || stdin.destroyed) {
+        const tail = flushStdinDecoder();
+        if (tail !== '') return Promise.resolve({ value: tail, done: false });
+        return Promise.resolve({ value: undefined, done: true });
+      }
+      return new Promise((resolve, reject) => {
+        stdinIterWaiters.push({ resolve, reject });
+        stdinPaused = false;
+        stdinUnrefed = false;
+        stdin.readableFlowing = true;
+        pumpStdin();
+      });
+    },
+    return() {
+      if (!hasStdinDemand()) {
+        stdinPaused = true;
+        stdin.readableFlowing = false;
+        __process_stdin_stop();
+      }
+      return Promise.resolve({ value: undefined, done: true });
+    },
+    [Symbol.asyncIterator]() { return this; },
+  });
 
   process.stdin = stdin;
   process.stdout = stdio(1, 'stdout');
@@ -196,7 +460,6 @@
     }
     return true;
   };
-  const base = EE.prototype;
   const isSignal = (name) => typeof name === 'string' && Object.prototype.hasOwnProperty.call(signals, name);
   const startWatching = (name) => {
     if (!isSignal(name) || watching.has(name)) return;

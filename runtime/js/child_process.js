@@ -110,18 +110,28 @@
     return JSON.stringify(list);
   }
 
-  // Node's stdio option has many shapes; what a caller means by the ones that matter here is one
-  // answer for all three streams. A string ('inherit', 'ignore', 'pipe') is that answer, and an
-  // array is when every entry agrees -- a mix keeps the pipes, which is what can be read back.
-  function stdioMode(setting) {
-    const one = (value) => (value === 1 || value === 2 ? 'inherit' : value);
-    if (typeof setting === 'string') return one(setting);
-    if (Array.isArray(setting)) {
-      const names = setting.map(one);
-      const all = names.every((name) => name === names[0]);
-      return all ? names[0] : 'pipe';
+  // Node's stdio option has many shapes: a single mode ('inherit', 'ignore', 'pipe') applies to
+  // all three standard streams, or an array configures stdin/stdout/stderr independently.
+  function stdioModes(setting) {
+    const one = (value) => {
+      if (value === undefined || value === null || value === 'pipe') return 'pipe';
+      if (value === 'inherit' || value === 0 || value === 1 || value === 2) return 'inherit';
+      if (globalThis.process && (
+        value === globalThis.process.stdin ||
+        value === globalThis.process.stdout ||
+        value === globalThis.process.stderr
+      )) return 'inherit';
+      if (value === 'ignore') return 'ignore';
+      return 'pipe';
+    };
+    if (typeof setting === 'string') {
+      const mode = one(setting);
+      return [mode, mode, mode];
     }
-    return 'pipe';
+    if (Array.isArray(setting)) {
+      return [one(setting[0]), one(setting[1]), one(setting[2])];
+    }
+    return ['pipe', 'pipe', 'pipe'];
   }
 
   function spawn(command, args, options) {
@@ -146,9 +156,10 @@
     child.spawnfile = String(command);
     child.spawnargs = throughShell ? [line] : [String(command)].concat(arguments_.map(String));
 
+    const modes = stdioModes(settings.stdio);
     let pid;
     try {
-      pid = __cp_spawn(id, line, throughShell ? '[]' : encodeArguments(arguments_), cwd, env, throughShell, stdioMode(settings.stdio));
+      pid = __cp_spawn(id, line, throughShell ? '[]' : encodeArguments(arguments_), cwd, env, throughShell, modes.join(','));
     } catch (error) {
       // Node reports a failed spawn as an 'error' event on the returned object, not as a throw, and
       // the object still has its three streams (empty ones), which callers attach listeners to.
@@ -173,17 +184,10 @@
       return child;
     }
 
-    const inherited = stdioMode(settings.stdio) === 'inherit';
-    if (inherited) {
-      // The child writes to this process's own descriptors; reading them back is not possible.
-      const empty = () => new Readable({ read() { this.push(null); } });
-      child.stdout = empty();
-      child.stderr = empty();
-    } else {
-      child.stdout = reader(id, 'stdout');
-      child.stderr = reader(id, 'stderr');
-    }
-    child.stdin = writer(id);
+    const emptyReadable = () => new Readable({ read() { this.push(null); } });
+    child.stdout = modes[1] === 'pipe' ? reader(id, 'stdout') : emptyReadable();
+    child.stderr = modes[2] === 'pipe' ? reader(id, 'stderr') : emptyReadable();
+    child.stdin = modes[0] === 'pipe' ? writer(id) : null;
     // The operating system's pid, known as soon as the host started the child: Node and Bun have it
     // set when spawn() returns, and callers (a job object, a state file) use it on the next line.
     child.pid = pid;
@@ -201,15 +205,10 @@
         child.emit('exit', status.code, status.signal);
         // 'close' comes after the pipes are done, which is what lets a caller read the last bytes
         // out of stdout without racing the exit.
-        // An inherited stream was never a pipe of ours: nothing was written into it, so waiting
-        // for it to end would be waiting for an event that has no reason to come.
+        // Only piped descriptors produce data here; non-piped ones never wait for a stream end.
         const pending = [];
-        if (inherited) {
-          // nothing to drain
-        } else {
-          if (child.stdout && !child.stdout.readableEnded) pending.push(ended(child.stdout));
-          if (child.stderr && !child.stderr.readableEnded) pending.push(ended(child.stderr));
-        }
+        if (modes[1] === 'pipe' && child.stdout && !child.stdout.readableEnded) pending.push(ended(child.stdout));
+        if (modes[2] === 'pipe' && child.stderr && !child.stderr.readableEnded) pending.push(ended(child.stderr));
         Promise.all(pending).then(() => {
           __cp_close(id);
           child.emit('close', status.code, status.signal);

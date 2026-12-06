@@ -86,42 +86,54 @@ declare module "node:process" {
         /** Always 24: the terminal size is not queried here (see `node:tty`). */
         rows: number;
         /**
-         * Writes `chunk` synchronously and always returns true. A Buffer is decoded with
-         * `encoding` (default utf8) first; any other non-string is written as `String(chunk)`.
+         * Writes `chunk` synchronously and always returns true. Strings are written as UTF-8 unless
+         * `encoding` specifies another encoding; `Uint8Array` / `ArrayBufferView` chunks are
+         * written as raw bytes; other values are written as `String(chunk)`.
          * `callback` is called synchronously.
          */
         write(chunk: string | Uint8Array, callback?: (error?: Error | null) => void): boolean;
         write(chunk: string | Uint8Array, encoding?: BufferEncoding, callback?: (error?: Error | null) => void): boolean;
-        /** Writes `chunk` if given. The stream is not closed: later writes still print. */
-        end(chunk?: string | Uint8Array): void;
+        /** Writes `chunk` if given and calls `callback` synchronously. The stream is not closed. */
+        end(callback?: () => void): void;
+        end(chunk: string | Uint8Array, callback?: () => void): void;
+        end(chunk: string | Uint8Array, encoding?: BufferEncoding, callback?: () => void): void;
     }
 
     /**
-     * `process.stdin`: a placeholder EventEmitter. It never emits `"data"` or `"end"`, and `read()`
-     * always returns null; the other methods are no-ops that return the stream. Read input with
-     * the runtime's `stdin` / `question` globals or `node:readline` instead.
+     * `process.stdin`: a readable EventEmitter backed by standard input.
+     * Emits `"data"` (`Buffer`, or `string` when `setEncoding` was called), `"end"`, `"close"`,
+     * and `"error"`, and supports `for await...of` iteration as well as `pipe()`.
      */
     export interface ReadStream extends EventEmitter {
         /** Always 0. */
         readonly fd: number;
         /** Whether stdin is a terminal. */
         isTTY: boolean;
-        /** Always null. */
-        read(size?: number): null;
-        /** No-op. */
+        readable: boolean;
+        readableEnded: boolean;
+        readableFlowing: boolean | null;
+        destroyed: boolean;
+        /** Returns a buffered chunk if available, or null. */
+        read(size?: number): Buffer | string | null;
+        /** Pauses reading standard input. */
         pause(): this;
-        /** No-op. */
+        /** Resumes reading standard input. */
         resume(): this;
-        /** No-op. */
-        setEncoding(encoding?: BufferEncoding): this;
+        /** Decodes emitted `"data"` chunks with `encoding` instead of raw `Buffer`s. */
+        setEncoding(encoding?: BufferEncoding | null): this;
         /** No-op: the terminal mode is not changed. */
         setRawMode(mode: boolean): this;
-        /** No-op. */
+        /** Keeps the event loop active while reading. */
         ref(): this;
-        /** No-op. */
+        /** Stops stdin reads from keeping the event loop active. */
         unref(): this;
-        /** No-op. */
+        /** Closes the stream and emits `"close"`. */
         destroy(error?: Error): this;
+        /** Pipes stdin chunks into `destination`. */
+        pipe<T extends { write(chunk: any): unknown; end?: () => unknown }>(destination: T, options?: { end?: boolean }): T;
+        /** Detaches a piped destination (or all destinations). */
+        unpipe(destination?: unknown): this;
+        [Symbol.asyncIterator](): AsyncIterableIterator<Buffer | string>;
     }
 
     /** The process object (also the global `process`). An EventEmitter. */
@@ -196,7 +208,7 @@ declare module "node:process" {
         stdout: WriteStream;
         /** Writes to the host's stderr. */
         stderr: WriteStream;
-        /** A placeholder that never produces input; see {@link ReadStream}. */
+        /** Standard input stream; see {@link ReadStream}. */
         stdin: ReadStream;
 
         /** `"exit"` is emitted by `process.exit()` only, not when the script ends on its own. */
@@ -259,6 +271,8 @@ declare module "node:process" {
     export const umask: Process["umask"];
     /** `process.emitWarning`. */
     export const emitWarning: Process["emitWarning"];
+    /** `process.stdin`. */
+    export const stdin: Process["stdin"];
     /** `process.stdout`. */
     export const stdout: Process["stdout"];
     /** `process.stderr`. */

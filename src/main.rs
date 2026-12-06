@@ -187,12 +187,99 @@ enum Commands {
     },
 }
 
+struct EvalArgs {
+    working_dir: Option<PathBuf>,
+    code: String,
+    script_args: Vec<String>,
+}
+
+/// Detect `xmas -e <code> [args...]` / `--eval` before `Cli::parse()` so flags inside `args`
+/// (e.g. `--env-prefix` or `--` forwarded to `process.argv`) are never swallowed by clap.
+fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let mut working_dir: Option<PathBuf> = None;
+    while let Some(arg) = args.peek() {
+        let text = arg.to_str()?;
+        if text == "-e" || text == "--eval" {
+            args.next();
+            let code = match args.next() {
+                Some(value) => value.to_string_lossy().into_owned(),
+                None => return Some(Err("error: -e/--eval requires a script string".to_string())),
+            };
+            let mut script_args: Vec<String> =
+                args.map(|value| value.to_string_lossy().into_owned()).collect();
+            if script_args.first().is_some_and(|value| value == "--") {
+                script_args.remove(0);
+            }
+            return Some(Ok(EvalArgs {
+                working_dir,
+                code,
+                script_args,
+            }));
+        }
+        if let Some(code) = text.strip_prefix("--eval=") {
+            let code = code.to_owned();
+            args.next();
+            let mut script_args: Vec<String> =
+                args.map(|value| value.to_string_lossy().into_owned()).collect();
+            if script_args.first().is_some_and(|value| value == "--") {
+                script_args.remove(0);
+            }
+            return Some(Ok(EvalArgs {
+                working_dir,
+                code,
+                script_args,
+            }));
+        }
+        if text == "--working-dir" || text == "--cwd" {
+            args.next();
+            let dir = args.next()?;
+            working_dir = Some(PathBuf::from(dir));
+            continue;
+        }
+        if let Some(dir) = text
+            .strip_prefix("--working-dir=")
+            .or_else(|| text.strip_prefix("--cwd="))
+        {
+            let dir = dir.to_owned();
+            args.next();
+            working_dir = Some(PathBuf::from(dir));
+            continue;
+        }
+        if text == "-v" || text == "--verbose" || text == "--immutable" {
+            args.next();
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
 fn main() -> anyhow::Result<()> {
     // If this binary carries an embedded app, extract and run it immediately
     if let Some(result) = xmas_runtime::pack::try_run_embedded() {
         return result.map_err(|e| anyhow::anyhow!(e));
     }
 
+    if let Some(eval) = parse_eval_args() {
+        let eval = match eval {
+            Ok(eval) => eval,
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(2);
+            }
+        };
+        if let Some(cwd) = &eval.working_dir {
+            std::env::set_current_dir(cwd)?;
+        }
+        return match xmas_runtime::entry::run_eval(&eval.code, &eval.script_args) {
+            Ok(()) => Ok(()),
+            Err(message) => {
+                eprintln!("error: {message}");
+                std::process::exit(1);
+            }
+        };
+    }
 
     let cli = Cli::parse();
 
