@@ -68,8 +68,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let input = if writing { exec::Stdin::Pipe } else { exec::Stdin::Null };
                     match exec::spawn(recipe, cwd, &env, input) {
                         Ok(running) => {
+                            let pid = running.pid;
                             state.children.borrow_mut().insert(id as u64, running);
-                            Ok(Value::Undefined)
+                            Ok(Value::Float(f64::from(pid)))
                         }
                         Err(message) => Err(throw(scope, &message)),
                     }

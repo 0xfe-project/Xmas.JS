@@ -175,6 +175,10 @@ declare module "xmas:shell" {
      */
     export class ProcessPromise implements PromiseLike<ProcessOutput> {
         private constructor();
+        /** Operating-system process id; reading it starts the command if it has not started yet. */
+        readonly pid: number | undefined;
+        /** Kill the running command (and its process group on Unix / tree on Windows). */
+        kill(): boolean;
         /** Resolve with the output even on a non-zero exit. */
         nothrow(): this;
         /** Print nothing for this command. */

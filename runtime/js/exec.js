@@ -21,6 +21,10 @@
 
   const WINDOWS = typeof process === 'object' && process !== null && process.platform === 'win32';
   const RAW = Symbol('raw');
+  // Capture timer builtins at module install time so user/realm overrides of globalThis.setTimeout
+  // neither disrupt shell deadline timers nor record internal timer effects.
+  const hostSetTimeout = global.setTimeout;
+  const hostClearTimeout = global.clearTimeout;
 
   let ids = 1;
 
@@ -105,6 +109,22 @@
       this._preset = preset;
       this._promise = null;
       this._started = false;
+      this._pid = undefined;
+      this._id = null;
+    }
+
+    get pid() {
+      if (this._promise === null) this._run();
+      return this._pid;
+    }
+
+    kill() {
+      if (this._id === null) return false;
+      try {
+        return __exec_kill(this._id);
+      } catch (error) {
+        return false;
+      }
     }
 
     nothrow() {
@@ -174,7 +194,10 @@
     }
 
     _run() {
-      if (this._promise === null) this._promise = run(this);
+      if (this._promise === null) {
+        this._started = true;
+        this._promise = run(this);
+      }
       return this._promise;
     }
   }
@@ -291,7 +314,9 @@
     const env = environment(preset, options);
     const input = inputOf(options.input !== undefined ? options.input : preset.input);
 
-    __exec_spawn(id, command, cwd, env, input !== undefined);
+    const pid = __exec_spawn(id, command, cwd, env, input !== undefined);
+    job._id = id;
+    job._pid = pid;
 
     let timedOut = false;
     let aborted = false;
@@ -299,7 +324,7 @@
     let timer = 0;
     const deadline = options.timeout !== undefined ? duration(options.timeout) : preset.timeout;
     if (deadline !== undefined && deadline > 0) {
-      timer = setTimeout(() => {
+      timer = hostSetTimeout(() => {
         if (!exited) timedOut = true;
         try {
           __exec_kill(id);
@@ -343,7 +368,8 @@
       await Promise.all([reading('stdout'), reading('stderr'), waiting, writes]);
       status = JSON.parse(await waiting);
     } finally {
-      if (timer !== 0) clearTimeout(timer);
+      if (timer !== 0) hostClearTimeout(timer);
+      job._id = null;
       if (signal !== undefined && signal !== null && typeof signal.removeEventListener === 'function') {
         signal.removeEventListener('abort', onAbort);
       }

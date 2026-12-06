@@ -852,3 +852,76 @@ fn abort_signal_and_timeout_with_background_descendant() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(!alive, "background descendant {bg_pid} should have been killed");
 }
+
+#[test]
+fn process_promise_pid_starts_and_abort_kills() {
+    let mut h = harness();
+    h.eval(
+        r#"(async () => {
+            const ac = new AbortController();
+            const p = $({ signal: ac.signal })`sleep 30`;
+            const pid = p.pid;
+            let settled = false;
+            const waiter = p.catch(() => { settled = true; });
+            ac.abort(new Error('stop'));
+            await waiter;
+            globalThis.result = JSON.stringify({
+                validPid: Number.isInteger(pid) && pid > 0,
+                started: p._started === true,
+                settled,
+                killAfterExit: p.kill(),
+            });
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(
+        h.expect_text("String(globalThis.result)"),
+        r#"{"validPid":true,"started":true,"settled":true,"killAfterExit":false}"#
+    );
+}
+
+#[test]
+fn timeout_uses_host_timers_when_global_set_timeout_is_overridden() {
+    let mut h = harness();
+    h.eval(
+        r#"(async () => {
+            const origSetTimeout = globalThis.setTimeout;
+            const origClearTimeout = globalThis.clearTimeout;
+            let setCalls = 0;
+            let clearCalls = 0;
+            globalThis.setTimeout = (...args) => {
+                setCalls += 1;
+                return origSetTimeout(...args);
+            };
+            globalThis.clearTimeout = (id) => {
+                clearCalls += 1;
+                return origClearTimeout(id);
+            };
+            let timedOut = false;
+            const started = Date.now();
+            try {
+                await $`sleep 30`.timeout(120);
+            } catch (error) {
+                timedOut = error.name === 'ProcessError' && error.message.indexOf('timed out') >= 0;
+            } finally {
+                globalThis.setTimeout = origSetTimeout;
+                globalThis.clearTimeout = origClearTimeout;
+            }
+            globalThis.result = JSON.stringify({
+                timedOut,
+                fast: Date.now() - started < 3000,
+                setCalls,
+                clearCalls,
+            });
+            globalThis.done = 'yes';
+        })();"#,
+    )
+    .expect("start");
+    run(&mut h, "done");
+    assert_eq!(
+        h.expect_text("String(globalThis.result)"),
+        r#"{"timedOut":true,"fast":true,"setCalls":0,"clearCalls":0}"#
+    );
+}
