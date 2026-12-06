@@ -658,3 +658,65 @@ fn parse_args_defaults_and_short_aliases() {
     ")], "a.test.ts");
     assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
 }
+
+#[test]
+fn fs_eexist_rmdir_and_url_search_params_sync() {
+    let r = run(&[("a.test.ts", r"
+        import { test, expect } from 'xmas:test';
+        import fs from 'node:fs/promises';
+        import os from 'node:os';
+        import path from 'node:path';
+
+        test('mkdir duplicate and open wx reject with EEXIST and already exists message', async () => {
+          const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xmas-eexist-'));
+          try {
+            const sub = path.join(root, 'dup');
+            await fs.mkdir(sub);
+            let mkdirErr: any;
+            try { await fs.mkdir(sub); } catch (e) { mkdirErr = e; }
+            expect(mkdirErr.code).toBe('EEXIST');
+            expect(mkdirErr.message).toMatch(/EEXIST/);
+            expect(mkdirErr.message).toMatch(/already exists/);
+
+            const file = path.join(root, 'once.txt');
+            const h1 = await fs.open(file, 'wx');
+            await h1.close();
+            let openErr: any;
+            try { await fs.open(file, 'wx'); } catch (e) { openErr = e; }
+            expect(openErr.code).toBe('EEXIST');
+          } finally {
+            await fs.rm(root, { recursive: true, force: true });
+          }
+        });
+
+        test('fs.promises.rmdir removes empty dirs and rejects non-empty ones', async () => {
+          const root = await fs.mkdtemp(path.join(os.tmpdir(), 'xmas-rmdir-'));
+          try {
+            const empty = path.join(root, 'empty');
+            const nonempty = path.join(root, 'nonempty');
+            await fs.mkdir(empty);
+            await fs.rmdir(empty);
+            expect(await fs.exists(empty)).toBe(false);
+
+            await fs.mkdir(nonempty);
+            await fs.writeFile(path.join(nonempty, 'keep.txt'), 'hi');
+            let err: any;
+            try { await fs.rmdir(nonempty); } catch (e) { err = e; }
+            expect(['ENOTEMPTY', 'EEXIST']).toContain(err.code);
+          } finally {
+            await fs.rm(root, { recursive: true, force: true });
+          }
+        });
+
+        test('URL.searchParams mutations synchronize to url.search and url.href', () => {
+          const u = new URL('https://example.com/auth?foo=1');
+          u.searchParams.set('response_type', 'code');
+          u.searchParams.append('code_challenge_method', 'S256');
+          expect(u.search).toContain('response_type=code');
+          expect(u.href).toContain('code_challenge_method=S256');
+          u.searchParams.delete('foo');
+          expect(u.href.includes('foo=')).toBe(false);
+        });
+    ")], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
+}

@@ -111,7 +111,7 @@
     },
     unlink(path) { return __fs_rm(pathOf(path), false, false); },
     rmdir(path, options) {
-      return __fs_rm(pathOf(path), !!(options && options.recursive), false);
+      return __fs_rmdir(pathOf(path), !!(options && options.recursive));
     },
     rename(from, to) { return __fs_rename(pathOf(from), pathOf(to)); },
     copyFile(from, to) { return __fs_copy(pathOf(from), pathOf(to)); },
@@ -133,10 +133,18 @@
       }
       throw new Error('mkdtemp: could not find a free name for ' + prefix);
     },
-    async chmod(path, mode) { __fs_chmod_sync(pathOf(path), (typeof mode === 'number' ? mode : parseInt(mode, 8)).toString(8)); },
-    async symlink(target, path) { __fs_symlink_sync(String(target), pathOf(path)); },
-    async readlink(path) { return __fs_readlink_sync(pathOf(path)); },
-    async link(existing, path) { __fs_link_sync(pathOf(existing), pathOf(path)); },
+    async chmod(path, mode) {
+      try { __fs_chmod_sync(pathOf(path), (typeof mode === 'number' ? mode : parseInt(mode, 8)).toString(8)); } catch (error) { throw coded(error); }
+    },
+    async symlink(target, path) {
+      try { __fs_symlink_sync(String(target), pathOf(path)); } catch (error) { throw coded(error); }
+    },
+    async readlink(path) {
+      try { return __fs_readlink_sync(pathOf(path)); } catch (error) { throw coded(error); }
+    },
+    async link(existing, path) {
+      try { __fs_link_sync(pathOf(existing), pathOf(path)); } catch (error) { throw coded(error); }
+    },
     // cp: a tree copy, walked here because Node's cp is a walk too. options are accepted for
     // shape; the behaviour is the default one (an existing target is overwritten, symlinks are
     // copied as links, not followed).

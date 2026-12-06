@@ -158,6 +158,31 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .context()
             .define_function(
                 &global,
+                "__fs_rmdir",
+                2,
+                move |scope: &mut Scope<'_>, path: String, recursive: bool| {
+                    start(scope, &pending, async move {
+                        let target = PathBuf::from(&path);
+                        let outcome = if recursive {
+                            smol::fs::remove_dir_all(&target).await
+                        } else {
+                            smol::fs::remove_dir(&target).await
+                        };
+                        outcome
+                            .map(|()| Payload::Bytes(Vec::new()))
+                            .map_err(|error| describe(&error))
+                    })
+                },
+            )
+            .map_err(|error| format!("__fs_rmdir: {error}"))?;
+    }
+
+    {
+        let pending = pending.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
                 "__fs_rename",
                 2,
                 move |scope: &mut Scope<'_>, from: String, to: String| {
@@ -993,8 +1018,8 @@ fn settle(context: &mut Context, capability: PromiseCapability, reply: Reply) {
             let _ = capability.resolve(context, value);
         }
         Err(message) => {
-            let (code, text) = split_code(&message);
-            let value = match context.new_native_error(NativeErrorKind::Internal, &text) {
+            let (code, _) = split_code(&message);
+            let value = match context.new_native_error(NativeErrorKind::Internal, &message) {
                 Ok(Value::Object(object)) => label(context, object, code),
                 Ok(other) => other,
                 Err(_) => Value::Undefined,
@@ -1043,15 +1068,68 @@ fn text_value(value: &str) -> Value {
 }
 
 fn describe(error: &std::io::Error) -> String {
-    let code = match error.kind() {
-        std::io::ErrorKind::NotFound => "ENOENT",
-        std::io::ErrorKind::PermissionDenied => "EACCES",
-        std::io::ErrorKind::AlreadyExists => "EEXIST",
-        std::io::ErrorKind::InvalidInput => "EINVAL",
-        std::io::ErrorKind::UnexpectedEof => "EOF",
-        _ => "EIO",
+    match error.kind() {
+        std::io::ErrorKind::NotFound => format!("ENOENT: no such file or directory, {error}"),
+        std::io::ErrorKind::PermissionDenied => format!("EACCES: permission denied, {error}"),
+        std::io::ErrorKind::AlreadyExists => format!("EEXIST: file already exists, {error}"),
+        std::io::ErrorKind::InvalidInput => format!("EINVAL: invalid argument, {error}"),
+        std::io::ErrorKind::UnexpectedEof => format!("EOF: unexpected end of file, {error}"),
+        std::io::ErrorKind::DirectoryNotEmpty => format!("ENOTEMPTY: directory not empty, {error}"),
+        std::io::ErrorKind::IsADirectory => format!("EISDIR: illegal operation on a directory, {error}"),
+        std::io::ErrorKind::NotADirectory => format!("ENOTDIR: not a directory, {error}"),
+        _ => {
+            let code = os_error_code(error.raw_os_error());
+            format!("{code}: {error}")
+        }
+    }
+}
+
+fn os_error_code(raw: Option<i32>) -> &'static str {
+    let Some(errno) = raw else {
+        return "EIO";
     };
-    format!("{code}: {error}")
+    #[cfg(unix)]
+    {
+        match errno {
+            libc::ENOENT => "ENOENT",
+            libc::EEXIST => "EEXIST",
+            libc::EACCES => "EACCES",
+            libc::EPERM => "EPERM",
+            libc::ENOTEMPTY => "ENOTEMPTY",
+            libc::EISDIR => "EISDIR",
+            libc::ENOTDIR => "ENOTDIR",
+            libc::EINVAL => "EINVAL",
+            libc::EBUSY => "EBUSY",
+            libc::EXDEV => "EXDEV",
+            libc::ELOOP => "ELOOP",
+            libc::ENAMETOOLONG => "ENAMETOOLONG",
+            libc::ENOSPC => "ENOSPC",
+            libc::EROFS => "EROFS",
+            libc::EMFILE => "EMFILE",
+            _ => "EIO",
+        }
+    }
+    #[cfg(windows)]
+    {
+        match errno {
+            2 | 3 => "ENOENT",
+            5 => "EACCES",
+            17 => "EXDEV",
+            32 | 33 => "EBUSY",
+            80 | 183 => "EEXIST",
+            112 => "ENOSPC",
+            145 => "ENOTEMPTY",
+            161 => "EINVAL",
+            206 => "ENAMETOOLONG",
+            267 => "ENOTDIR",
+            _ => "EIO",
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = errno;
+        "EIO"
+    }
 }
 
 /// Everything Node's Stats carries, as the JSON the prelude turns into a Stats object.

@@ -284,8 +284,14 @@ impl Modules {
                 .map_err(|_| format!("{path}: the body is not UTF-8"))?;
             return self.load(path, path, &source);
         }
-        let source = std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}"))?;
-        self.load(path, path, &source)
+        let disk_path = if std::path::Path::new(path).is_file() {
+            path
+        } else {
+            crate::resolve::split_suffix(path).0
+        };
+        let source =
+            std::fs::read_to_string(disk_path).map_err(|error| format!("{path}: {error}"))?;
+        self.load(path, disk_path, &source)
     }
 
     pub fn get(&self, specifier: &str) -> Option<Rc<Module>> {
