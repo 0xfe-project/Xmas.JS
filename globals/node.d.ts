@@ -73,6 +73,12 @@ interface Buffer extends Uint8Array<ArrayBuffer> {
      * Only the one-argument form exists; Node's target/source range arguments are not supported.
      */
     compare(other: ArrayLike<number>): -1 | 0 | 1;
+    indexOf(value: string | number | Uint8Array, byteOffset?: number, encoding?: BufferEncoding): number;
+    indexOf(value: string, encoding: BufferEncoding): number;
+    lastIndexOf(value: string | number | Uint8Array, byteOffset?: number, encoding?: BufferEncoding): number;
+    lastIndexOf(value: string, encoding: BufferEncoding): number;
+    includes(value: string | number | Uint8Array, byteOffset?: number, encoding?: BufferEncoding): boolean;
+    includes(value: string, encoding: BufferEncoding): boolean;
 }
 
 interface BufferConstructor {
@@ -124,10 +130,10 @@ declare var Buffer: BufferConstructor;
 /**
  * Node's EventEmitter as Xmas.JS implements it (runtime/js/events.js).
  *
- * Present: `addListener`/`on`, `prependListener`, `once`, `removeListener`/`off`,
- * `removeAllListeners`, `emit`, `listeners`, `listenerCount`, `eventNames`.
- * Absent: `setMaxListeners` / `getMaxListeners` (no leak warning exists), `prependOnceListener`,
- * `rawListeners`, and the `newListener` / `removeListener` meta-events.
+ * Present: `addListener`/`on`, `prependListener`, `once`, `prependOnceListener`,
+ * `removeListener`/`off`, `removeAllListeners`, `setMaxListeners`, `getMaxListeners`,
+ * `emit`, `listeners`, `rawListeners`, `listenerCount`, `eventNames`.
+ * Absent: the `newListener` / `removeListener` meta-events.
  */
 interface EventEmitter {
     /** Appends `listener` for `eventName`. */
@@ -138,12 +144,18 @@ interface EventEmitter {
     prependListener(eventName: string | symbol, listener: (...args: any[]) => void): this;
     /** Adds a listener that removes itself before its first call. */
     once(eventName: string | symbol, listener: (...args: any[]) => void): this;
+    /** Prepends a one-time listener for `eventName`. */
+    prependOnceListener(eventName: string | symbol, listener: (...args: any[]) => void): this;
     /** Removes one registration of `listener` (or of a `once` wrapper around it). */
     removeListener(eventName: string | symbol, listener: (...args: any[]) => void): this;
     /** Alias of `removeListener`. */
     off(eventName: string | symbol, listener: (...args: any[]) => void): this;
     /** Removes every listener of `eventName`, or of every event when omitted. */
     removeAllListeners(eventName?: string | symbol): this;
+    /** Sets the per-instance max-listeners value (throws `RangeError` for negative or NaN). */
+    setMaxListeners(n: number): this;
+    /** Returns the per-instance max-listeners value or `EventEmitter.defaultMaxListeners`. */
+    getMaxListeners(): number;
     /**
      * Calls each listener of `eventName` synchronously with `args`; true when there was one.
      *
@@ -153,6 +165,8 @@ interface EventEmitter {
     emit(eventName: string | symbol, ...args: any[]): boolean;
     /** Copies of the listeners of `eventName` (a `once` listener is given unwrapped). */
     listeners(eventName: string | symbol): ((...args: any[]) => void)[];
+    /** Copies of the raw listener wrappers registered for `eventName`. */
+    rawListeners(eventName: string | symbol): ((...args: any[]) => void)[];
     /** How many listeners `eventName` has. */
     listenerCount(eventName: string | symbol): number;
     /** The event names that have (or had) a listener list. */

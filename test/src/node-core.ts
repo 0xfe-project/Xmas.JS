@@ -56,8 +56,12 @@ async function events(): Promise<void> {
 }
 const monitor: symbol = errorMonitor;
 const fns = getEventListeners(job, "done");
-// @ts-expect-error -- EventEmitter has no setMaxListeners instance method here
-job.setMaxListeners(20);
+const maxBefore: number = job.setMaxListeners(Infinity).getMaxListeners();
+job.prependOnceListener("done", (value: number) => void value);
+const raw = job.rawListeners("done");
+void [maxBefore, raw];
+// @ts-expect-error -- EventEmitter has no rawOnce helper
+job.rawOnce;
 
 // --- process --------------------------------------------------------------------------------
 const home: string | undefined = process.env.HOME;
