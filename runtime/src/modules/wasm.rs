@@ -19,6 +19,7 @@
 //! it free of engine calls and locks.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,7 +29,8 @@ use quickjs_oxide::engine::api::core::{
     Value,
 };
 use wnjr_core::{
-    Engine, Extern, ExternKind, Import, ImportKind, Instance, Module as WasmModule, WasmError,
+    Engine, Extern, ExternKind, Import, ImportKind, Instance, InstanceId, Module as WasmModule,
+    RefValue, RuntimeWorld, WasmError, WorldAccess,
 };
 
 use crate::driver::Driver;
@@ -57,20 +59,27 @@ thread_local! {
     static THROWN: RefCell<Option<RuntimeError>> = const { RefCell::new(None) };
 }
 
+struct ScopeGuard(Option<*mut Scope<'static>>);
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        RUNNING.with(|cell| {
+            cell.replace(self.0);
+        });
+    }
+}
+
 /// Run `body` with `scope` as the one imports call back through.
 ///
-/// The lifetime is erased for the length of the call and restored by this
-/// function, which is the only place the pointer is made.
+/// The lifetime is erased for the length of the call and restored when the guard drops,
+/// which is the only place the pointer is made.
 fn with_scope<T>(scope: &mut Scope<'_>, body: impl FnOnce() -> T) -> T {
     let previous = RUNNING.with(|cell| {
         let pointer: *mut Scope<'static> = unsafe { std::mem::transmute(&mut *scope) };
         cell.replace(Some(pointer))
     });
-    let result = body();
-    RUNNING.with(|cell| {
-        cell.replace(previous);
-    });
-    result
+    let _guard = ScopeGuard(previous);
+    body()
 }
 
 /// The exception the last import threw, if the run ended because of one.
@@ -96,26 +105,72 @@ fn running_scope<T>(body: impl FnOnce(&mut Scope<'_>) -> T) -> Option<T> {
 /// The page size of a wasm linear memory, fixed by the spec.
 const PAGE_SIZE: usize = 65_536;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ValKind {
+    I32,
+    I64,
+    F32,
+    F64,
+    Other,
+}
+
+impl ValKind {
+    fn from_byte(byte: u8) -> Self {
+        match byte {
+            0x7f => Self::I32,
+            0x7e => Self::I64,
+            0x7d => Self::F32,
+            0x7c => Self::F64,
+            _ => Self::Other,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct FuncSig {
+    params: Vec<ValKind>,
+    results: Vec<ValKind>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct ModuleSignatures {
+    func_types: Vec<Option<FuncSig>>,
+    import_funcs: HashMap<(String, String), FuncSig>,
+    export_funcs: HashMap<String, (usize, Option<FuncSig>)>,
+}
+
 /// One compiled module. WNJR's Module is Clone, so an embedding that instantiates
 /// the same module twice shares this slot.
 pub(crate) struct ModuleSlot {
     module: WasmModule,
+    signatures: ModuleSignatures,
 }
 
-/// One instantiated module, plus the slots of the memories it exports.
+/// One instantiated module, plus the slots of the memories it exports and function signatures.
+///
+/// Backed by a `RuntimeWorld` + `WorldAccess` handle so host callbacks invoked during a wasm call
+/// can re-enter exports or table funcrefs without aliasing an outer mutable borrow.
 pub(crate) struct InstanceSlot {
-    instance: RefCell<Instance>,
+    world: RuntimeWorld,
+    id: InstanceId,
+    access: WorldAccess,
     memories: RefCell<Vec<Rc<MemorySlot>>>,
+    signatures: ModuleSignatures,
+    func_refs: HashMap<RefValue, (usize, Option<FuncSig>)>,
 }
 
 impl InstanceSlot {
+    fn instance(&self) -> Option<&Instance> {
+        self.world.instance(self.id)
+    }
+
     /// The slot for one memory this instance exports, made once and shared.
     fn memory(self: &Rc<Self>, name: &str) -> Option<Rc<MemorySlot>> {
         let mut memories = self.memories.borrow_mut();
         if let Some(slot) = memories.iter().find(|slot| slot.name == name) {
             return Some(Rc::clone(slot));
         }
-        let handle = self.instance.borrow().memory_handle(name).ok().flatten()?;
+        let handle = self.instance()?.memory_handle(name).ok().flatten()?;
         let slot = MemorySlot::new(name.to_string(), handle);
         memories.push(Rc::clone(&slot));
         Some(slot)
@@ -247,10 +302,10 @@ fn export_of(
     instance: &Rc<InstanceSlot>,
     name: &str,
 ) -> Result<Option<Extern>, RuntimeError> {
-    instance
-        .instance
-        .borrow()
-        .get_export(name)
+    let inst = instance.instance().ok_or_else(|| {
+        wasm_error(scope, "RuntimeError", "instantiated module missing from runtime world")
+    })?;
+    inst.get_export(name)
         .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))
 }
 
@@ -358,8 +413,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 type_error(scope, "expected a BufferSource of WebAssembly bytes")
             })?;
             let module = WasmModule::new("", &bytes).map_err(|error| compile_error(scope, error))?;
+            let signatures = parse_module_signatures(&bytes);
             let prototype = prototype_of(scope, "Module")?;
-            let slot = Slot::Module(Rc::new(ModuleSlot { module }));
+            let slot = Slot::Module(Rc::new(ModuleSlot { module, signatures }));
             Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
         })
         .map_err(|error| format!("__wasm_compile: {error}"))?;
@@ -382,13 +438,33 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     ))
                 }
             };
-            let imports = imports_from(scope, &import_object, &slot.module)?;
+            let imports = imports_from(scope, &import_object, &slot.module, &slot.signatures)?;
             let engine = Engine::with_defaults();
-            let instance = Instance::from_module(&engine, slot.module.clone(), &imports)
-                .map_err(|error| link_error(scope, &error.to_string()))?;
+            let mut world = RuntimeWorld::new();
+            let access = world.handle();
+            let id = with_scope(scope, || world.instantiate(&engine, slot.module.clone(), &imports))
+                .map_err(|error| match take_thrown() {
+                    Some(thrown) => thrown,
+                    None => link_error(scope, &error.into_parts().1.to_string()),
+                })?;
+            let inst = world.instance(id).ok_or_else(|| {
+                link_error(scope, "instantiated module missing from runtime world")
+            })?;
+            let mut func_refs = HashMap::new();
+            for (index, sig) in slot.signatures.func_types.iter().enumerate() {
+                if let Some(func) = inst.get_func_by_index(index)
+                    && let wnjr_core::Value::Ref(reference, _) = func.to_value()
+                {
+                    func_refs.insert(reference, (index, sig.clone()));
+                }
+            }
             let slot = Slot::Instance(Rc::new(InstanceSlot {
-                instance: RefCell::new(instance),
+                world,
+                id,
+                access,
                 memories: RefCell::new(Vec::new()),
+                signatures: slot.signatures.clone(),
+                func_refs,
             }));
             let prototype = prototype_of(scope, "Instance")?;
             Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
@@ -407,11 +483,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 return Err(type_error(scope, "expected an export name"));
             };
             let name = name.to_utf8_lossy();
+            let Some((func_idx, sig)) = slot.signatures.export_funcs.get(name.as_str()) else {
+                return Err(wasm_error(
+                    scope,
+                    "RuntimeError",
+                    &format!("unknown export {name:?}"),
+                ));
+            };
             let args = scope.arg(2);
-            let args = to_wasm_args(scope, &args)?;
-            let outcome = with_scope(scope, || {
-                slot.instance.borrow_mut().invoke(&name, &args)
-            });
+            let args = match sig.as_ref() {
+                Some(sig) => to_wasm_args_typed(scope, &args, &sig.params)?,
+                None => to_wasm_args(scope, &args)?,
+            };
+            let outcome = with_scope(scope, || slot.access.invoke(slot.id, *func_idx, &args));
             let results = match outcome {
                 Ok(results) => results,
                 // An import threw: the exception is the answer, not the trap that carried it
@@ -421,14 +505,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     None => return Err(wasm_error(scope, "RuntimeError", &error.to_string())),
                 },
             };
-            match results.len() {
-                0 => Ok(Value::Undefined),
-                1 => from_wasm_value(scope, &results[0]),
-                _ => Err(type_error(
-                    scope,
-                    "multi-value results are not supported yet",
-                )),
-            }
+            from_wasm_results(scope, &results)
         })
         .map_err(|error| format!("__wasm_call: {error}"))?;
 
@@ -734,7 +811,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             if slot.export.is_mutable() != Some(true) {
                 return Err(type_error(scope, "this global is not mutable"));
             }
-            let incoming = to_wasm_value(scope, incoming, 0)?;
+            let incoming = match slot.export.global_value() {
+                Some(wnjr_core::Value::I32(_)) => to_wasm_typed(scope, incoming, ValKind::I32)?,
+                Some(wnjr_core::Value::I64(_)) => to_wasm_typed(scope, incoming, ValKind::I64)?,
+                Some(wnjr_core::Value::F32(_)) => to_wasm_typed(scope, incoming, ValKind::F32)?,
+                Some(wnjr_core::Value::F64(_)) => to_wasm_typed(scope, incoming, ValKind::F64)?,
+                _ => to_wasm_value(scope, incoming, 0)?,
+            };
             slot.export
                 .set_global_value(incoming)
                 .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
@@ -753,29 +836,34 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 return Err(type_error(scope, "expected a function reference"));
             };
             let args = scope.arg(1);
-            let args = to_wasm_args(scope, &args)?;
-            let mut results = Vec::new();
-            with_scope(scope, || {
-                let mut instance = reference.instance.instance.borrow_mut();
-                let func = instance
-                    .func_from_value(&reference.value)
-                    .ok_or_else(|| WasmError::invalid("the reference is not callable"))?;
-                let (_, arity) = func.arity();
-                let mut out = vec![wnjr_core::Value::Unknown; arity];
-                instance.call(&func, &args, &mut out)?;
-                Ok::<_, WasmError>(out)
-            })
-            .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?
-            .into_iter()
-            .for_each(|value| results.push(value));
-            match results.len() {
-                0 => Ok(Value::Undefined),
-                1 => from_wasm_value(scope, &results[0]),
-                _ => Err(type_error(
+            let Some(&(func_idx, ref sig)) = (match &reference.value {
+                wnjr_core::Value::Ref(rv, _) => reference.instance.func_refs.get(rv),
+                _ => None,
+            }) else {
+                return Err(wasm_error(
                     scope,
-                    "multi-value results are not supported yet",
-                )),
-            }
+                    "RuntimeError",
+                    "the reference is not callable",
+                ));
+            };
+            let args = match sig.as_ref() {
+                Some(sig) => to_wasm_args_typed(scope, &args, &sig.params)?,
+                None => to_wasm_args(scope, &args)?,
+            };
+            let outcome = with_scope(scope, || {
+                reference
+                    .instance
+                    .access
+                    .invoke(reference.instance.id, func_idx, &args)
+            });
+            let results = match outcome {
+                Ok(out) => out,
+                Err(error) => match take_thrown() {
+                    Some(thrown) => return Err(thrown),
+                    None => return Err(wasm_error(scope, "RuntimeError", &error.to_string())),
+                },
+            };
+            from_wasm_results(scope, &results)
         })
         .map_err(|error| format!("__wasm_ref_call: {error}"))?;
 
@@ -786,9 +874,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             let Slot::Instance(slot) = want(scope, &value, "Instance")? else {
                 return Err(type_error(scope, "expected a WebAssembly.Instance"));
             };
-            let names = slot
-                .instance
-                .borrow()
+            let inst = slot.instance().ok_or_else(|| {
+                wasm_error(scope, "RuntimeError", "instantiated module missing from runtime world")
+            })?;
+            let names = inst
                 .exports()
                 .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
             let mut pairs = Vec::with_capacity(names.len());
@@ -857,6 +946,7 @@ fn imports_from(
     scope: &mut Scope<'_>,
     import_object: &Value,
     module: &WasmModule,
+    signatures: &ModuleSignatures,
 ) -> Result<Vec<Import>, RuntimeError> {
     let Value::Object(object) = import_object else {
         return Err(type_error(scope, "expected an import object"));
@@ -892,12 +982,17 @@ fn imports_from(
                 };
                 let module_name = decl.module.to_string();
                 let field = decl.name.to_string();
+                let expected_results = signatures
+                    .import_funcs
+                    .get(&(module_name.clone(), field.clone()))
+                    .map(|sig| sig.results.clone())
+                    .unwrap_or_default();
                 imports.push(Import::func(&module_name, &field, move |_caller, args, results| {
                     // A trap carries only a fixed message, so the JS exception itself is parked
                     // for the host function that started this run to pick up afterwards.
-                    let Some(outcome) =
-                        running_scope(|scope| call_imported(scope, &callable, args))
-                    else {
+                    let Some(outcome) = running_scope(|scope| {
+                        call_imported(scope, &callable, args, &expected_results)
+                    }) else {
                         return Err(WasmError::trap("an import was called outside a wasm run"));
                     };
                     match outcome {
@@ -940,16 +1035,28 @@ fn call_imported(
     scope: &mut Scope<'_>,
     callable: &CallableRef,
     args: &[wnjr_core::Value],
+    expected_results: &[ValKind],
 ) -> Result<Vec<wnjr_core::Value>, RuntimeError> {
     let mut js_args = Vec::with_capacity(args.len());
     for value in args {
         js_args.push(from_wasm_value(scope, value)?);
     }
     let result = scope.call(callable, Value::Undefined, &js_args)?;
-    if matches!(result, Value::Undefined) {
-        return Ok(Vec::new());
+    match expected_results.len() {
+        0 => Ok(Vec::new()),
+        1 => Ok(vec![to_wasm_typed(scope, result, expected_results[0])?]),
+        count => {
+            let Value::Object(array) = &result else {
+                return Err(type_error(scope, "expected an iterable result array"));
+            };
+            let mut out = Vec::with_capacity(count);
+            for (index, &kind) in expected_results.iter().enumerate() {
+                let item = scope.get_property(array, &PropertyKey::index(index as u32))?;
+                out.push(to_wasm_typed(scope, item, kind)?);
+            }
+            Ok(out)
+        }
     }
-    Ok(vec![to_wasm_value(scope, result, 0)?])
 }
 
 fn key_of(text: &str) -> Result<PropertyKey, RuntimeError> {
@@ -975,6 +1082,137 @@ fn pairs_to_array(scope: &mut Scope<'_>, pairs: &[(String, &str)]) -> Result<Val
 /// An i32 is a JS number, an i64 is a BigInt, and the floats are numbers. The
 /// engine sees no other kind from JS: a reference needs a table and a function
 /// reference needs a closure, and neither is in this version.
+/// Convert only the JS arguments declared by the WASM signature; extra arguments are ignored
+/// and omitted arguments become `undefined` (spec-compliant ToWebAssemblyValue semantics).
+fn to_wasm_args_typed(
+    scope: &mut Scope<'_>,
+    args: &Value,
+    params: &[ValKind],
+) -> Result<Vec<wnjr_core::Value>, RuntimeError> {
+    let Value::Object(array) = args else {
+        return Err(type_error(scope, "expected an array of arguments"));
+    };
+    let mut values = Vec::with_capacity(params.len());
+    for (index, &kind) in params.iter().enumerate() {
+        let value = scope.get_property(array, &PropertyKey::index(index as u32))?;
+        values.push(to_wasm_typed(scope, value, kind)?);
+    }
+    Ok(values)
+}
+
+fn to_wasm_typed(
+    scope: &mut Scope<'_>,
+    value: Value,
+    kind: ValKind,
+) -> Result<wnjr_core::Value, RuntimeError> {
+    match kind {
+        ValKind::I32 => Ok(wnjr_core::Value::I32(f64_to_i32(js_to_f64(scope, value)?))),
+        ValKind::I64 => Ok(wnjr_core::Value::I64(js_to_i64(scope, value)?)),
+        ValKind::F32 => Ok(wnjr_core::Value::F32(js_to_f64(scope, value)? as f32)),
+        ValKind::F64 => Ok(wnjr_core::Value::F64(js_to_f64(scope, value)?)),
+        ValKind::Other => to_wasm_value(scope, value, 0),
+    }
+}
+
+fn js_to_f64(scope: &mut Scope<'_>, value: Value) -> Result<f64, RuntimeError> {
+    match value {
+        Value::Int(number) => Ok(f64::from(number)),
+        Value::Float(number) => Ok(number),
+        Value::Bool(flag) => Ok(if flag { 1.0 } else { 0.0 }),
+        Value::Null => Ok(0.0),
+        Value::Undefined => Ok(f64::NAN),
+        Value::BigInt(_) => Err(type_error(
+            scope,
+            "Cannot convert a BigInt value to a number",
+        )),
+        other => {
+            let helper = global_helper(scope, "__wasm_to_number")?;
+            match scope.call(&helper, Value::Undefined, &[other])? {
+                Value::Int(number) => Ok(f64::from(number)),
+                Value::Float(number) => Ok(number),
+                _ => Ok(f64::NAN),
+            }
+        }
+    }
+}
+
+fn js_to_i64(scope: &mut Scope<'_>, value: Value) -> Result<i64, RuntimeError> {
+    match value {
+        Value::BigInt(ref bi) => {
+            if let Some(exact) = bi.as_i64() {
+                return Ok(exact);
+            }
+            let wrapped = bi
+                .as_int_n(64)
+                .map_err(|e| type_error(scope, &format!("BigInt conversion failed: {e}")))?;
+            wrapped
+                .as_i64()
+                .ok_or_else(|| type_error(scope, "BigInt out of i64 range"))
+        }
+        Value::Int(_) | Value::Float(_) | Value::Null | Value::Undefined => Err(type_error(
+            scope,
+            "Cannot convert non-BigInt number/null/undefined to an i64 WebAssembly value",
+        )),
+        other => {
+            let helper = global_helper(scope, "__wasm_to_i64")?;
+            let wrapped = scope.call(&helper, Value::Undefined, &[other])?;
+            let Value::BigInt(bi) = wrapped else {
+                return Err(type_error(scope, "Cannot convert value to a BigInt"));
+            };
+            bi.as_i64()
+                .ok_or_else(|| type_error(scope, "BigInt conversion failed"))
+        }
+    }
+}
+
+fn global_helper(scope: &mut Scope<'_>, name: &str) -> Result<CallableRef, RuntimeError> {
+    let global = scope.global_object()?;
+    let key = key_of(name)?;
+    let Value::Object(object) = scope.get_property(&global, &key)? else {
+        return Err(scope.throw_error(
+            NativeErrorKind::Internal,
+            &format!("{name} is not installed"),
+        ));
+    };
+    scope.as_callable(&object)?.ok_or_else(|| {
+        scope.throw_error(
+            NativeErrorKind::Internal,
+            &format!("{name} is not callable"),
+        )
+    })
+}
+
+fn f64_to_i32(number: f64) -> i32 {
+    if !number.is_finite() || number == 0.0 {
+        return 0;
+    }
+    const TWO32: f64 = 4_294_967_296.0;
+    let wrapped = number.trunc().rem_euclid(TWO32);
+    if wrapped >= TWO32 {
+        0
+    } else {
+        (wrapped as u32) as i32
+    }
+}
+
+fn from_wasm_results(
+    scope: &mut Scope<'_>,
+    results: &[wnjr_core::Value],
+) -> Result<Value, RuntimeError> {
+    match results.len() {
+        0 => Ok(Value::Undefined),
+        1 => from_wasm_value(scope, &results[0]),
+        _ => {
+            let array = scope.new_array()?;
+            for (index, item) in results.iter().enumerate() {
+                let value = from_wasm_value(scope, item)?;
+                scope.set_property(&array, &PropertyKey::index(index as u32), value)?;
+            }
+            Ok(Value::Object(array))
+        }
+    }
+}
+
 fn to_wasm_args(scope: &mut Scope<'_>, args: &Value) -> Result<Vec<wnjr_core::Value>, RuntimeError> {
     let Value::Object(array) = args else {
         return Err(type_error(scope, "expected an array of arguments"));
@@ -1057,4 +1295,244 @@ fn prototype_of(scope: &mut Scope<'_>, name: &str) -> Result<ObjectRef, RuntimeE
         ));
     };
     Ok(prototype)
+}
+
+/// Parse the WASM module's binary sections (Type, Import, Function, Export) to extract
+/// exact parameter and result types for imported, exported, and table-indexed functions.
+fn parse_module_signatures(bytes: &[u8]) -> ModuleSignatures {
+    let mut out = ModuleSignatures::default();
+    if bytes.len() < 8 || &bytes[..4] != b"\0asm" || &bytes[4..8] != b"\x01\0\0\0" {
+        return out;
+    }
+    let mut reader = WasmReader::new(&bytes[8..]);
+    let mut types: Vec<Option<FuncSig>> = Vec::new();
+
+    while !reader.is_empty() {
+        let Some(section_id) = reader.read_byte() else {
+            break;
+        };
+        let Some(section_len) = reader.read_u32() else {
+            break;
+        };
+        let Some(section_bytes) = reader.read_bytes(section_len as usize) else {
+            break;
+        };
+        let mut section = WasmReader::new(section_bytes);
+        match section_id {
+            1 => {
+                let Some(count) = section.read_u32() else {
+                    continue;
+                };
+                for _ in 0..count {
+                    let Some(form) = section.read_byte() else {
+                        break;
+                    };
+                    if form != 0x60 {
+                        types.push(None);
+                        break;
+                    }
+                    let Some(param_count) = section.read_u32() else {
+                        break;
+                    };
+                    let mut params = Vec::with_capacity((param_count as usize).min(256));
+                    for _ in 0..param_count {
+                        let Some(kind) = section.read_valtype() else {
+                            break;
+                        };
+                        params.push(kind);
+                    }
+                    let Some(result_count) = section.read_u32() else {
+                        break;
+                    };
+                    let mut results = Vec::with_capacity((result_count as usize).min(64));
+                    for _ in 0..result_count {
+                        let Some(kind) = section.read_valtype() else {
+                            break;
+                        };
+                        results.push(kind);
+                    }
+                    types.push(Some(FuncSig { params, results }));
+                }
+            }
+            2 => {
+                let Some(count) = section.read_u32() else {
+                    continue;
+                };
+                for _ in 0..count {
+                    let Some(module_name) = section.read_name() else {
+                        break;
+                    };
+                    let Some(field_name) = section.read_name() else {
+                        break;
+                    };
+                    let Some(kind) = section.read_byte() else {
+                        break;
+                    };
+                    match kind {
+                        0x00 => {
+                            let Some(type_idx) = section.read_u32() else {
+                                break;
+                            };
+                            let sig = types.get(type_idx as usize).cloned().flatten();
+                            if let Some(ref s) = sig {
+                                out.import_funcs.insert((module_name, field_name), s.clone());
+                            }
+                            out.func_types.push(sig);
+                        }
+                        0x01 => {
+                            if section.read_valtype().is_none() || !section.skip_limits() {
+                                break;
+                            }
+                        }
+                        0x02 => {
+                            if !section.skip_limits() {
+                                break;
+                            }
+                        }
+                        0x03 => {
+                            if section.read_valtype().is_none() || section.read_byte().is_none() {
+                                break;
+                            }
+                        }
+                        0x04 => {
+                            if section.read_byte().is_none() || section.read_u32().is_none() {
+                                break;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            3 => {
+                let Some(count) = section.read_u32() else {
+                    continue;
+                };
+                for _ in 0..count {
+                    let Some(type_idx) = section.read_u32() else {
+                        break;
+                    };
+                    let sig = types.get(type_idx as usize).cloned().flatten();
+                    out.func_types.push(sig);
+                }
+            }
+            7 => {
+                let Some(count) = section.read_u32() else {
+                    continue;
+                };
+                for _ in 0..count {
+                    let Some(name) = section.read_name() else {
+                        break;
+                    };
+                    let Some(kind) = section.read_byte() else {
+                        break;
+                    };
+                    let Some(index) = section.read_u32() else {
+                        break;
+                    };
+                    if kind == 0x00 {
+                        let idx = index as usize;
+                        let sig = out.func_types.get(idx).cloned().flatten();
+                        out.export_funcs.insert(name, (idx, sig));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+struct WasmReader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> WasmReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pos >= self.bytes.len()
+    }
+
+    fn read_byte(&mut self) -> Option<u8> {
+        let byte = *self.bytes.get(self.pos)?;
+        self.pos += 1;
+        Some(byte)
+    }
+
+    fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.pos.checked_add(len)?;
+        if end > self.bytes.len() {
+            return None;
+        }
+        let slice = &self.bytes[self.pos..end];
+        self.pos = end;
+        Some(slice)
+    }
+
+    fn read_u32(&mut self) -> Option<u32> {
+        let mut result: u32 = 0;
+        let mut shift = 0u32;
+        for _ in 0..5 {
+            let byte = self.read_byte()?;
+            result |= u32::from(byte & 0x7f).checked_shl(shift)?;
+            if byte & 0x80 == 0 {
+                return Some(result);
+            }
+            shift += 7;
+        }
+        None
+    }
+
+    fn skip_sleb(&mut self) -> Option<()> {
+        for _ in 0..5 {
+            let byte = self.read_byte()?;
+            if byte & 0x80 == 0 {
+                return Some(());
+            }
+        }
+        None
+    }
+
+    fn read_valtype(&mut self) -> Option<ValKind> {
+        let byte = self.read_byte()?;
+        if matches!(byte, 0x63 | 0x64) {
+            self.skip_sleb()?;
+            return Some(ValKind::Other);
+        }
+        Some(ValKind::from_byte(byte))
+    }
+
+    fn read_name(&mut self) -> Option<String> {
+        let len = self.read_u32()? as usize;
+        let bytes = self.read_bytes(len)?;
+        Some(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    fn skip_u64(&mut self) -> bool {
+        for _ in 0..10 {
+            let Some(byte) = self.read_byte() else {
+                return false;
+            };
+            if byte & 0x80 == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn skip_limits(&mut self) -> bool {
+        let Some(flags) = self.read_byte() else {
+            return false;
+        };
+        if !self.skip_u64() {
+            return false;
+        }
+        if (flags & 0x01) != 0 && !self.skip_u64() {
+            return false;
+        }
+        true
+    }
 }

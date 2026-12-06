@@ -554,3 +554,297 @@ fn a_vector_local_reads_as_zero_over_a_stale_frame_slot() {
     ));
     assert_eq!(answer, "0,0");
 }
+
+fn push_uleb(out: &mut Vec<u8>, mut value: u32) {
+    loop {
+        let byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+fn section(id: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 6);
+    out.push(id);
+    push_uleb(&mut out, payload.len() as u32);
+    out.extend_from_slice(payload);
+    out
+}
+
+fn wasm_module(sections: &[Vec<u8>]) -> Vec<u8> {
+    let mut bytes = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+    for s in sections {
+        bytes.extend_from_slice(s);
+    }
+    bytes
+}
+
+fn format_bytes(bytes: &[u8]) -> String {
+    format!("{bytes:?}")
+}
+
+#[test]
+fn i64_bigint_roundtrip_wrapping_and_type_errors() {
+    // Type 0: (i64, i64) -> i64; Func 0: add64; Export "add64" -> func 0
+    let types = section(1, &[1, 0x60, 2, 0x7e, 0x7e, 1, 0x7e]);
+    let funcs = section(3, &[1, 0]);
+    let mut export_payload = vec![1];
+    export_payload.push(5);
+    export_payload.extend_from_slice(b"add64");
+    export_payload.extend_from_slice(&[0x00, 0]);
+    let exports = section(7, &export_payload);
+    // Body: local.get 0, local.get 1, i64.add, end
+    let code = section(10, &[1, 7, 0, 0x20, 0, 0x20, 1, 0x7c, 0x0b]);
+    let bytes = format_bytes(&wasm_module(&[types, funcs, exports, code]));
+    let source = format!(
+        "(function () {{
+            var m = new WebAssembly.Module(new Uint8Array({bytes}));
+            var add64 = new WebAssembly.Instance(m).exports.add64;
+            var sum = add64(9007199254740993n, 5n);
+            var minWrap = add64((1n << 63n) - 1n, 1n);
+            var negOne = add64((1n << 64n) - 1n, 0n);
+            var numErr = '';
+            try {{ add64(1, 2n); }} catch (e) {{ numErr = e.name; }}
+            var undefErr = '';
+            try {{ add64(1n); }} catch (e) {{ undefErr = e.name; }}
+            return [sum, minWrap, negOne, typeof sum, numErr, undefErr].join(',');
+        }})()"
+    );
+    assert_eq!(
+        eval(&source),
+        "9007199254740998,-9223372036854775808,-1,bigint,TypeError,TypeError"
+    );
+}
+
+#[test]
+fn excess_args_are_ignored_and_coercions_and_table_and_globals_work() {
+    // Module with:
+    // Type 0: () -> ()
+    // Type 1: (i32, f32, f64) -> f64
+    // Type 2: (i64) -> i64
+    // Import env.cb: Type 2 ((i64) -> i64) [func 0]
+    // Defined funcs:
+    //   func 1 (Type 0): () -> () { nop }
+    //   func 2 (Type 1): (i32, f32, f64) -> f64 { local.get 0 (f64.convert_i32_s), local.get 1 (f64.promote_f32), f64.add, local.get 2, f64.add }
+    //   func 3 (Type 2): (i64) -> i64 { local.get 0, call 0 }
+    // Table 0: funcref min 1, elem[0] = func 3
+    // Global 0: mut i64 = 10n
+    // Exports: "zero": func 1, "mix": func 2, "via_import": func 3, "tbl": table 0, "g64": global 0
+    let types = section(
+        1,
+        &[
+            3, // 3 types
+            0x60, 0, 0, // type 0: () -> ()
+            0x60, 3, 0x7f, 0x7d, 0x7c, 1, 0x7c, // type 1: (i32, f32, f64) -> f64
+            0x60, 1, 0x7e, 1, 0x7e, // type 2: (i64) -> i64
+        ],
+    );
+    let mut import_p = vec![1];
+    import_p.push(3);
+    import_p.extend_from_slice(b"env");
+    import_p.push(2);
+    import_p.extend_from_slice(b"cb");
+    import_p.extend_from_slice(&[0x00, 2]); // func type 2
+    let imports = section(2, &import_p);
+    let funcs = section(3, &[3, 0, 1, 2]);
+    let tables = section(4, &[1, 0x70, 0x00, 1]); // 1 funcref table min 1
+    let globals = section(6, &[1, 0x7e, 0x01, 0x42, 10, 0x0b]); // 1 mut i64 = 10
+
+    let mut export_p = vec![5];
+    for (name, kind, idx) in [
+        ("zero", 0x00u8, 1u8),
+        ("mix", 0x00, 2),
+        ("via_import", 0x00, 3),
+        ("tbl", 0x01, 0),
+        ("g64", 0x03, 0),
+    ] {
+        export_p.push(name.len() as u8);
+        export_p.extend_from_slice(name.as_bytes());
+        export_p.push(kind);
+        export_p.push(idx);
+    }
+    let exports = section(7, &export_p);
+    let elems = section(9, &[1, 0, 0x41, 0, 0x0b, 1, 3]); // table 0 offset 0 -> [func 3]
+    // code bodies:
+    // body 0 (zero): [end]
+    // body 1 (mix): local.get 0, f64.convert_i32_s (0xb7), local.get 1, f64.promote_f32 (0xbb), f64.add (0xa0), local.get 2, f64.add (0xa0), end
+    // body 2 (via_import): local.get 0, call 0, end
+    let code = section(
+        10,
+        &[
+            3,
+            2, 0, 0x0b,
+            12, 0, 0x20, 0, 0xb7, 0x20, 1, 0xbb, 0xa0, 0x20, 2, 0xa0, 0x0b,
+            6, 0, 0x20, 0, 0x10, 0, 0x0b,
+        ],
+    );
+    let bytes = format_bytes(&wasm_module(&[types, imports, funcs, tables, globals, exports, elems, code]));
+    let source = format!(
+        "(function () {{
+            var m = new WebAssembly.Module(new Uint8Array({bytes}));
+            var seenImportArgs = [];
+            var i = new WebAssembly.Instance(m, {{
+                env: {{
+                    cb: function (x) {{
+                        seenImportArgs.push(x);
+                        return x + 1n;
+                    }}
+                }}
+            }});
+            // Excess non-numeric object arg on 0-arg export (yoga init pattern) must succeed
+            var z = i.exports.zero({{ asm: {{}} }});
+            var m1 = i.exports.mix(4294967297, 1.5, 2.25, {{ ignored: true }});
+            var mNan = i.exports.mix();
+            var imp = i.exports.via_import(100n);
+            var indirect = i.exports.tbl.get(0)(200n, {{ ignored: true }});
+            var biErr = '';
+            try {{ i.exports.mix(1n, 0, 0); }} catch (e) {{ biErr = e.name; }}
+            var gBefore = i.exports.g64.value;
+            i.exports.g64.value = -7n;
+            var gAfter = i.exports.g64.value;
+            return [z === undefined, m1, Number.isNaN(mNan), seenImportArgs.join('|'), imp, indirect, biErr, gBefore, gAfter].join(',');
+        }})()"
+    );
+    assert_eq!(eval(&source), "true,4.75,true,100|200,101,201,TypeError,10,-7");
+}
+
+#[test]
+fn reentrant_call_from_import_to_export_and_table_ref() {
+    // Type 0: (i32) -> i32
+    // Import: func 0 = env.measure : type 0
+    // Funcs: func 1 (compute: x * 2 + 1), func 2 (run: env.measure(x) + 10)
+    // Table 0: [func 1]
+    let types = section(1, &[1, 0x60, 1, 0x7f, 1, 0x7f]);
+    let mut import_p = vec![1, 3];
+    import_p.extend_from_slice(b"env");
+    import_p.push(7);
+    import_p.extend_from_slice(b"measure");
+    import_p.extend_from_slice(&[0x00, 0]);
+    let imports = section(2, &import_p);
+    let funcs = section(3, &[2, 0, 0]);
+    let tables = section(4, &[1, 0x70, 0x00, 1]);
+    let mut export_p = vec![3];
+    for (name, kind, idx) in [("compute", 0x00u8, 1u8), ("run", 0x00, 2), ("tbl", 0x01, 0)] {
+        export_p.push(name.len() as u8);
+        export_p.extend_from_slice(name.as_bytes());
+        export_p.push(kind);
+        export_p.push(idx);
+    }
+    let exports = section(7, &export_p);
+    let elems = section(9, &[1, 0, 0x41, 0, 0x0b, 1, 1]);
+    let code = section(
+        10,
+        &[
+            2,
+            10, 0, 0x20, 0, 0x41, 2, 0x6c, 0x41, 1, 0x6a, 0x0b,
+            9, 0, 0x20, 0, 0x10, 0, 0x41, 10, 0x6a, 0x0b,
+        ],
+    );
+    let bytes = format_bytes(&wasm_module(&[types, imports, funcs, tables, exports, elems, code]));
+    let source = format!(
+        "(function () {{
+            var m = new WebAssembly.Module(new Uint8Array({bytes}));
+            var instance;
+            var viaExport = 0;
+            var viaTable = 0;
+            var depth = 0;
+            instance = new WebAssembly.Instance(m, {{
+                env: {{
+                    measure: function (x) {{
+                        depth += 1;
+                        viaExport = instance.exports.compute(x);
+                        viaTable = instance.exports.tbl.get(0)(viaExport);
+                        if (depth === 1) {{
+                            viaTable = instance.exports.run(x);
+                        }}
+                        depth -= 1;
+                        return viaTable;
+                    }}
+                }}
+            }});
+            // x=5 -> compute(5)=11, tbl.get(0)(11)=23, nested run(5) triggers measure(5) again
+            // at depth=2 where tbl.get(0)(11)=23 so inner run(5)=33, outer run(5)=33+10=43.
+            var outer = instance.exports.run(5);
+            return [outer, viaExport, viaTable].join(',');
+        }})()"
+    );
+    assert_eq!(eval(&source), "43,11,33");
+}
+
+#[test]
+fn reentrant_import_throw_and_catch_preserves_js_errors() {
+    // Type 0: (i32) -> i32
+    // Imports: func 0 = env.outer, func 1 = env.inner
+    // Funcs: func 2 = call_inner(x), func 3 = call_outer(x)
+    // Table 0: [func 2]
+    let types = section(1, &[1, 0x60, 1, 0x7f, 1, 0x7f]);
+    let mut import_p = vec![2];
+    for field in ["outer", "inner"] {
+        import_p.push(3);
+        import_p.extend_from_slice(b"env");
+        import_p.push(field.len() as u8);
+        import_p.extend_from_slice(field.as_bytes());
+        import_p.extend_from_slice(&[0x00, 0]);
+    }
+    let imports = section(2, &import_p);
+    let funcs = section(3, &[2, 0, 0]);
+    let tables = section(4, &[1, 0x70, 0x00, 1]);
+    let mut export_p = vec![3];
+    for (name, kind, idx) in [("call_inner", 0x00u8, 2u8), ("call_outer", 0x00, 3), ("tbl", 0x01, 0)] {
+        export_p.push(name.len() as u8);
+        export_p.extend_from_slice(name.as_bytes());
+        export_p.push(kind);
+        export_p.push(idx);
+    }
+    let exports = section(7, &export_p);
+    let elems = section(9, &[1, 0, 0x41, 0, 0x0b, 1, 2]);
+    let code = section(
+        10,
+        &[
+            2,
+            6, 0, 0x20, 0, 0x10, 1, 0x0b,
+            6, 0, 0x20, 0, 0x10, 0, 0x0b,
+        ],
+    );
+    let bytes = format_bytes(&wasm_module(&[types, imports, funcs, tables, exports, elems, code]));
+    let source = format!(
+        "(function () {{
+            var m = new WebAssembly.Module(new Uint8Array({bytes}));
+            var mode = 'catch';
+            var caught = '';
+            var instance;
+            instance = new WebAssembly.Instance(m, {{
+                env: {{
+                    outer: function (x) {{
+                        if (mode === 'catch') {{
+                            try {{
+                                return instance.exports.tbl.get(0)(x);
+                            }} catch (e) {{
+                                caught = e.name + ':' + e.message;
+                                return 77;
+                            }}
+                        }}
+                        return instance.exports.call_inner(x);
+                    }},
+                    inner: function () {{
+                        throw new RangeError('inner boom');
+                    }}
+                }}
+            }});
+            var recovered = instance.exports.call_outer(1);
+            mode = 'rethrow';
+            var uncaught = '';
+            try {{
+                instance.exports.call_outer(1);
+            }} catch (e) {{
+                uncaught = e.name + ':' + e.message;
+            }}
+            return [recovered, caught, uncaught].join('|');
+        }})()"
+    );
+    assert_eq!(eval(&source), "77|RangeError:inner boom|RangeError:inner boom");
+}

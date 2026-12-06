@@ -451,5 +451,7 @@
 
   globalThis.WebAssembly = WebAssembly;
   globalThis.__wasm = { WebAssembly, default: WebAssembly, bytesOf, Module };
+  globalThis.__wasm_to_number = function (value) { return +value; };
+  globalThis.__wasm_to_i64 = function (value) { return BigInt.asIntN(64, value); };
 
 })();
