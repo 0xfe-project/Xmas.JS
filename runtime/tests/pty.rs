@@ -130,18 +130,23 @@ fn windows_conpty_runs_resizes_interrupts_and_closes() {
               const clean = () => stripAnsi(out);
               const diag = (step: string) => () =>
                 'step=' + step + ' clean=' + JSON.stringify(clean()) + ' raw=' + JSON.stringify(out) + ' exit=' + JSON.stringify(exitInfo);
-              pty.write("printf 'pty-%s\\n' ok\r\n");
+              await until(() => out.length > 0, diag('sh-ready'));
+              pty.write("printf 'pty-%s\\n' ok\n");
               await until(() => clean().includes('pty-ok'), diag('sh-hello'));
               pty.resize(100, 40);
-              await new Promise((r) => setTimeout(r, 200));
-              pty.write("stty size\r\n");
+              const resizeWait = Date.now() + 2000;
+              while (!out.includes('\x1b[8;40;100t') && Date.now() < resizeWait) {
+                await new Promise((r) => setTimeout(r, 25));
+              }
+              await new Promise((r) => setTimeout(r, 150));
+              pty.write("stty size\n");
               await until(() => clean().includes('40 100'), diag('sh-resize'));
-              pty.write("printf 'go-%s\\n' now; sleep 30\r\n");
+              pty.write("printf 'go-%s\\n' now; sleep 30\n");
               await until(() => clean().includes('go-now'), diag('sh-sleep'));
               await new Promise((r) => setTimeout(r, 1000));
               pty.write('\x03');
               await new Promise((r) => setTimeout(r, 300));
-              pty.write("printf 'after-%s\\n' int\r\n");
+              pty.write("printf 'after-%s\\n' int\n");
               await until(() => clean().includes('after-int'), diag('sh-ctrlc'));
               pty.kill();
               pty.close();
