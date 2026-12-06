@@ -2372,3 +2372,68 @@ fn event_emitter_max_listeners_and_prepend_once() {
         r#"[10,true,true,25,"RangeError","RangeError",2,["once:1","on:1","on:2"],0]"#,
     );
 }
+
+#[test]
+fn file_url_dynamic_import_and_query_cache_busting() {
+    let base = std::env::temp_dir().join(format!("xmas-file-url-{}", std::process::id()));
+    let dir = base.join("with space");
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("helper.ts");
+    let target = dir.join("mod.ts");
+    std::fs::write(&helper, "export const factor = 10;\n").unwrap();
+    std::fs::write(
+        &target,
+        "import { factor } from './helper.ts';\nexport const v: number = 1 * factor;\n",
+    )
+    .unwrap();
+    let file_url = format!(
+        "file://{}",
+        target.to_string_lossy().replace('\\', "/").replace(' ', "%20")
+    );
+    let url_literal = if file_url.starts_with("file:///") {
+        file_url
+    } else {
+        format!("file:///{}", file_url.strip_prefix("file://").unwrap())
+    };
+    let script = format!(
+        "(async () => {{
+            try {{
+                const a = await import({u1:?});
+                globalThis.first = String(a.v);
+            }} catch (e) {{
+                globalThis.first = 'ERR:' + (e && e.stack ? e.stack : String(e));
+            }}
+        }})();",
+        u1 = format!("{url_literal}?v=1"),
+    );
+    let mut h = Harness::with_modules();
+    h.eval(&script).unwrap();
+    idle(&mut h);
+    assert_eq!(h.expect_text("first"), "10");
+
+    std::fs::write(
+        &target,
+        "import { factor } from './helper.ts';\nexport const v: number = 2 * factor;\n",
+    )
+    .unwrap();
+    let script2 = format!(
+        "(async () => {{
+            try {{
+                const b = await import({u2:?});
+                const missing = await import({missing:?}).then(() => 'ok', (e) => e.message);
+                globalThis.second = String(b.v);
+                globalThis.missing = missing;
+            }} catch (e) {{
+                globalThis.second = 'ERR:' + String(e);
+                globalThis.missing = '';
+            }}
+        }})();",
+        u2 = format!("{url_literal}?v=2"),
+        missing = format!("{url_literal}.missing.ts?v=1"),
+    );
+    h.eval(&script2).unwrap();
+    idle(&mut h);
+    assert_eq!(h.expect_text("second"), "20");
+    assert!(h.expect_text("missing").contains("cannot find"));
+    let _ = std::fs::remove_dir_all(&base);
+}

@@ -84,6 +84,13 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
         return Ok(url);
     }
 
+    if specifier.starts_with("file:") {
+        let (path, suffix) = file_url_to_path(specifier)?;
+        return probe(&path, mode)
+            .map(|found| format!("{found}{suffix}"))
+            .ok_or_else(|| format!("cannot find '{specifier}' from {referrer}"));
+    }
+
     // A URL referrer joins URLs, not paths: './y.js' inside https://a/x.js is https://a/y.js. The
     // joining is url's, not string work -- '..' climbs, '?' replaces, and a root-relative path
     // keeps the origin.
@@ -100,12 +107,29 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
     if is_relative(specifier) {
         let base = directory(referrer);
         let candidate = base.join(specifier);
-        return probe(&candidate, mode)
-            .ok_or_else(|| format!("cannot find '{specifier}' from {referrer}"));
+        if let Some(found) = probe(&candidate, mode) {
+            return Ok(found);
+        }
+        let (clean, suffix) = split_suffix(specifier);
+        if !suffix.is_empty()
+            && let Some(found) = probe(&base.join(clean), mode)
+        {
+            return Ok(format!("{found}{suffix}"));
+        }
+        return Err(format!("cannot find '{specifier}' from {referrer}"));
     }
 
     if is_absolute(specifier) {
-        return probe(Path::new(specifier), mode).ok_or_else(|| format!("cannot find '{specifier}'"));
+        if let Some(found) = probe(Path::new(specifier), mode) {
+            return Ok(found);
+        }
+        let (clean, suffix) = split_suffix(specifier);
+        if !suffix.is_empty()
+            && let Some(found) = probe(Path::new(clean), mode)
+        {
+            return Ok(format!("{found}{suffix}"));
+        }
+        return Err(format!("cannot find '{specifier}'"));
     }
 
     // Bare: the package comes from the nearest node_modules, the way node walks up.
@@ -196,6 +220,41 @@ fn workspace_package(start: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Split any `?query` or `#fragment` suffix from a local module specifier or cached name,
+/// skipping any Windows verbatim prefix (`\\?\` or `//?/`).
+pub fn split_suffix(specifier: &str) -> (&str, &str) {
+    let start = if specifier.starts_with(r"\\?\") || specifier.starts_with("//?/") {
+        4
+    } else {
+        0
+    };
+    match specifier[start..].find(['?', '#']) {
+        Some(offset) => {
+            let index = start + offset;
+            (&specifier[..index], &specifier[index..])
+        }
+        None => (specifier, ""),
+    }
+}
+
+fn file_url_to_path(specifier: &str) -> Result<(PathBuf, String), String> {
+    let parsed = url::Url::parse(specifier)
+        .map_err(|error| format!("invalid file URL '{specifier}': {error}"))?;
+    let mut suffix = String::new();
+    if let Some(query) = parsed.query() {
+        suffix.push('?');
+        suffix.push_str(query);
+    }
+    if let Some(fragment) = parsed.fragment() {
+        suffix.push('#');
+        suffix.push_str(fragment);
+    }
+    let path = parsed
+        .to_file_path()
+        .map_err(|()| format!("cannot convert '{specifier}' to a local path"))?;
+    Ok((path, suffix))
+}
+
 /// Whether `name` is a URL this runtime fetches, rather than a path.
 pub fn is_remote(name: &str) -> bool {
     remote(name).is_some()
@@ -242,7 +301,23 @@ fn is_absolute(specifier: &str) -> bool {
 /// The directory a referrer's relative imports are relative to. A referrer that is only a name
 /// (a module installed under one) resolves against the working directory.
 fn directory(referrer: &str) -> PathBuf {
-    match Path::new(referrer).parent() {
+    let referrer = if Path::new(referrer).is_file() {
+        referrer
+    } else {
+        split_suffix(referrer).0
+    };
+    let path_buf;
+    let path = if referrer.starts_with("file:") {
+        if let Ok((parsed, _)) = file_url_to_path(referrer) {
+            path_buf = parsed;
+            path_buf.as_path()
+        } else {
+            Path::new(referrer)
+        }
+    } else {
+        Path::new(referrer)
+    };
+    match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
     }
@@ -635,5 +710,18 @@ mod tests {
         assert!(!is_absolute("./x.ts"));
         assert!(!is_relative("x.ts"));
         assert!(is_relative("../x.ts"));
+    }
+
+    #[test]
+    fn split_suffix_preserves_windows_verbatim_prefix() {
+        assert_eq!(
+            split_suffix(r"\\?\C:\a\b.ts?v=1"),
+            (r"\\?\C:\a\b.ts", "?v=1")
+        );
+        assert_eq!(split_suffix("//?/D:/a/x.ts"), ("//?/D:/a/x.ts", ""));
+        assert_eq!(
+            split_suffix("/tmp/mod.ts?v=1#hash"),
+            ("/tmp/mod.ts", "?v=1#hash")
+        );
     }
 }

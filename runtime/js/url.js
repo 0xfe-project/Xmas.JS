@@ -54,7 +54,7 @@
     *entries() { for (const pair of this._list) yield [pair[0], pair[1]]; }
     [Symbol.iterator]() { return this.entries(); }
     toString() { return this._list.map(([key, value]) => encode(key) + '=' + encode(value)).join('&'); }
-    _changed() { if (this._owner) this._owner._search = this.toString(); }
+    _changed() { if (this._owner) this._owner._set('search', this.toString()); }
   }
 
   const encode = (text) => encodeURIComponent(text).replace(/%20/g, '+').replace(/[!'()~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());
