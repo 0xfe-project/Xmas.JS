@@ -979,6 +979,7 @@ mod imp {
                 let shared = Arc::clone(&shared);
                 let drained = Arc::clone(&drained);
                 std::thread::spawn(move || {
+                    let proc_handle = proc_handle;
                     unsafe {
                         WaitForSingleObject(proc_handle.0, INFINITE);
                     }
