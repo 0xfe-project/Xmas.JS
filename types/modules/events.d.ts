@@ -54,9 +54,8 @@ declare module "node:events" {
     ): ((...args: any[]) => void)[];
 
     /**
-     * With no targets, sets `EventEmitter.defaultMaxListeners`. Has no effect in Xmas.JS: no
-     * listener-leak warning exists, and neither EventEmitter nor EventTarget has a
-     * `setMaxListeners` method for the targets to be told.
+     * With no targets, sets `EventEmitter.defaultMaxListeners`. With targets, calls
+     * `setMaxListeners(n)` on each one that exposes it. No listener-leak warning exists in Xmas.JS.
      */
     export function setMaxListeners(n?: number, ...eventTargets: (EventEmitter | EventTarget)[]): void;
 

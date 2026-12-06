@@ -6,16 +6,62 @@
 //! genuinely change cross the boundary: cwd, chdir, hrtime, memoryUsage, stdio
 //! writes and exit.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::io::{ErrorKind, Read};
 use std::rc::Rc;
 
+use futures_lite::future;
 use quickjs_oxide::engine::api::core::{Js, JsString, RuntimeError, Scope, Stream, Value};
 
 use crate::driver::Driver;
 use crate::host::env::Env;
-use crate::modules::{node_arch, node_platform, quote};
+use crate::host::pending::{self, Payload};
+use crate::modules::{bytes, node_arch, node_platform, quote};
 
 const PRELUDE: &str = include_str!("../../js/process.js");
+
+const STDIN_CHUNK: usize = 16 * 1024;
+const STDIN_BACKLOG: usize = 8;
+
+/// Lazily spawned OS stdin reader and cancellation handle for the current parked read.
+#[derive(Default)]
+struct StdinState {
+    rx: RefCell<Option<smol::channel::Receiver<Vec<u8>>>>,
+    cancel: RefCell<Option<smol::channel::Sender<()>>>,
+}
+
+impl StdinState {
+    fn receiver(&self) -> smol::channel::Receiver<Vec<u8>> {
+        if let Some(rx) = self.rx.borrow().as_ref() {
+            return rx.clone();
+        }
+        let (tx, rx) = smol::channel::bounded::<Vec<u8>>(STDIN_BACKLOG);
+        std::thread::spawn(move || {
+            let mut stdin = std::io::stdin();
+            let mut buf = vec![0u8; STDIN_CHUNK];
+            loop {
+                match stdin.read(&mut buf) {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        if smol::block_on(tx.send(buf[..n].to_vec())).is_err() {
+                            return;
+                        }
+                    }
+                    Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => return,
+                }
+            }
+        });
+        *self.rx.borrow_mut() = Some(rx.clone());
+        rx
+    }
+
+    fn stop(&self) {
+        if let Some(cancel) = self.cancel.borrow_mut().take() {
+            let _ = cancel.try_send(());
+        }
+    }
+}
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
     let global = driver
@@ -134,17 +180,73 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__process_write",
                 2,
-                move |_: &mut Scope<'_>, stream: String, body: String| {
+                move |scope: &mut Scope<'_>, stream: String, body: Value| -> Result<Value, RuntimeError> {
                     let stream = if stream == "stderr" {
                         Stream::Stderr
                     } else {
                         Stream::Stdout
                     };
-                    console.raw(stream, body.as_bytes());
-                    Ok::<Value, RuntimeError>(Value::Bool(true))
+                    match &body {
+                        Value::String(text) => {
+                            let utf8 = text.to_utf8_lossy();
+                            console.raw(stream, utf8.as_bytes());
+                        }
+                        _ => {
+                            let raw = bytes::take(scope, &body)?;
+                            console.raw(stream, &raw);
+                        }
+                    }
+                    Ok(Value::Bool(true))
                 },
             )
             .map_err(|error| format!("__process_write: {error}"))?;
+    }
+
+    let stdin_state = Rc::new(StdinState::default());
+    {
+        let stdin_state = Rc::clone(&stdin_state);
+        let pending = driver.host.pending.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__process_stdin_read",
+                0,
+                move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+                    let rx = stdin_state.receiver();
+                    let (cancel_tx, cancel_rx) = smol::channel::bounded::<()>(1);
+                    if let Some(prev) = stdin_state.cancel.borrow_mut().replace(cancel_tx) {
+                        let _ = prev.try_send(());
+                    }
+                    pending::start(scope, &pending, async move {
+                        future::or(
+                            async move {
+                                match rx.recv().await {
+                                    Ok(bytes) => Ok(Payload::Bytes(bytes)),
+                                    Err(_) => Ok(Payload::Text("eof".to_string())),
+                                }
+                            },
+                            async move {
+                                let _ = cancel_rx.recv().await;
+                                Ok(Payload::Text("paused".to_string()))
+                            },
+                        )
+                        .await
+                    })
+                },
+            )
+            .map_err(|error| format!("__process_stdin_read: {error}"))?;
+    }
+
+    {
+        let stdin_state = Rc::clone(&stdin_state);
+        driver
+            .context()
+            .define_function(&global, "__process_stdin_stop", 0, move |_: &mut Scope<'_>| {
+                stdin_state.stop();
+                Ok::<Value, RuntimeError>(Value::Undefined)
+            })
+            .map_err(|error| format!("__process_stdin_stop: {error}"))?;
     }
 
     {
@@ -300,6 +402,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "uptime",
         "memoryUsage",
         "exit",
+        "stdin",
         "stdout",
         "stderr",
         "on",

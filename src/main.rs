@@ -38,6 +38,10 @@ struct Cli {
     #[arg(long, global = true, alias = "cwd")]
     working_dir: Option<PathBuf>,
 
+    /// Load this module before the entry script or each test file, in order (repeatable)
+    #[arg(long, global = true, value_name = "FILE")]
+    preload: Vec<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -143,10 +147,6 @@ enum Commands {
         /// Only run tests whose full name matches this regular expression
         #[arg(short = 't', long)]
         test_name_pattern: Option<String>,
-
-        /// Load this module before each test file, in the same realm (repeatable)
-        #[arg(long, value_name = "FILE")]
-        preload: Vec<PathBuf>,
     },
 
 /// Compile a module into a standalone executable
@@ -187,12 +187,118 @@ enum Commands {
     },
 }
 
+struct EvalArgs {
+    working_dir: Option<PathBuf>,
+    preloads: Vec<PathBuf>,
+    code: String,
+    script_args: Vec<String>,
+}
+
+/// Detect `xmas -e <code> [args...]` / `--eval` before `Cli::parse()` so flags inside `args`
+/// (e.g. `--env-prefix` or `--` forwarded to `process.argv`) are never swallowed by clap.
+fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
+    let mut args = std::env::args_os().skip(1).peekable();
+    let mut working_dir: Option<PathBuf> = None;
+    let mut preloads: Vec<PathBuf> = Vec::new();
+    while let Some(arg) = args.peek() {
+        let text = arg.to_str()?;
+        if text == "-e" || text == "--eval" {
+            args.next();
+            let code = match args.next() {
+                Some(value) => value.to_string_lossy().into_owned(),
+                None => return Some(Err("error: -e/--eval requires a script string".to_string())),
+            };
+            let mut script_args: Vec<String> =
+                args.map(|value| value.to_string_lossy().into_owned()).collect();
+            if script_args.first().is_some_and(|value| value == "--") {
+                script_args.remove(0);
+            }
+            return Some(Ok(EvalArgs {
+                working_dir,
+                preloads,
+                code,
+                script_args,
+            }));
+        }
+        if let Some(code) = text.strip_prefix("--eval=") {
+            let code = code.to_owned();
+            args.next();
+            let mut script_args: Vec<String> =
+                args.map(|value| value.to_string_lossy().into_owned()).collect();
+            if script_args.first().is_some_and(|value| value == "--") {
+                script_args.remove(0);
+            }
+            return Some(Ok(EvalArgs {
+                working_dir,
+                preloads,
+                code,
+                script_args,
+            }));
+        }
+        if text == "--working-dir" || text == "--cwd" {
+            args.next();
+            let dir = args.next()?;
+            working_dir = Some(PathBuf::from(dir));
+            continue;
+        }
+        if let Some(dir) = text
+            .strip_prefix("--working-dir=")
+            .or_else(|| text.strip_prefix("--cwd="))
+        {
+            let dir = dir.to_owned();
+            args.next();
+            working_dir = Some(PathBuf::from(dir));
+            continue;
+        }
+        if text == "--preload" {
+            args.next();
+            let file = args.next()?;
+            preloads.push(PathBuf::from(file));
+            continue;
+        }
+        if let Some(file) = text.strip_prefix("--preload=") {
+            preloads.push(PathBuf::from(file.to_owned()));
+            args.next();
+            continue;
+        }
+        if text == "-v" || text == "--verbose" || text == "--immutable" {
+            args.next();
+            continue;
+        }
+        return None;
+    }
+    None
+}
+
 fn main() -> anyhow::Result<()> {
     // If this binary carries an embedded app, extract and run it immediately
     if let Some(result) = xmas_runtime::pack::try_run_embedded() {
         return result.map_err(|e| anyhow::anyhow!(e));
     }
 
+    if let Some(eval) = parse_eval_args() {
+        let eval = match eval {
+            Ok(eval) => eval,
+            Err(message) => {
+                eprintln!("{message}");
+                std::process::exit(2);
+            }
+        };
+        if let Some(cwd) = &eval.working_dir {
+            std::env::set_current_dir(cwd)?;
+        }
+        return match xmas_runtime::entry::run_eval_with_preloads(
+            &eval.code,
+            &eval.preloads,
+            &eval.script_args,
+        ) {
+            Ok(()) => Ok(()),
+            Err(message) => {
+                eprintln!("error: {message}");
+                std::process::exit(1);
+            }
+        };
+    }
 
     let cli = Cli::parse();
 
@@ -230,7 +336,15 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("error: unrecognized subcommand or missing file '{}'", file.display());
                 std::process::exit(2);
             }
-            match xmas_runtime::entry::run_file(&file) {
+            let script_args: Vec<String> = words
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect();
+            match xmas_runtime::entry::run_file_with_preloads(
+                &file,
+                &cli.preload,
+                (!cli.preload.is_empty()).then_some(script_args.as_slice()),
+            ) {
                 Ok(()) => Ok(()),
                 Err(message) => {
                     eprintln!("error: {message}");
@@ -239,12 +353,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        Commands::Test { filters, timeout, bail, test_name_pattern, preload } => {
+        Commands::Test { filters, timeout, bail, test_name_pattern } => {
             let options = xmas_runtime::testrun::Options {
                 timeout_ms: timeout,
                 bail,
                 name_pattern: test_name_pattern,
-                preload,
+                preload: cli.preload,
             };
             let root = std::env::current_dir()?;
             if xmas_runtime::testrun::run(&root, &filters, &options) {

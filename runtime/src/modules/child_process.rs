@@ -15,7 +15,7 @@ use std::rc::Rc;
 use quickjs_oxide::engine::api::core::{RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
-use crate::host::exec::{self, Recipe, Running, Stdin};
+use crate::host::exec::{self, Recipe, Running, Stdin, StdioConfig, StreamMode};
 use crate::host::pending::{self, Payload};
 use crate::modules::buffer::base64_encode;
 use crate::modules::{bytes, throw};
@@ -132,18 +132,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     } else {
                         Recipe::Argv(&program, &arguments)
                     };
-                    // "inherit" sends the child's output to this process's own, which is what
-                    // a program that talks to the terminal needs; anything else is captured.
-                    let stdout = if stdio == "inherit" {
-                        exec::Stdout::Inherit
-                    } else {
-                        exec::Stdout::Pipe
-                    };
-                    let stdin = match stdio.as_str() {
-                        "inherit" | "ignore" => Stdin::Null,
-                        _ => Stdin::Pipe,
-                    };
-                    match exec::spawn_with_stdout(recipe, cwd, &env, stdin, stdout) {
+                    let stdio = parse_stdio(&stdio);
+                    match exec::spawn_with_stdio(recipe, cwd, &env, stdio) {
                         Ok(running) => {
                             // The pid goes back as the call's answer: Node's `child.pid` is set by
                             // the time spawn() returns, and callers use it on the next line.
@@ -404,6 +394,32 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     )?;
     super::define_name(driver, "child_process", exports.clone())?;
     super::define_name(driver, "node:child_process", exports)
+}
+
+/// Parse JS `"in,out,err"` (or single `"pipe"`/`"inherit"`/`"ignore"`) into per-descriptor config.
+fn parse_stdio(text: &str) -> StdioConfig {
+    let mut parts = text.split(',');
+    let first = parts.next().unwrap_or("pipe");
+    let second = parts.next();
+    let third = parts.next();
+    let (in_s, out_s, err_s) = match (second, third) {
+        (Some(o), Some(e)) => (first, o, e),
+        _ => (first, first, first),
+    };
+    let stream_mode = |s: &str| match s {
+        "inherit" => StreamMode::Inherit,
+        "ignore" => StreamMode::Ignore,
+        _ => StreamMode::Pipe,
+    };
+    StdioConfig {
+        stdin: match in_s {
+            "inherit" => Stdin::Inherit,
+            "ignore" => Stdin::Null,
+            _ => Stdin::Pipe,
+        },
+        stdout: stream_mode(out_s),
+        stderr: stream_mode(err_s),
+    }
 }
 
 /// The arguments array JS sends, as the strings the host will pass to the program.

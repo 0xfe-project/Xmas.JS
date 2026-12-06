@@ -77,4 +77,8 @@ impl Env {
     pub fn args(&self) -> Vec<String> {
         self.0.borrow().args.clone()
     }
+
+    pub fn set_args(&self, args: Vec<String>) {
+        self.0.borrow_mut().args = args;
+    }
 }

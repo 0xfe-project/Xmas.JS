@@ -56,8 +56,12 @@ async function events(): Promise<void> {
 }
 const monitor: symbol = errorMonitor;
 const fns = getEventListeners(job, "done");
-// @ts-expect-error -- EventEmitter has no setMaxListeners instance method here
-job.setMaxListeners(20);
+const maxBefore: number = job.setMaxListeners(Infinity).getMaxListeners();
+job.prependOnceListener("done", (value: number) => void value);
+const raw = job.rawListeners("done");
+void [maxBefore, raw];
+// @ts-expect-error -- EventEmitter has no rawOnce helper
+job.rawOnce;
 
 // --- process --------------------------------------------------------------------------------
 const home: string | undefined = process.env.HOME;
@@ -76,8 +80,8 @@ process.on("exit", (code) => {
 const dir: string = cwd();
 const same: boolean = processDefault === process && argv === process.argv;
 const xmasVersion: string = process.versions.xmas;
-// @ts-expect-error -- node:process does not export stdin (it is only a property of the object)
-import("node:process").then((m) => m.stdin);
+const stdinStream = import("node:process").then((m) => m.stdin);
+void stdinStream;
 // @ts-expect-error -- process.exit returns never; the code must be a number or string
 process.exit({});
 

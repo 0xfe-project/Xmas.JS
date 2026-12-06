@@ -41,6 +41,19 @@ pub enum Stdin {
     Null,
     /// A pipe, which the caller writes into through `Running::stdin`.
     Pipe,
+    /// Inherited from this process's own standard input.
+    Inherit,
+}
+
+/// Where one of the command's output streams goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StreamMode {
+    /// A pipe, read through `Running::stdout` / `Running::stderr`.
+    Pipe,
+    /// The file descriptor this process already has.
+    Inherit,
+    /// Discarded (`/dev/null` / `NUL`).
+    Ignore,
 }
 
 /// Where the command's output goes.
@@ -51,6 +64,14 @@ pub enum Stdout {
     /// The file descriptors this process already has. Nothing is captured, which is what a
     /// program that talks to the terminal wants: its output is the terminal's.
     Inherit,
+}
+
+/// Per-descriptor stdio configuration for a spawned child process.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct StdioConfig {
+    pub stdin: Stdin,
+    pub stdout: StreamMode,
+    pub stderr: StreamMode,
 }
 
 /// One running command.
@@ -165,7 +186,17 @@ pub fn spawn(
     env: &[(String, String)],
     stdin: Stdin,
 ) -> Result<Running, String> {
-    launch(recipe, cwd, env, stdin, Stdout::Pipe, true)
+    launch(
+        recipe,
+        cwd,
+        env,
+        StdioConfig {
+            stdin,
+            stdout: StreamMode::Pipe,
+            stderr: StreamMode::Pipe,
+        },
+        true,
+    )
 }
 
 /// Start a command whose output goes where the caller says.
@@ -179,7 +210,31 @@ pub fn spawn_with_stdout(
     stdin: Stdin,
     stdout_where: Stdout,
 ) -> Result<Running, String> {
-    launch(recipe, cwd, env, stdin, stdout_where, false)
+    let mode = match stdout_where {
+        Stdout::Pipe => StreamMode::Pipe,
+        Stdout::Inherit => StreamMode::Inherit,
+    };
+    launch(
+        recipe,
+        cwd,
+        env,
+        StdioConfig {
+            stdin,
+            stdout: mode,
+            stderr: mode,
+        },
+        false,
+    )
+}
+
+/// Start a command with independent stdin/stdout/stderr configuration.
+pub fn spawn_with_stdio(
+    recipe: Recipe<'_>,
+    cwd: Option<&str>,
+    env: &[(String, String)],
+    stdio: StdioConfig,
+) -> Result<Running, String> {
+    launch(recipe, cwd, env, stdio, false)
 }
 
 /// Start a command, in a process group of its own when `group` is set (unix only; elsewhere it is
@@ -189,31 +244,33 @@ fn launch(
     recipe: Recipe<'_>,
     cwd: Option<&str>,
     env: &[(String, String)],
-    stdin: Stdin,
-    stdout_where: Stdout,
+    stdio: StdioConfig,
     group: bool,
 ) -> Result<Running, String> {
     // On windows there are no process groups; `group` there means `kill` takes the whole tree.
     let group = group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_)));
-    let mut child = start(recipe, cwd, env, stdin, stdout_where, group)?;
+    let mut child = start(recipe, cwd, env, stdio, group)?;
     let pid = child.id();
 
     let (stdout_tx, stdout) = smol::channel::bounded(BACKLOG);
     let (stderr_tx, stderr) = smol::channel::bounded(BACKLOG);
     let (status_tx, status) = smol::channel::bounded(1);
 
-    if stdout_where == Stdout::Inherit {
-        // An inherited stream is not a pipe of ours, so nothing is ever written into these:
-        // closing the senders here is what makes a reader see end-of-input instead of waiting.
-        drop(stdout_tx);
-        drop(stderr_tx);
-    } else {
+    if stdio.stdout == StreamMode::Pipe {
         if let Some(pipe) = child.stdout.take() {
             pump(pipe, stdout_tx);
         }
+    } else {
+        // Non-piped stream: drop sender immediately so any reader sees EOF.
+        drop(stdout_tx);
+    }
+
+    if stdio.stderr == StreamMode::Pipe {
         if let Some(pipe) = child.stderr.take() {
             pump(pipe, stderr_tx);
         }
+    } else {
+        drop(stderr_tx);
     }
 
     let stdin = child.stdin.take().map(feed);
@@ -242,7 +299,17 @@ pub fn capture(
     env: &[(String, String)],
     input: Option<&[u8]>,
 ) -> Result<Captured, String> {
-    let mut child = start(recipe, cwd, env, Stdin::Pipe, Stdout::Pipe, false)?;
+    let mut child = start(
+        recipe,
+        cwd,
+        env,
+        StdioConfig {
+            stdin: Stdin::Pipe,
+            stdout: StreamMode::Pipe,
+            stderr: StreamMode::Pipe,
+        },
+        false,
+    )?;
     let pid = child.id();
 
     let writing = child.stdin.take().map(|pipe| {
@@ -324,8 +391,7 @@ fn start(
     recipe: Recipe<'_>,
     cwd: Option<&str>,
     env: &[(String, String)],
-    stdin: Stdin,
-    stdout: Stdout,
+    stdio: StdioConfig,
     group: bool,
 ) -> Result<Child, String> {
     let mut builder = match recipe {
@@ -348,19 +414,19 @@ fn start(
     for (name, value) in env {
         builder.env(name, value);
     }
+    let map_out = |mode: StreamMode| match mode {
+        StreamMode::Pipe => Stdio::piped(),
+        StreamMode::Inherit => Stdio::inherit(),
+        StreamMode::Ignore => Stdio::null(),
+    };
     builder
-        .stdin(match stdin {
+        .stdin(match stdio.stdin {
             Stdin::Null => Stdio::null(),
             Stdin::Pipe => Stdio::piped(),
+            Stdin::Inherit => Stdio::inherit(),
         })
-        .stdout(match stdout {
-            Stdout::Pipe => Stdio::piped(),
-            Stdout::Inherit => Stdio::inherit(),
-        })
-        .stderr(match stdout {
-            Stdout::Pipe => Stdio::piped(),
-            Stdout::Inherit => Stdio::inherit(),
-        });
+        .stdout(map_out(stdio.stdout))
+        .stderr(map_out(stdio.stderr));
 
     #[cfg(unix)]
     if group {
