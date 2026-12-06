@@ -460,6 +460,9 @@ mod imp {
 mod imp {
     use std::collections::HashSet;
     use std::ffi::c_void;
+    use std::fs::File;
+    use std::io::{Read, Write};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
@@ -579,21 +582,6 @@ mod imp {
         fn TerminateProcess(process: Handle, exit_code: u32) -> i32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
         fn GetExitCodeProcess(process: Handle, exit_code: *mut u32) -> i32;
-        fn ReadFile(
-            file: Handle,
-            buffer: *mut u8,
-            bytes_to_read: u32,
-            bytes_read: *mut u32,
-            overlapped: *mut c_void,
-        ) -> i32;
-        fn WriteFile(
-            file: Handle,
-            buffer: *const u8,
-            bytes_to_write: u32,
-            bytes_written: *mut u32,
-            overlapped: *mut c_void,
-        ) -> i32;
-        fn CloseHandle(handle: Handle) -> i32;
     }
 
     struct AttrList {
@@ -665,20 +653,19 @@ mod imp {
 
     struct SharedHandles {
         hpc: Mutex<Option<SendHandle>>,
-        in_write: Mutex<Option<SendHandle>>,
-        job: Mutex<Option<SendHandle>>,
-        process: Mutex<Option<SendHandle>>,
+        in_write: Mutex<Option<File>>,
+        job: Mutex<Option<OwnedHandle>>,
+        process: Mutex<Option<OwnedHandle>>,
     }
 
     impl SharedHandles {
         fn close_in_write(&self) {
-            if let Ok(mut guard) = self.in_write.lock()
-                && let Some(h) = guard.take()
-            {
-                unsafe {
-                    CloseHandle(h.0);
-                }
-            }
+            let file = self
+                .in_write
+                .lock()
+                .ok()
+                .and_then(|mut guard| guard.take());
+            drop(file);
         }
 
         fn close_conpty(&self) {
@@ -694,17 +681,17 @@ mod imp {
 
         fn terminate(&self) {
             if let Ok(guard) = self.job.lock()
-                && let Some(job) = *guard
+                && let Some(job) = guard.as_ref()
             {
                 unsafe {
-                    TerminateJobObject(job.0, 1);
+                    TerminateJobObject(job.as_raw_handle(), 1);
                 }
             }
             if let Ok(guard) = self.process.lock()
-                && let Some(proc) = *guard
+                && let Some(proc) = guard.as_ref()
             {
                 unsafe {
-                    TerminateProcess(proc.0, 1);
+                    TerminateProcess(proc.as_raw_handle(), 1);
                 }
             }
         }
@@ -798,14 +785,6 @@ mod imp {
         }
     }
 
-    fn close_if_valid(handle: Handle) {
-        if !handle.is_null() {
-            unsafe {
-                CloseHandle(handle);
-            }
-        }
-    }
-
     impl Pty {
         pub fn spawn(
             file: &str,
@@ -843,24 +822,34 @@ mod imp {
             if unsafe { CreatePipe(&mut in_read, &mut in_write, std::ptr::null(), 0) } == 0 {
                 return Err(format!("CreatePipe(in): {}", std::io::Error::last_os_error()));
             }
+            let in_read = unsafe { OwnedHandle::from_raw_handle(in_read) };
+            let in_write = unsafe { File::from_raw_handle(in_write) };
 
             let mut out_read: Handle = std::ptr::null_mut();
             let mut out_write: Handle = std::ptr::null_mut();
             if unsafe { CreatePipe(&mut out_read, &mut out_write, std::ptr::null(), 0) } == 0 {
-                let err = std::io::Error::last_os_error();
-                close_if_valid(in_read);
-                close_if_valid(in_write);
-                return Err(format!("CreatePipe(out): {err}"));
+                return Err(format!(
+                    "CreatePipe(out): {}",
+                    std::io::Error::last_os_error()
+                ));
             }
+            let out_read = unsafe { File::from_raw_handle(out_read) };
+            let out_write = unsafe { OwnedHandle::from_raw_handle(out_write) };
 
             let mut hpc: Handle = std::ptr::null_mut();
-            let hr = unsafe { CreatePseudoConsole(coord_from(cols, rows), in_read, out_write, 0, &mut hpc) };
+            let hr = unsafe {
+                CreatePseudoConsole(
+                    coord_from(cols, rows),
+                    in_read.as_raw_handle(),
+                    out_write.as_raw_handle(),
+                    0,
+                    &mut hpc,
+                )
+            };
             // Always close parent-side child ends once ConPTY duplicates them so out_read observes EOF.
-            close_if_valid(in_read);
-            close_if_valid(out_write);
+            drop(in_read);
+            drop(out_write);
             if hr < 0 {
-                close_if_valid(in_write);
-                close_if_valid(out_read);
                 return Err(format!("CreatePseudoConsole failed: 0x{:08x}", hr as u32));
             }
 
@@ -870,8 +859,6 @@ mod imp {
                     unsafe {
                         ClosePseudoConsole(hpc);
                     }
-                    close_if_valid(in_write);
-                    close_if_valid(out_read);
                     return Err(err);
                 }
             };
@@ -929,32 +916,35 @@ mod imp {
                 unsafe {
                     ClosePseudoConsole(hpc);
                 }
-                close_if_valid(in_write);
-                close_if_valid(out_read);
                 return Err(format!("{file}: {err}"));
             }
-            close_if_valid(pi.h_thread);
+            let process = unsafe { OwnedHandle::from_raw_handle(pi.h_process) };
+            if !pi.h_thread.is_null() {
+                drop(unsafe { OwnedHandle::from_raw_handle(pi.h_thread) });
+            }
 
             let job_raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             let job = if !job_raw.is_null() {
-                if unsafe { AssignProcessToJobObject(job_raw, pi.h_process) } == 0 {
-                    close_if_valid(job_raw);
+                let job_handle = unsafe { OwnedHandle::from_raw_handle(job_raw) };
+                if unsafe {
+                    AssignProcessToJobObject(job_handle.as_raw_handle(), process.as_raw_handle())
+                } == 0
+                {
                     None
                 } else {
-                    Some(SendHandle(job_raw))
+                    Some(job_handle)
                 }
             } else {
                 None
             };
 
             let pid = pi.dw_process_id;
-            let h_process = SendHandle(pi.h_process);
-            let h_out_read = SendHandle(out_read);
+            let proc_handle = SendHandle(process.as_raw_handle());
             let shared = Arc::new(SharedHandles {
                 hpc: Mutex::new(Some(SendHandle(hpc))),
-                in_write: Mutex::new(Some(SendHandle(in_write))),
+                in_write: Mutex::new(Some(in_write)),
                 job: Mutex::new(job),
-                process: Mutex::new(Some(h_process)),
+                process: Mutex::new(Some(process)),
             });
 
             let (out_tx, output) = smol::channel::bounded(BACKLOG);
@@ -964,29 +954,19 @@ mod imp {
             {
                 let drained = Arc::clone(&drained);
                 std::thread::spawn(move || {
-                    let read_handle = h_out_read;
+                    let mut out_read = out_read;
                     let mut buf = vec![0u8; READ_BUF];
                     loop {
-                        let mut n = 0u32;
-                        let ok = unsafe {
-                            ReadFile(
-                                read_handle.0,
-                                buf.as_mut_ptr(),
-                                buf.len() as u32,
-                                &mut n,
-                                std::ptr::null_mut(),
-                            )
-                        };
-                        if ok == 0 || n == 0 {
-                            break;
-                        }
-                        if smol::block_on(out_tx.send(buf[..n as usize].to_vec())).is_err() {
-                            break;
+                        match out_read.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                if smol::block_on(out_tx.send(buf[..n].to_vec())).is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
-                    unsafe {
-                        CloseHandle(read_handle.0);
-                    }
+                    drop(out_read);
                     drop(out_tx);
                     let (lock, cv) = &*drained;
                     let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -999,7 +979,6 @@ mod imp {
                 let shared = Arc::clone(&shared);
                 let drained = Arc::clone(&drained);
                 std::thread::spawn(move || {
-                    let proc_handle = h_process;
                     unsafe {
                         WaitForSingleObject(proc_handle.0, INFINITE);
                     }
@@ -1027,20 +1006,10 @@ mod imp {
                         }
                     }
 
-                    if let Ok(mut guard) = shared.process.lock()
-                        && let Some(h) = guard.take()
-                    {
-                        unsafe {
-                            CloseHandle(h.0);
-                        }
-                    }
-                    if let Ok(mut guard) = shared.job.lock()
-                        && let Some(h) = guard.take()
-                    {
-                        unsafe {
-                            CloseHandle(h.0);
-                        }
-                    }
+                    let process = shared.process.lock().ok().and_then(|mut g| g.take());
+                    drop(process);
+                    let job = shared.job.lock().ok().and_then(|mut g| g.take());
+                    drop(job);
 
                     let _ = exit_tx.send_blocking(PtyExit {
                         code: has_code.then_some(exit_code as i32),
@@ -1058,38 +1027,28 @@ mod imp {
         }
 
         pub fn write(&self, data: &[u8]) -> Result<(), String> {
-            let guard = self
+            let mut guard = self
                 .shared
                 .in_write
                 .lock()
                 .map_err(|_| "pty input lock poisoned".to_string())?;
-            let Some(handle) = *guard else {
+            let Some(file) = guard.as_mut() else {
                 return Ok(());
             };
             let mut written = 0usize;
             while written < data.len() {
-                let mut chunk = 0u32;
-                let len = (data.len() - written).min(u32::MAX as usize) as u32;
-                let ok = unsafe {
-                    WriteFile(
-                        handle.0,
-                        data[written..].as_ptr(),
-                        len,
-                        &mut chunk,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if ok == 0 {
-                    let err = std::io::Error::last_os_error();
-                    if matches!(err.raw_os_error(), Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA)) {
-                        return Ok(());
+                match file.write(&data[written..]) {
+                    Ok(0) => break,
+                    Ok(n) => written += n,
+                    Err(err) => {
+                        if err.kind() == std::io::ErrorKind::BrokenPipe
+                            || matches!(err.raw_os_error(), Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA))
+                        {
+                            return Ok(());
+                        }
+                        return Err(format!("pty write: {err}"));
                     }
-                    return Err(format!("pty write: {err}"));
                 }
-                if chunk == 0 {
-                    break;
-                }
-                written += chunk as usize;
             }
             Ok(())
         }
