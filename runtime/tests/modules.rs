@@ -2311,3 +2311,64 @@ fn web_pipe_to_waits_for_a_slow_sink() {
     assert_eq!(h.expect_text("String(count)"), "8");
     assert_eq!(h.expect_text("String(peak)"), "1");
 }
+
+#[test]
+fn buffer_index_of_last_index_of_and_includes() {
+    let mut h = Harness::with_modules();
+    h.eval(
+        r#"
+        const buf = Buffer.from('{"a":1}\n{"b":2}\n');
+        const firstNl = buf.indexOf('\n');
+        const line1 = buf.toString('utf8', 0, firstNl);
+        const rest = buf.subarray(firstNl + 1);
+        const secondNl = rest.indexOf('\n');
+        const line2 = rest.toString('utf8', 0, secondNl);
+        const neg = buf.indexOf('{"b"', -10);
+        const empty = Buffer.from('abc').indexOf('', 2);
+        const emptyLast = Buffer.from('abc').lastIndexOf('');
+        const lastB = Buffer.from('ababa').lastIndexOf('ba');
+        const byByte = Buffer.from([10, 20, 30, 20]).indexOf(20, 2);
+        const inc = Buffer.from('hello world').includes('world');
+        const miss = Buffer.from('hello').includes('xyz');
+        const utf = Buffer.from('你好世界').indexOf('世界');
+        globalThis.res = JSON.stringify([firstNl, line1, line2, neg, empty, emptyLast, lastB, byByte, inc, miss, utf]);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        h.expect_text("res"),
+        r#"[7,"{\"a\":1}","{\"b\":2}",8,2,3,3,3,true,false,6]"#,
+    );
+}
+
+#[test]
+fn event_emitter_max_listeners_and_prepend_once() {
+    let mut h = Harness::with_modules();
+    h.eval(
+        r#"
+        const ee = new EventEmitter();
+        const defMax = ee.getMaxListeners();
+        const chained = ee.setMaxListeners(Infinity);
+        const infMax = ee.getMaxListeners();
+        EventEmitter.setMaxListeners(25, ee);
+        const setMax = ee.getMaxListeners();
+        let badErr = '';
+        try { ee.setMaxListeners(-1); } catch (e) { badErr = e.name; }
+        let nanErr = '';
+        try { ee.setMaxListeners(Number.NaN); } catch (e) { nanErr = e.name; }
+        const order = [];
+        ee.on('ev', (v) => order.push('on:' + v));
+        ee.prependOnceListener('ev', (v) => order.push('once:' + v));
+        const rawBefore = ee.rawListeners('ev').length;
+        ee.emit('ev', 1);
+        ee.emit('ev', 2);
+        const ownKeys = Object.keys(ee).length;
+        globalThis.res = JSON.stringify([defMax, chained === ee, infMax === Infinity, setMax, badErr, nanErr, rawBefore, order, ownKeys]);
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        h.expect_text("res"),
+        r#"[10,true,true,25,"RangeError","RangeError",2,["once:1","on:1","on:2"],0]"#,
+    );
+}

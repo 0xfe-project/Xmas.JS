@@ -143,6 +143,78 @@
       }
       return this.length === other.length ? 0 : this.length < other.length ? -1 : 1;
     }
+    _needle(value, encoding) {
+      if (typeof value === 'number') return new Uint8Array([value & 0xff]);
+      if (typeof value === 'string') return Buffer.fromString(value, encoding || 'utf8');
+      if (value instanceof Uint8Array) return value;
+      throw new TypeError('The "value" argument must be of type string or an instance of Buffer or Uint8Array. Received ' + typeof value);
+    }
+    _matchAt(needle, pos) {
+      for (let j = 0; j < needle.length; j += 1) {
+        if (this[pos + j] !== needle[j]) return false;
+      }
+      return true;
+    }
+    indexOf(value, byteOffset, encoding) {
+      if (typeof byteOffset === 'string') {
+        encoding = byteOffset;
+        byteOffset = undefined;
+      }
+      const needle = this._needle(value, encoding);
+      const len = this.length;
+      const nlen = needle.length;
+      let offset = 0;
+      if (byteOffset !== undefined) {
+        const num = Number(byteOffset);
+        if (!Number.isNaN(num)) {
+          if (num === Infinity) return nlen === 0 ? len : -1;
+          if (num === -Infinity) offset = 0;
+          else {
+            offset = Math.trunc(num);
+            if (offset < 0) offset = Math.max(0, len + offset);
+          }
+        }
+      }
+      if (nlen === 0) return Math.min(offset, len);
+      if (offset + nlen > len) return -1;
+      for (let i = offset; i <= len - nlen; i += 1) {
+        if (this._matchAt(needle, i)) return i;
+      }
+      return -1;
+    }
+    lastIndexOf(value, byteOffset, encoding) {
+      if (typeof byteOffset === 'string') {
+        encoding = byteOffset;
+        byteOffset = undefined;
+      }
+      const needle = this._needle(value, encoding);
+      const len = this.length;
+      const nlen = needle.length;
+      const maxStart = len - nlen;
+      let offset = maxStart;
+      if (byteOffset !== undefined) {
+        const num = Number(byteOffset);
+        if (!Number.isNaN(num)) {
+          if (num === -Infinity) return -1;
+          if (num === Infinity) offset = maxStart;
+          else {
+            offset = Math.trunc(num);
+            if (offset < 0) offset = len + offset;
+            if (offset < 0) return -1;
+          }
+        }
+      }
+      if (nlen === 0) return Math.min(offset, len);
+      if (maxStart < 0) return -1;
+      if (offset > maxStart) offset = maxStart;
+      for (let i = offset; i >= 0; i -= 1) {
+        if (this._matchAt(needle, i)) return i;
+      }
+      return -1;
+    }
+    includes(value, byteOffset, encoding) {
+      return this.indexOf(value, byteOffset, encoding) !== -1;
+    }
   }
 
   class Blob {

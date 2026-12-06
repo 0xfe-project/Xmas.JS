@@ -26,6 +26,31 @@
       wrapper.listener = listener;
       return this.addListener(name, wrapper);
     }
+    prependOnceListener(name, listener) {
+      if (!this._snapshot) Object.defineProperty(this, '_snapshot', { value: new Set(), enumerable: false });
+      this._snapshot.add(name);
+      const wrapper = (...args) => {
+        this.removeListener(name, wrapper);
+        listener.apply(this, args);
+      };
+      wrapper.listener = listener;
+      return this.prependListener(name, wrapper);
+    }
+    setMaxListeners(n) {
+      if (typeof n !== 'number' || n < 0 || Number.isNaN(n)) {
+        throw new RangeError('The value of "n" is out of range. It must be a non-negative number.');
+      }
+      Object.defineProperty(this, '_maxListeners', {
+        value: n,
+        writable: true,
+        enumerable: false,
+        configurable: true,
+      });
+      return this;
+    }
+    getMaxListeners() {
+      return this._maxListeners === undefined ? EventEmitter.defaultMaxListeners : this._maxListeners;
+    }
     removeListener(name, listener) {
       const list = this._events.get(name);
       if (!list) return this;
@@ -53,6 +78,9 @@
     }
     listeners(name) {
       return (this._events.get(name) || []).map((item) => item.listener || item);
+    }
+    rawListeners(name) {
+      return (this._events.get(name) || []).slice();
     }
     listenerCount(name) { return (this._events.get(name) || []).length; }
     eventNames() { return [...this._events.keys()]; }

@@ -197,3 +197,32 @@ fn child_process_forwards_sigterm_to_eval_child() {
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "null:SIGTERM");
 }
+
+#[test]
+fn script_preload_runs_before_entry_and_strips_flag_from_argv() {
+    let dir = std::env::temp_dir().join(format!("xmas-preload-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let preload = dir.join("pre.ts");
+    let entry = dir.join("main.ts");
+    std::fs::write(&preload, "globalThis.__preOrder = (globalThis.__preOrder || '') + 'pre:';\n").unwrap();
+    std::fs::write(
+        &entry,
+        "import process from 'node:process'; console.log(globalThis.__preOrder + JSON.stringify(process.argv.slice(2)));\n",
+    )
+    .unwrap();
+    let out = xmas()
+        .arg("--preload")
+        .arg(&preload)
+        .arg(&entry)
+        .arg("--port")
+        .arg("0")
+        .output()
+        .expect("run script with preload");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), r#"pre:["--port","0"]"#);
+}

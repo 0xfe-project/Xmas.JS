@@ -38,6 +38,10 @@ struct Cli {
     #[arg(long, global = true, alias = "cwd")]
     working_dir: Option<PathBuf>,
 
+    /// Load this module before the entry script or each test file, in order (repeatable)
+    #[arg(long, global = true, value_name = "FILE")]
+    preload: Vec<PathBuf>,
+
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -143,10 +147,6 @@ enum Commands {
         /// Only run tests whose full name matches this regular expression
         #[arg(short = 't', long)]
         test_name_pattern: Option<String>,
-
-        /// Load this module before each test file, in the same realm (repeatable)
-        #[arg(long, value_name = "FILE")]
-        preload: Vec<PathBuf>,
     },
 
 /// Compile a module into a standalone executable
@@ -189,6 +189,7 @@ enum Commands {
 
 struct EvalArgs {
     working_dir: Option<PathBuf>,
+    preloads: Vec<PathBuf>,
     code: String,
     script_args: Vec<String>,
 }
@@ -198,6 +199,7 @@ struct EvalArgs {
 fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
     let mut args = std::env::args_os().skip(1).peekable();
     let mut working_dir: Option<PathBuf> = None;
+    let mut preloads: Vec<PathBuf> = Vec::new();
     while let Some(arg) = args.peek() {
         let text = arg.to_str()?;
         if text == "-e" || text == "--eval" {
@@ -213,6 +215,7 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
             }
             return Some(Ok(EvalArgs {
                 working_dir,
+                preloads,
                 code,
                 script_args,
             }));
@@ -227,6 +230,7 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
             }
             return Some(Ok(EvalArgs {
                 working_dir,
+                preloads,
                 code,
                 script_args,
             }));
@@ -244,6 +248,17 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
             let dir = dir.to_owned();
             args.next();
             working_dir = Some(PathBuf::from(dir));
+            continue;
+        }
+        if text == "--preload" {
+            args.next();
+            let file = args.next()?;
+            preloads.push(PathBuf::from(file));
+            continue;
+        }
+        if let Some(file) = text.strip_prefix("--preload=") {
+            preloads.push(PathBuf::from(file.to_owned()));
+            args.next();
             continue;
         }
         if text == "-v" || text == "--verbose" || text == "--immutable" {
@@ -272,7 +287,11 @@ fn main() -> anyhow::Result<()> {
         if let Some(cwd) = &eval.working_dir {
             std::env::set_current_dir(cwd)?;
         }
-        return match xmas_runtime::entry::run_eval(&eval.code, &eval.script_args) {
+        return match xmas_runtime::entry::run_eval_with_preloads(
+            &eval.code,
+            &eval.preloads,
+            &eval.script_args,
+        ) {
             Ok(()) => Ok(()),
             Err(message) => {
                 eprintln!("error: {message}");
@@ -317,7 +336,15 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("error: unrecognized subcommand or missing file '{}'", file.display());
                 std::process::exit(2);
             }
-            match xmas_runtime::entry::run_file(&file) {
+            let script_args: Vec<String> = words
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect();
+            match xmas_runtime::entry::run_file_with_preloads(
+                &file,
+                &cli.preload,
+                (!cli.preload.is_empty()).then_some(script_args.as_slice()),
+            ) {
                 Ok(()) => Ok(()),
                 Err(message) => {
                     eprintln!("error: {message}");
@@ -326,12 +353,12 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        Commands::Test { filters, timeout, bail, test_name_pattern, preload } => {
+        Commands::Test { filters, timeout, bail, test_name_pattern } => {
             let options = xmas_runtime::testrun::Options {
                 timeout_ms: timeout,
                 bail,
                 name_pattern: test_name_pattern,
-                preload,
+                preload: cli.preload,
             };
             let root = std::env::current_dir()?;
             if xmas_runtime::testrun::run(&root, &filters, &options) {

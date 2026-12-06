@@ -9,7 +9,7 @@
 //! wrote them (crate::resolve) and loaded from disk once per realm. See docs/modules.md.
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use quickjs_oxide::engine::api::core::Value;
@@ -37,7 +37,33 @@ pub fn serve_app(addr: &str, workers: usize, entry: &Path) -> Result<Server, Str
 /// pending (timers, I/O). `process.argv` is the real command line, so `xmas main.ts --port 1`
 /// sees [xmas, main.ts, --port, 1].
 pub fn run_file(path: &Path) -> Result<(), String> {
-    let mut driver = build("")?;
+    run_file_with_preloads(path, &[], None)
+}
+
+/// Run the module at `path` after evaluating `preloads` in order. When `script_args` is given,
+/// `process.argv` is set to `[execPath, ...script_args]` so launcher flags such as `--preload` are
+/// excluded from the target program's arguments.
+pub fn run_file_with_preloads(
+    path: &Path,
+    preloads: &[PathBuf],
+    script_args: Option<&[String]>,
+) -> Result<(), String> {
+    let host = Host::new();
+    if let Some(args) = script_args {
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| std::env::args().next().unwrap_or_else(|| "xmas".to_string()));
+        let mut argv = Vec::with_capacity(1 + args.len());
+        argv.push(exe);
+        argv.extend_from_slice(args);
+        host.env.set_args(argv);
+    }
+    let mut driver = realm(host, "")?;
+    for preload in preloads {
+        let preload_path = crate::paths::canonicalize(preload)
+            .map_err(|error| format!("--preload {}: {error}", preload.display()))?;
+        evaluate_file(&mut driver, &preload_path)?;
+    }
     let path = crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     evaluate_file(&mut driver, &path)?;
     driver.run_until_idle_blocking()?;
@@ -52,6 +78,14 @@ pub fn run_file(path: &Path) -> Result<(), String> {
 /// Evaluate an inline script string (`xmas -e "..." [args...]`) rooted at the current working
 /// directory, with `process.argv` set to `[execPath, ...script_args]`.
 pub fn run_eval(code: &str, script_args: &[String]) -> Result<(), String> {
+    run_eval_with_preloads(code, &[], script_args)
+}
+
+pub fn run_eval_with_preloads(
+    code: &str,
+    preloads: &[PathBuf],
+    script_args: &[String],
+) -> Result<(), String> {
     let host = Host::new();
     let exe = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
@@ -67,6 +101,11 @@ pub fn run_eval(code: &str, script_args: &[String]) -> Result<(), String> {
     let name = crate::paths::specifier(&virtual_path);
 
     let mut driver = realm(host, "")?;
+    for preload in preloads {
+        let preload_path = crate::paths::canonicalize(preload)
+            .map_err(|error| format!("--preload {}: {error}", preload.display()))?;
+        evaluate_file(&mut driver, &preload_path)?;
+    }
     evaluate_named(&mut driver, &name, code)?;
     driver.run_until_idle_blocking()?;
     let rejected = driver.take_rejections();
