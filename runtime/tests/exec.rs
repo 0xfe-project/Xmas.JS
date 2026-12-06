@@ -925,3 +925,37 @@ fn timeout_uses_host_timers_when_global_set_timeout_is_overridden() {
         r#"{"timedOut":true,"fast":true,"setCalls":0,"clearCalls":0}"#
     );
 }
+
+#[test]
+fn custom_shell_option_is_used_for_template_execution() {
+    let mut h = harness();
+    if cfg!(windows) {
+        let bash = std::path::Path::new(r"C:\Program Files\Git\usr\bin\bash.exe");
+        if !bash.is_file() {
+            return;
+        }
+        h.eval(&format!(
+            r#"(async () => {{
+                $.shell = {:?};
+                $.prefix = 'set -euo pipefail;';
+                const out = await $`echo hi`;
+                globalThis.result = out.stdout.trim();
+                globalThis.done = 'yes';
+            }})()"#,
+            bash.to_string_lossy().into_owned(),
+        ))
+        .expect("start");
+    } else {
+        h.eval(
+            r#"(async () => {
+                $.shell = '/bin/sh';
+                const out = await $`printf '%s' 'ok'`;
+                globalThis.result = out.stdout;
+                globalThis.done = 'yes';
+            })()"#,
+        )
+        .expect("start");
+    }
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(globalThis.result)"), if cfg!(windows) { "hi" } else { "ok" });
+}

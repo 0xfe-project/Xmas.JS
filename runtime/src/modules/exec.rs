@@ -49,20 +49,22 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__exec_spawn",
-                5,
+                6,
                 move |scope: &mut Scope<'_>,
                       id: f64,
                       command: String,
                       cwd: String,
                       env: String,
-                      writing: bool|
+                      writing: bool,
+                      shell: String|
                       -> Result<Value, RuntimeError> {
                     let env = match exec::environment(&env, &current) {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
                     let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
-                    let recipe = exec::Recipe::Shell(&command);
+                    let custom_shell = if shell.is_empty() { None } else { Some(shell.as_str()) };
+                    let recipe = exec::Recipe::ShellWith(&command, custom_shell);
                     // A pipe on stdin unless the caller has nothing to say: a command that reads
                     // from a closed stdin gets EOF at once, which is what a script wants.
                     let input = if writing { exec::Stdin::Pipe } else { exec::Stdin::Null };
@@ -238,24 +240,26 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__exec_capture",
-                4,
+                5,
                 move |scope: &mut Scope<'_>,
                       command: String,
                       cwd: String,
                       env: String,
-                      input: Value|
+                      input: Value,
+                      shell: String|
                       -> Result<Value, RuntimeError> {
                     let env = match exec::environment(&env, &current) {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
                     let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
+                    let custom_shell = if shell.is_empty() { None } else { Some(shell.as_str()) };
                     let stdin = match &input {
                         Value::Undefined | Value::Null => None,
                         _ => Some(bytes::take(scope, &input)?),
                     };
                     let captured = match exec::capture(
-                        exec::Recipe::Shell(&command),
+                        exec::Recipe::ShellWith(&command, custom_shell),
                         cwd,
                         &env,
                         stdin.as_deref(),

@@ -137,6 +137,11 @@ declare module "node:process" {
     }
 
     /** The process object (also the global `process`). An EventEmitter. */
+    export interface CpuUsage {
+        user: number;
+        system: number;
+    }
+
     export interface Process extends EventEmitter {
         /** The command line: the arguments the host passed in. */
         argv: string[];
@@ -179,6 +184,8 @@ declare module "node:process" {
         hrtime: HRTime;
         /** Seconds since this realm's clock started. */
         uptime(): number;
+        /** User and system CPU time spent by the current process, in microseconds. */
+        cpuUsage(previousValue?: CpuUsage): CpuUsage;
         /** Heap figures; see {@link MemoryUsage}. */
         memoryUsage: MemoryUsageFn;
         /**
@@ -261,6 +268,8 @@ declare module "node:process" {
     export const hrtime: Process["hrtime"];
     /** `process.uptime`. */
     export const uptime: Process["uptime"];
+    /** `process.cpuUsage`. */
+    export const cpuUsage: Process["cpuUsage"];
     /** `process.memoryUsage`. */
     export const memoryUsage: Process["memoryUsage"];
     /** `process.exit`. */

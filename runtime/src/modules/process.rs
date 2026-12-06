@@ -173,6 +173,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     }
 
     {
+        driver
+            .context()
+            .define_function(&global, "__process_cpu_usage", 0, move |_: &mut Scope<'_>| {
+                text(&cpu_usage())
+            })
+            .map_err(|error| format!("__process_cpu_usage: {error}"))?;
+    }
+
+    {
         let console = driver.host.console.clone();
         driver
             .context()
@@ -400,6 +409,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "nextTick",
         "hrtime",
         "uptime",
+        "cpuUsage",
         "memoryUsage",
         "exit",
         "stdin",
@@ -524,4 +534,66 @@ fn memory(heap_used: &Rc<Cell<usize>>, cap: usize) -> String {
     format!(
         "{{\"rss\":{used},\"heapTotal\":{cap},\"heapUsed\":{used},\"external\":0,\"arrayBuffers\":0}}"
     )
+}
+
+fn cpu_usage() -> String {
+    #[cfg(unix)]
+    let (user, system) = {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        if rc == 0 {
+            let usage = unsafe { usage.assume_init() };
+            let to_us = |tv: libc::timeval| -> u64 {
+                u64::try_from(tv.tv_sec).unwrap_or(0) * 1_000_000
+                    + u64::try_from(tv.tv_usec).unwrap_or(0)
+            };
+            (to_us(usage.ru_utime), to_us(usage.ru_stime))
+        } else {
+            (0, 0)
+        }
+    };
+    #[cfg(windows)]
+    let (user, system) = {
+        #[repr(C)]
+        #[derive(Default)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn GetProcessTimes(
+                process: *mut std::ffi::c_void,
+                creation: *mut FileTime,
+                exit: *mut FileTime,
+                kernel: *mut FileTime,
+                user: *mut FileTime,
+            ) -> i32;
+        }
+        let mut creation = FileTime::default();
+        let mut exit = FileTime::default();
+        let mut kernel = FileTime::default();
+        let mut user_t = FileTime::default();
+        let ok = unsafe {
+            GetProcessTimes(
+                GetCurrentProcess(),
+                &mut creation,
+                &mut exit,
+                &mut kernel,
+                &mut user_t,
+            )
+        };
+        if ok != 0 {
+            let to_us = |ft: &FileTime| -> u64 {
+                ((u64::from(ft.high) << 32) | u64::from(ft.low)) / 10
+            };
+            (to_us(&user_t), to_us(&kernel))
+        } else {
+            (0, 0)
+        }
+    };
+    #[cfg(not(any(unix, windows)))]
+    let (user, system) = (0u64, 0u64);
+    format!("{{\"user\":{user},\"system\":{system}}}")
 }

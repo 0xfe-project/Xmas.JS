@@ -147,6 +147,14 @@ enum Commands {
         /// Only run tests whose full name matches this regular expression
         #[arg(short = 't', long)]
         test_name_pattern: Option<String>,
+
+        /// Number of test files to run in parallel (0 selects automatically up to 4)
+        #[arg(short = 'j', long)]
+        concurrency: Option<usize>,
+
+        /// Internal worker mode for running one file cleanly in a subprocess
+        #[arg(long, hide = true)]
+        worker: bool,
     },
 
 /// Compile a module into a standalone executable
@@ -359,12 +367,29 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        Commands::Test { filters, timeout, bail, test_name_pattern } => {
+        Commands::Test {
+            filters,
+            timeout,
+            bail,
+            test_name_pattern,
+            concurrency,
+            worker,
+        } => {
+            let concurrency = concurrency
+                .or_else(|| {
+                    std::env::var("XMAS_TEST_CONCURRENCY")
+                        .ok()
+                        .and_then(|s| s.parse::<usize>().ok())
+                })
+                .unwrap_or(0);
             let options = xmas_runtime::testrun::Options {
                 timeout_ms: timeout,
                 bail,
                 name_pattern: test_name_pattern,
                 preload: cli.preload,
+                concurrency,
+                parallel_exe: if worker { None } else { std::env::current_exe().ok() },
+                worker,
             };
             let root = std::env::current_dir()?;
             if xmas_runtime::testrun::run(&root, &filters, &options) {

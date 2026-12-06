@@ -2,7 +2,19 @@
   // What is read back is an ArrayBuffer; to get a Buffer, wrap it with Buffer.from
   const wrap = (buffer) => Buffer.from(buffer);
   const textOf = (buffer, encoding) => Buffer.from(buffer).toString(encoding || 'utf8');
-  const pathOf = (path) => path instanceof URL ? path.pathname : String(path);
+  const pathOf = (path) => (path instanceof URL ? globalThis.__url_module.fileURLToPath(path) : String(path));
+  const mkdirArgs = (options) => {
+    if (typeof options === 'number') return [false, options];
+    if (options && typeof options === 'object') {
+      const recursive = !!options.recursive;
+      const rawMode = options.mode;
+      const mode = rawMode === undefined || rawMode === null
+        ? -1
+        : (typeof rawMode === 'number' ? rawMode : parseInt(String(rawMode), 8));
+      return [recursive, Number.isFinite(mode) && mode >= 0 ? mode : -1];
+    }
+    return [false, -1];
+  };
   const dataOf = (data, encoding) => typeof data === "string" ? Buffer.from(data, encoding || "utf8") : Buffer.from(data);
 
   const constants = JSON.parse(__fs_constants());
@@ -102,8 +114,8 @@
       return __fs_write_file(pathOf(path), dataOf(data), true, encoding || 'utf8');
     },
     mkdir(path, options) {
-      const recursive = !!(options && typeof options === 'object' && options.recursive);
-      return __fs_mkdir(pathOf(path), recursive);
+      const [recursive, mode] = mkdirArgs(options);
+      return __fs_mkdir(pathOf(path), recursive, mode);
     },
     rm(path, options) {
       const settings = options || {};
@@ -364,8 +376,8 @@
       }
     },
     mkdirSync(path, options) {
-      const recursive = !!(options && typeof options === 'object' && options.recursive);
-      __fs_mkdir_sync(pathOf(path), recursive);
+      const [recursive, mode] = mkdirArgs(options);
+      __fs_mkdir_sync(pathOf(path), recursive, mode);
     },
     // access(mode): Node's constants are the access(2) bits, and a string of letters is accepted
     // here because that is what a hand-written check usually looks like.

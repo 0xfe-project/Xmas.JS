@@ -1213,4 +1213,91 @@ fn unhandled_rejection_listener_and_error_cause_render() {
     assert!(err.contains("Caused by: Error: the real reason"), "{err}");
 }
 
+#[test]
+fn fs_mode_url_utimes_dir_open_ino_stream_destroy_and_cpu_usage() {
+    let dir = tree(&[("sample.txt", "hello"), ("sub/item.txt", "nested")]);
+    let sample = dir.join("sample.txt");
+    let sub = dir.join("sub");
+    let r = run(&[("a.test.ts", &format!(r##"
+        import {{ test, expect }} from 'xmas:test';
+        import fs, {{ promises as fsp }} from 'node:fs';
+        import {{ pathToFileURL }} from 'node:url';
+        import {{ Readable }} from 'node:stream';
+        import process from 'node:process';
+
+        test('fs.readFileSync and promises accept file URLs on all platforms', async () => {{
+          const u = pathToFileURL({sample:?});
+          expect(fs.readFileSync(u, 'utf8')).toBe('hello');
+          expect(await fsp.readFile(u, 'utf8')).toBe('hello');
+        }});
+
+        test('fs.utimesSync updates times on both files and directories', () => {{
+          const ts = new Date(1_700_000_000_000);
+          fs.utimesSync({sample:?}, ts, ts);
+          fs.utimesSync({sub:?}, ts, ts);
+          expect(Math.abs(fs.statSync({sample:?}).mtimeMs - ts.getTime())).toBeLessThan(2000);
+          expect(Math.abs(fs.statSync({sub:?}).mtimeMs - ts.getTime())).toBeLessThan(2000);
+        }});
+
+        test('fs.open on directory succeeds for read and stat.ino is non-zero', async () => {{
+          const st = fs.statSync({sample:?});
+          expect(st.ino).toBeGreaterThan(0);
+          const handle = await fsp.open({sub:?}, 'r');
+          try {{
+            expect((await handle.stat()).isDirectory()).toBe(true);
+            try {{ await handle.sync(); }} catch {{}}
+          }} finally {{
+            await handle.close();
+          }}
+        }});
+
+        test('fs.mkdir/mkdirSync respect restrictive mode and chmodSync toggles writability', async () => {{
+          const d1 = {dir:?} + '/m700a';
+          const d2 = {dir:?} + '/m700b';
+          fs.mkdirSync(d1, {{ mode: 0o700 }});
+          await fsp.mkdir(d2, {{ recursive: true, mode: 0o700 }});
+          if (process.platform !== 'win32') {{
+            expect(fs.statSync(d1).mode & 0o077).toBe(0);
+            expect(fs.statSync(d2).mode & 0o077).toBe(0);
+          }}
+          const ro = {dir:?} + '/ro.txt';
+          fs.writeFileSync(ro, 'a');
+          fs.chmodSync(ro, 0o444);
+          expect(() => fs.writeFileSync(ro, 'b')).toThrow();
+          fs.chmodSync(ro, 0o644);
+          fs.writeFileSync(ro, 'c');
+          expect(fs.readFileSync(ro, 'utf8')).toBe('c');
+        }});
+
+        test('Readable.destroy(error) still emits close even when error throws or notifies', async () => {{
+          const s = new Readable({{ read() {{}} }});
+          let closed = false;
+          s.on('close', () => {{ closed = true; }});
+          expect(() => s.destroy(new Error('boom'))).toThrow('boom');
+          expect(closed).toBe(true);
+        }});
+
+        test('process.cpuUsage returns microsecond counts and deltas', () => {{
+          const start = process.cpuUsage();
+          expect(start.user).toBeGreaterThanOrEqual(0);
+          expect(start.system).toBeGreaterThanOrEqual(0);
+          const delta = process.cpuUsage(start);
+          expect(delta.user).toBeGreaterThanOrEqual(0);
+          expect(delta.system).toBeGreaterThanOrEqual(0);
+          expect(() => (process.cpuUsage as unknown as (v: unknown) => unknown)('bad')).toThrow(TypeError);
+        }});
+
+        test('process.env resolves keys case-insensitively on Windows', () => {{
+          if (process.platform === 'win32') {{
+            process.env.XMAS_CASE_TEST = 'v1';
+            expect(process.env.xmas_case_test).toBe('v1');
+            expect('xmas_case_test' in process.env).toBe(true);
+            delete process.env.xmas_case_test;
+            expect(process.env.XMAS_CASE_TEST).toBeUndefined();
+          }}
+        }});
+    "##, sample = sample, sub = sub, dir = dir))], "a.test.ts");
+    assert_eq!((r.pass, r.fail), (7, 0), "{:?}", r.error);
+}
+
 

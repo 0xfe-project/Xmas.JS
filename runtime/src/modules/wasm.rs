@@ -376,6 +376,19 @@ fn wasm_error_constructor(
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+fn wasm_engine() -> Engine {
+    // Avoid wnjr small-call JIT inlining on aarch64 (see 0xfe-project/wnjr#2) while
+    // still keeping full compilation enabled.
+    Engine::new(wnjr_core::Config::new().compiler_ram_budget_bytes(u32::MAX - 1))
+        .expect("default wasm engine config")
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn wasm_engine() -> Engine {
+    Engine::with_defaults()
+}
+
 fn compile_error(scope: &mut Scope<'_>, error: wnjr_core::WasmError) -> RuntimeError {
     wasm_error(scope, "CompileError", &error.to_string())
 }
@@ -439,7 +452,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 }
             };
             let imports = imports_from(scope, &import_object, &slot.module, &slot.signatures)?;
-            let engine = Engine::with_defaults();
+            let engine = wasm_engine();
             let mut world = RuntimeWorld::new();
             let access = world.handle();
             let id = with_scope(scope, || world.instantiate(&engine, slot.module.clone(), &imports))

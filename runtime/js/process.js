@@ -59,18 +59,51 @@
   const snapshot = meta.env;
   let env = snapshot;
   if (typeof Proxy === 'function') {
+    const winEnv = meta.platform === 'win32';
+    const findKey = (target, key) => {
+      if (typeof key !== 'string') return undefined;
+      if (Object.prototype.hasOwnProperty.call(target, key)) return key;
+      if (!winEnv) return undefined;
+      const needle = key.toLowerCase();
+      for (const existing of Object.keys(target)) {
+        if (existing.toLowerCase() === needle) return existing;
+      }
+      return undefined;
+    };
     env = new Proxy(snapshot, {
+      get(target, key, receiver) {
+        if (typeof key === 'string') {
+          const found = findKey(target, key);
+          return found !== undefined ? target[found] : undefined;
+        }
+        return Reflect.get(target, key, receiver);
+      },
+      has(target, key) {
+        if (typeof key === 'string') return findKey(target, key) !== undefined;
+        return Reflect.has(target, key);
+      },
+      getOwnPropertyDescriptor(target, key) {
+        if (typeof key === 'string') {
+          const found = findKey(target, key);
+          return found !== undefined ? Object.getOwnPropertyDescriptor(target, found) : undefined;
+        }
+        return Object.getOwnPropertyDescriptor(target, key);
+      },
       set(target, key, value) {
         const name = String(key);
+        const existing = findKey(target, name);
+        const actual = existing !== undefined ? existing : name;
         const text = String(value);
-        target[name] = text;
-        __process_set_env(name, text);
+        target[actual] = text;
+        __process_set_env(actual, text);
         return true;
       },
       deleteProperty(target, key) {
         const name = String(key);
-        delete target[name];
-        __process_del_env(name);
+        const existing = findKey(target, name);
+        const actual = existing !== undefined ? existing : name;
+        delete target[actual];
+        __process_del_env(actual);
         return true;
       },
     });
@@ -183,6 +216,26 @@
   process.nextTick = nextTick;
   process.hrtime = hrtime;
   process.uptime = () => __process_uptime();
+  process.cpuUsage = (previousValue) => {
+    const current = JSON.parse(__process_cpu_usage());
+    if (previousValue === undefined) return current;
+    if (
+      previousValue === null ||
+      typeof previousValue !== 'object' ||
+      typeof previousValue.user !== 'number' ||
+      typeof previousValue.system !== 'number' ||
+      !Number.isFinite(previousValue.user) ||
+      !Number.isFinite(previousValue.system) ||
+      previousValue.user < 0 ||
+      previousValue.system < 0
+    ) {
+      throw new TypeError('The "previousValue" argument must be a CpuUsage object');
+    }
+    return {
+      user: Math.max(0, current.user - previousValue.user),
+      system: Math.max(0, current.system - previousValue.system),
+    };
+  };
   process.memoryUsage = () => JSON.parse(__process_memory());
   process.memoryUsage.rss = () => JSON.parse(__process_memory()).rss;
   const base = EE.prototype;

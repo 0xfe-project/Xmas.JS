@@ -532,3 +532,66 @@ fn spawn_sync_reports_the_pid_its_child_ran_as() {
         assert_eq!(h.expect_text("String(r.stdout).trim()"), pid.to_string());
     }
 }
+
+#[test]
+fn spawn_sync_stdout_is_a_buffer_when_encoding_is_omitted() {
+    let mut h = harness();
+    let line = if cfg!(windows) {
+        "spawnSync('cmd', ['/c', 'echo runner'])"
+    } else {
+        "spawnSync('sh', ['-c', 'printf runner'])"
+    };
+    h.eval(&format!(
+        "globalThis.r = {line};
+         globalThis.ok = Buffer.isBuffer(r.stdout) && r.stdout.toString().trim() === 'runner';"
+    ))
+    .expect("eval");
+    assert_eq!(h.expect_text("String(globalThis.ok)"), "true");
+}
+
+#[test]
+fn spawn_with_unref_lets_the_event_loop_finish() {
+    let mut h = harness();
+    let (program, args) = if cfg!(windows) {
+        ("ping", "['-n', '30', '127.0.0.1']")
+    } else {
+        ("sleep", "['30']")
+    };
+    let started = std::time::Instant::now();
+    h.eval(&format!(
+        "globalThis.child = spawn('{program}', {args}, {{ detached: true, stdio: 'ignore' }});
+         globalThis.child.unref();"
+    ))
+    .expect("eval");
+    h.driver().run_until_idle_blocking().expect("idle");
+    let elapsed = started.elapsed();
+    let _ = h.eval("globalThis.child.kill('SIGKILL');");
+    assert!(elapsed < std::time::Duration::from_secs(5), "unref'd child blocked loop for {elapsed:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_spawn_respects_custom_path_and_verbatim_arguments() {
+    let mut h = harness();
+    let dir = std::env::temp_dir().join("xmas-empty-path-probe");
+    let _ = std::fs::create_dir_all(&dir);
+    h.eval(&format!(
+        r#"(async () => {{
+            const c = spawn('cmd.exe', ['/c', 'echo hi'], {{ env: {{ PATH: {dir:?} }} }});
+            globalThis.errCode = await new Promise((resolve) => {{
+                c.on('error', (e) => resolve(e.code));
+            }});
+            const verbatim = spawnSync('cmd.exe', ['/d', '/s', '/c', '"echo ok"'], {{
+                windowsVerbatimArguments: true,
+                encoding: 'utf8',
+            }});
+            globalThis.verbatimOut = String(verbatim.stdout).trim();
+            globalThis.done = 'yes';
+        }})()"#,
+        dir = dir.to_string_lossy().into_owned(),
+    ))
+    .expect("eval");
+    run(&mut h, "done");
+    assert_eq!(h.expect_text("String(globalThis.errCode)"), "ENOENT");
+    assert_eq!(h.expect_text("String(globalThis.verbatimOut)"), "ok");
+}

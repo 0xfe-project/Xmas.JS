@@ -87,9 +87,15 @@ fn signal_number(text: &str) -> Option<i32> {
     })
 }
 
+struct ChildEntry {
+    running: Running,
+    unrefed: bool,
+    jobs: Vec<u64>,
+}
+
 #[derive(Default)]
 struct State {
-    children: RefCell<BTreeMap<u64, Running>>,
+    children: RefCell<BTreeMap<u64, ChildEntry>>,
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
@@ -130,6 +136,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let options = exec::SpawnOptions {
                         detached: (flags & 2) != 0,
                         windows_hide: (flags & 4) != 0,
+                        windows_verbatim_arguments: (flags & 8) != 0,
                     };
                     let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
                     let recipe = if through_shell {
@@ -143,7 +150,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             // The pid goes back as the call's answer: Node's `child.pid` is set by
                             // the time spawn() returns, and callers use it on the next line.
                             let pid = running.pid;
-                            state.children.borrow_mut().insert(id as u64, running);
+                            state.children.borrow_mut().insert(
+                                id as u64,
+                                ChildEntry { running, unrefed: false, jobs: Vec::new() },
+                            );
                             Ok(Value::Float(f64::from(pid)))
                         }
                         Err(message) => Err(throw(scope, &message)),
@@ -163,23 +173,28 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__cp_read",
                 2,
                 move |scope: &mut Scope<'_>, id: f64, which: String| -> Result<Value, RuntimeError> {
-                    let reading = state.children.borrow().get(&(id as u64)).map(|child| {
-                        if which == "stderr" {
-                            child.stderr.clone()
+                    let entry = state.children.borrow().get(&(id as u64)).map(|entry| {
+                        let stream = if which == "stderr" {
+                            entry.running.stderr.clone()
                         } else {
-                            child.stdout.clone()
-                        }
+                            entry.running.stdout.clone()
+                        };
+                        (stream, !entry.unrefed)
                     });
-                    let reading = match reading {
-                        Some(reading) => reading,
+                    let (reading, keep_alive) = match entry {
+                        Some(pair) => pair,
                         None => return Err(throw(scope, "no such child")),
                     };
-                    pending::start(scope, &pending, async move {
+                    let (job_id, promise) = pending::start_handle(scope, &pending, keep_alive, async move {
                         match reading.recv().await {
                             Ok(bytes) => Ok(Payload::Bytes(bytes)),
                             Err(_) => Ok(Payload::Text(EOF.to_string())),
                         }
-                    })
+                    })?;
+                    if let Some(entry) = state.children.borrow_mut().get_mut(&(id as u64)) {
+                        entry.jobs.push(job_id);
+                    }
+                    Ok(promise)
                 },
             )
             .map_err(|error| format!("__cp_read: {error}"))?;
@@ -200,7 +215,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         .children
                         .borrow()
                         .get(&(id as u64))
-                        .and_then(|child| child.stdin.clone());
+                        .and_then(|entry| entry.running.stdin.clone());
                     let writing = match writing {
                         Some(writing) => writing,
                         None => return Err(throw(scope, "the child's input is closed")),
@@ -225,9 +240,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__cp_end",
                 1,
                 move |_scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
-                    if let Some(child) = state.children.borrow_mut().get_mut(&(id as u64)) {
+                    if let Some(entry) = state.children.borrow_mut().get_mut(&(id as u64)) {
                         // Dropping the sender is how the pipe is closed.
-                        child.stdin = None;
+                        entry.running.stdin = None;
                     }
                     Ok(Value::Undefined)
                 },
@@ -245,21 +260,25 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__cp_wait",
                 1,
                 move |scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
-                    let status = state
+                    let entry = state
                         .children
                         .borrow()
                         .get(&(id as u64))
-                        .map(|child| child.status.clone());
-                    let status = match status {
-                        Some(status) => status,
+                        .map(|entry| (entry.running.status.clone(), !entry.unrefed));
+                    let (status, keep_alive) = match entry {
+                        Some(pair) => pair,
                         None => return Err(throw(scope, "no such child")),
                     };
-                    pending::start(scope, &pending, async move {
+                    let (job_id, promise) = pending::start_handle(scope, &pending, keep_alive, async move {
                         match status.recv().await {
                             Ok(text) => Ok(Payload::Text(text)),
                             Err(_) => Err("the child is gone".to_string()),
                         }
-                    })
+                    })?;
+                    if let Some(entry) = state.children.borrow_mut().get_mut(&(id as u64)) {
+                        entry.jobs.push(job_id);
+                    }
+                    Ok(promise)
                 },
             )
             .map_err(|error| format!("__cp_wait: {error}"))?;
@@ -281,7 +300,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         }
                     };
                     match state.children.borrow().get(&(id as u64)) {
-                        Some(child) => match child.signal(number) {
+                        Some(entry) => match entry.running.signal(number) {
                             Ok(sent) => Ok(Value::Bool(sent)),
                             Err(message) => Err(throw(scope, &message)),
                         },
@@ -309,6 +328,28 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     }
 
     {
+        let state = Rc::clone(&state);
+        let pending = pending.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__cp_unref",
+                2,
+                move |_scope: &mut Scope<'_>, id: f64, unrefed: bool| -> Result<Value, RuntimeError> {
+                    if let Some(entry) = state.children.borrow_mut().get_mut(&(id as u64)) {
+                        entry.unrefed = unrefed;
+                        for &job_id in &entry.jobs {
+                            pending.set_job_keep_alive(job_id, !unrefed);
+                        }
+                    }
+                    Ok(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__cp_unref: {error}"))?;
+    }
+
+    {
         let current = driver.host.env.clone();
         driver
             .context()
@@ -321,7 +362,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       arguments: String,
                       cwd: String,
                       env: String,
-                      through_shell: bool,
+                      flags: u32,
                       max_buffer: f64|
                       -> Result<Value, RuntimeError> {
                     let arguments = match parse_arguments(&arguments) {
@@ -332,6 +373,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
+                    let through_shell = (flags & 1) != 0;
+                    let options = exec::SpawnOptions {
+                        detached: false,
+                        windows_hide: false,
+                        windows_verbatim_arguments: (flags & 8) != 0,
+                    };
                     let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
                     let recipe = if through_shell {
                         Recipe::Shell(&program)
@@ -340,7 +387,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     // This is what "synchronous" means: the realm thread waits, and nothing else in
                     // this process does.
-                    let captured = match exec::capture(recipe, cwd, &env, None) {
+                    let captured = match exec::capture_with_options(recipe, cwd, &env, None, options) {
                         Ok(captured) => captured,
                         Err(message) => return Err(throw(scope, &message)),
                     };
