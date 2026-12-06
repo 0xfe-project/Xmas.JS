@@ -1,9 +1,7 @@
 // The global WebSocket (runtime/js/websocket.js).
 //
-// Xmas.JS's WebSocket is the SERVER side of a connection only: sockets come from
-// `upgradeWebSocket(request)` in xmas:websocket (or `server.upgrade()` in xmas:server). There is no
-// WebSocket client: the constructor takes an internal id, and `new WebSocket("wss://...")` does
-// not connect anywhere.
+// Works both for server-side connections from `upgradeWebSocket(request)` / `server.upgrade()` and
+// for outbound `new WebSocket(url, protocolsOrOptions)` client connections over `ws://` / `wss://`.
 //
 // It is not an EventTarget: it has its own addEventListener/removeEventListener for the four event
 // types, no dispatchEvent, and the events it hands out are plain objects (not Event instances).
@@ -25,7 +23,7 @@ interface WebSocketCloseEvent {
     readonly type: "close";
     /** The code the peer sent (1005 if none), 1006 for a dropped connection, or the code passed to `close()`. */
     readonly code: number;
-    /** The reason passed to `close()`; the peer's reason is not read and arrives as "". */
+    /** The UTF-8 reason sent by the peer or passed to `close()`. */
     readonly reason: string;
     readonly wasClean: boolean;
 }
@@ -77,11 +75,19 @@ interface WebSocket {
     ): void;
 }
 
-/**
- * The WebSocket class, for `instanceof` checks. It has no usable constructor (sockets come from
- * `upgradeWebSocket`) and no CONNECTING/OPEN/CLOSING/CLOSED statics.
- */
+/** Options accepted by the WebSocket client constructor (non-standard headers extension). */
+interface WebSocketClientOptions {
+    protocols?: string | string[];
+    headers?: Record<string, string>;
+}
+
+/** The global WebSocket class, constructible for outbound `ws://` / `wss://` connections. */
 declare var WebSocket: {
+    readonly CONNECTING: 0;
+    readonly OPEN: 1;
+    readonly CLOSING: 2;
+    readonly CLOSED: 3;
     readonly prototype: WebSocket;
+    new (url: string | URL, protocols?: string | string[] | WebSocketClientOptions): WebSocket;
     [Symbol.hasInstance](value: unknown): value is WebSocket;
 };

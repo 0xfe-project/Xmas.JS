@@ -14,14 +14,17 @@ use std::collections::VecDeque;
 use std::io;
 use std::rc::Rc;
 
-use futures_lite::{AsyncReadExt, AsyncWriteExt};
+use futures_lite::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use trillium_http::Upgrade;
 
 use crate::host::pending::{Job, Payload};
 use crate::host::server::Transport;
+use crate::host::tls::ClientOptions;
 
 /// Not a wire opcode: the handshake is done, which is the JS side's cue to fire open.
 pub const OP_OPEN: u8 = 0x00;
+/// Not a wire opcode: connection or handshake failure delivered to JS as an error event.
+pub const OP_ERROR: u8 = 0x0f;
 const OP_CONTINUATION: u8 = 0x00;
 const OP_TEXT: u8 = 0x01;
 const OP_BINARY: u8 = 0x02;
@@ -129,12 +132,240 @@ impl Ws {
     }
 }
 
-/// Run one upgraded connection until it ends.
-pub async fn serve(ws: Rc<Ws>, pipes: Pipes, mut upgrade: Upgrade<Transport>) {
-    // The handshake went out; the JS side fires open when it sees this.
-    ws.deliver(vec![OP_OPEN]);
+/// Run one upgraded server connection until it ends.
+pub async fn serve(ws: Rc<Ws>, pipes: Pipes, upgrade: Upgrade<Transport>) {
+    run_loop(ws, pipes, upgrade, false, Vec::new(), vec![OP_OPEN]).await;
+}
 
-    let mut reader = Reader::default();
+/// Connect an outbound client WebSocket to `url`, run the HTTP/1.1 upgrade handshake, and run the frame loop.
+pub async fn connect(
+    ws: Rc<Ws>,
+    pipes: Pipes,
+    url: String,
+    protocols: Vec<String>,
+    extra_headers: Vec<(String, String)>,
+) {
+    if let Err(reason) = connect_inner(Rc::clone(&ws), pipes, &url, &protocols, &extra_headers).await
+    {
+        ws.deliver(with_opcode(OP_ERROR, reason.into_bytes()));
+        ws.end();
+    }
+}
+
+async fn connect_inner(
+    ws: Rc<Ws>,
+    pipes: Pipes,
+    url: &str,
+    protocols: &[String],
+    extra_headers: &[(String, String)],
+) -> Result<(), String> {
+    let parsed = url::Url::parse(url).map_err(|e| format!("websocket: invalid url: {e}"))?;
+    let tls = match parsed.scheme() {
+        "ws" => false,
+        "wss" => true,
+        other => return Err(format!("websocket: unsupported scheme '{other}'")),
+    };
+    let host = parsed
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "websocket: missing host".to_string())?;
+    let host_clean = host.trim_start_matches('[').trim_end_matches(']');
+    let default_port = if tls { 443 } else { 80 };
+    let port = parsed.port().unwrap_or(default_port);
+    let host_header = if parsed.port().is_some_and(|p| p != default_port) {
+        format!("{host}:{port}")
+    } else {
+        host.to_owned()
+    };
+    let path = if parsed.path().is_empty() {
+        "/"
+    } else {
+        parsed.path()
+    };
+    let target = match parsed.query() {
+        Some(q) => format!("{path}?{q}"),
+        None => path.to_owned(),
+    };
+
+    let tcp = smol::net::TcpStream::connect((host_clean, port))
+        .await
+        .map_err(|e| format!("websocket: connect {host}:{port}: {e}"))?;
+    let _ = tcp.set_nodelay(true);
+
+    if tls {
+        let config = crate::host::tls::client_config(&ClientOptions::default())?;
+        let connector = trillium_rustls::futures_rustls::TlsConnector::from(config);
+        let server_name = rustls::pki_types::ServerName::try_from(host_clean.to_owned())
+            .map_err(|e| format!("websocket: invalid TLS server name '{host_clean}': {e}"))?;
+        let tls_stream = connector
+            .connect(server_name, tcp)
+            .await
+            .map_err(|e| format!("websocket: tls handshake: {e}"))?;
+        handshake_and_run(
+            ws,
+            pipes,
+            tls_stream,
+            &target,
+            &host_header,
+            protocols,
+            extra_headers,
+        )
+        .await
+    } else {
+        handshake_and_run(
+            ws,
+            pipes,
+            tcp,
+            &target,
+            &host_header,
+            protocols,
+            extra_headers,
+        )
+        .await
+    }
+}
+
+async fn handshake_and_run<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: Rc<Ws>,
+    pipes: Pipes,
+    mut stream: S,
+    target: &str,
+    host_header: &str,
+    protocols: &[String],
+    extra_headers: &[(String, String)],
+) -> Result<(), String> {
+    let (initial_buf, negotiated) =
+        client_handshake(&mut stream, target, host_header, protocols, extra_headers).await?;
+    let mut open_payload = vec![OP_OPEN];
+    if let Some(proto) = negotiated {
+        open_payload.extend_from_slice(proto.as_bytes());
+    }
+    run_loop(ws, pipes, stream, true, initial_buf, open_payload).await;
+    Ok(())
+}
+
+async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    target: &str,
+    host_header: &str,
+    protocols: &[String],
+    extra_headers: &[(String, String)],
+) -> Result<(Vec<u8>, Option<String>), String> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| format!("websocket: getrandom: {e}"))?;
+    let key = crate::modules::buffer::base64_encode(&nonce);
+    let expected_accept = accept_for(&key);
+
+    let mut request = format!(
+        "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
+    );
+    if !protocols.is_empty() {
+        request.push_str(&format!("Sec-WebSocket-Protocol: {}\r\n", protocols.join(", ")));
+    }
+    for (name, value) in extra_headers {
+        if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+            return Err("websocket: header contains CR/LF".to_string());
+        }
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str("\r\n");
+
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|e| format!("websocket: write handshake: {e}"))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| format!("websocket: flush handshake: {e}"))?;
+
+    const MAX_HEAD: usize = 64 * 1024;
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 2048];
+    let head_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() >= MAX_HEAD {
+            return Err("websocket: handshake response headers too large".to_string());
+        }
+        let read = stream
+            .read(&mut chunk)
+            .await
+            .map_err(|e| format!("websocket: read handshake: {e}"))?;
+        if read == 0 {
+            return Err("websocket: connection closed before handshake completed".to_string());
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    };
+
+    let head = String::from_utf8_lossy(&buf[..head_end]);
+    let trailing = buf[head_end + 4..].to_vec();
+
+    let mut lines = head.split("\r\n");
+    let status_line = lines
+        .next()
+        .ok_or_else(|| "websocket: empty handshake response".to_string())?;
+    let mut status_parts = status_line.split_whitespace();
+    let version = status_parts.next().unwrap_or("");
+    let status_code = status_parts.next().unwrap_or("");
+    if !version.starts_with("HTTP/") || status_code != "101" {
+        return Err(format!("websocket: unexpected server response: {status_line}"));
+    }
+
+    let mut has_upgrade = false;
+    let mut has_connection = false;
+    let mut accept = None;
+    let mut negotiated = None;
+
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("upgrade") {
+            has_upgrade = value.eq_ignore_ascii_case("websocket");
+        } else if name.eq_ignore_ascii_case("connection") {
+            has_connection = value
+                .split(',')
+                .any(|token| token.trim().eq_ignore_ascii_case("upgrade"));
+        } else if name.eq_ignore_ascii_case("sec-websocket-accept") {
+            accept = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("sec-websocket-protocol") {
+            negotiated = Some(value.to_string());
+        }
+    }
+
+    if !has_upgrade || !has_connection {
+        return Err("websocket: server response missing Upgrade/Connection headers".to_string());
+    }
+    if accept.as_deref() != Some(expected_accept.as_str()) {
+        return Err("websocket: invalid Sec-WebSocket-Accept header".to_string());
+    }
+    if let Some(ref proto) = negotiated
+        && (protocols.is_empty() || !protocols.iter().any(|p| p == proto))
+    {
+        return Err(format!("websocket: server chose unrequested subprotocol '{proto}'"));
+    }
+
+    Ok((trailing, negotiated))
+}
+
+async fn run_loop<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: Rc<Ws>,
+    pipes: Pipes,
+    mut stream: S,
+    mask_outgoing: bool,
+    initial_buf: Vec<u8>,
+    open_payload: Vec<u8>,
+) {
+    // The handshake went out; the JS side fires open when it sees this.
+    ws.deliver(open_payload);
+
+    let mut reader = Reader {
+        buf: initial_buf,
+        pos: 0,
+    };
     let mut outgoing: VecDeque<Vec<u8>> = VecDeque::new();
     let mut assembling: Option<(u8, Vec<u8>)> = None;
     let mut closing = false;
@@ -150,12 +381,12 @@ pub async fn serve(ws: Rc<Ws>, pipes: Pipes, mut upgrade: Upgrade<Transport>) {
             if message.first() == Some(&OP_CLOSE) {
                 closing = true;
             }
-            if write_frame(&mut upgrade, &message).await.is_err() {
+            if write_frame(&mut stream, &message, mask_outgoing).await.is_err() {
                 ws.end();
                 return;
             }
         }
-        if upgrade.flush().await.is_err() {
+        if stream.flush().await.is_err() {
             ws.end();
             return;
         }
@@ -169,7 +400,7 @@ pub async fn serve(ws: Rc<Ws>, pipes: Pipes, mut upgrade: Upgrade<Transport>) {
         }
 
         let next = futures_lite::future::or(
-            async { reader.frame(&mut upgrade).await.map(Next::Frame) },
+            async { reader.frame(&mut stream).await.map(Next::Frame) },
             async { pipes.outgoing.recv().await.ok().map(Next::Out) },
         )
         .await;
@@ -219,9 +450,9 @@ pub async fn serve(ws: Rc<Ws>, pipes: Pipes, mut upgrade: Upgrade<Transport>) {
                         outgoing.push_back(with_opcode(OP_CLOSE, frame.payload.clone()));
                         ws.deliver(with_opcode(OP_CLOSE, frame.payload));
                         while let Some(message) = outgoing.pop_front() {
-                            let _ = write_frame(&mut upgrade, &message).await;
+                            let _ = write_frame(&mut stream, &message, mask_outgoing).await;
                         }
-                        let _ = upgrade.flush().await;
+                        let _ = stream.flush().await;
                         ws.end();
                         return;
                     }
@@ -349,23 +580,41 @@ impl Reader {
     }
 }
 
-/// One frame out: the server never masks, and every frame it sends is final.
-async fn write_frame<S: AsyncWriteExt + Unpin>(stream: &mut S, message: &[u8]) -> io::Result<()> {
+/// One frame out: clients mask every frame (RFC 6455 §5.3), servers never do; every frame is final.
+async fn write_frame<S: AsyncWriteExt + Unpin>(
+    stream: &mut S,
+    message: &[u8],
+    mask: bool,
+) -> io::Result<()> {
     let Some((&opcode, payload)) = message.split_first() else {
         return Ok(());
     };
-    let mut head = Vec::with_capacity(10);
+    let mut head = Vec::with_capacity(14);
     head.push(0x80 | opcode);
+    let mask_bit = if mask { 0x80u8 } else { 0x00u8 };
     let len = payload.len();
     if len < 126 {
-        head.push(len as u8);
+        head.push(mask_bit | len as u8);
     } else if len <= u16::MAX as usize {
-        head.push(126);
+        head.push(mask_bit | 126);
         head.extend_from_slice(&(len as u16).to_be_bytes());
     } else {
-        head.push(127);
+        head.push(mask_bit | 127);
         head.extend_from_slice(&(len as u64).to_be_bytes());
     }
-    stream.write_all(&head).await?;
-    stream.write_all(payload).await
+    if mask {
+        let mut key = [0u8; 4];
+        getrandom::fill(&mut key).map_err(|e| io::Error::other(format!("getrandom: {e}")))?;
+        head.extend_from_slice(&key);
+        let masked: Vec<u8> = payload
+            .iter()
+            .enumerate()
+            .map(|(i, b)| b ^ key[i % 4])
+            .collect();
+        stream.write_all(&head).await?;
+        stream.write_all(&masked).await
+    } else {
+        stream.write_all(&head).await?;
+        stream.write_all(payload).await
+    }
 }

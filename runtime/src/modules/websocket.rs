@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use quickjs_oxide::engine::api::core::{
-    Context, JsString, NativeErrorKind, RuntimeError, Scope, Value,
+    Context, FromJs, JsString, NativeErrorKind, PropertyKey, RuntimeError, Scope, Value,
 };
 
 use crate::driver::Driver;
@@ -41,6 +41,34 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 },
             )
             .map_err(|error| format!("__ws_new: {error}"))?;
+    }
+
+    // Outbound client WebSocket: registers a socket, spawns the TCP/TLS handshake onto the
+    // realm's local bridge executor, and hands back the socket id.
+    {
+        let state = Rc::clone(&driver.server);
+        let bridge = driver.host.bridge.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__ws_connect",
+                3,
+                move |scope: &mut Scope<'_>,
+                      url: String,
+                      protocols: Value,
+                      headers: Value|
+                      -> Result<Value, RuntimeError> {
+                    let protocols = string_list(scope, &protocols)?;
+                    let headers = header_pairs(scope, &headers)?;
+                    let (id, ws, pipes) = state.open_client_ws();
+                    bridge.spawn(crate::host::websocket::connect(
+                        ws, pipes, url, protocols, headers,
+                    ));
+                    Ok(Value::Float(id as f64))
+                },
+            )
+            .map_err(|error| format!("__ws_connect: {error}"))?;
     }
 
     // One message for the realm, always as a promise: the caller writes __ws_read(id).then(...) and
@@ -194,4 +222,28 @@ fn park_read(scope: &mut Scope<'_>, pending: &Pending) -> Result<(Value, Job), R
         let _ = capability.resolve(context, value);
     }));
     Ok((Value::Object(promise), job))
+}
+
+fn string_list(scope: &mut Scope<'_>, value: &Value) -> Result<Vec<String>, RuntimeError> {
+    let Value::Object(array) = value else {
+        return Ok(Vec::new());
+    };
+    let len_val = scope.get_property(array, &PropertyKey::from_js_string(JsString::from_static("length")))?;
+    let len = f64::from_js(scope, len_val).unwrap_or(0.0).max(0.0) as u32;
+    let mut out = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let item = scope.get_property(array, &PropertyKey::index(i))?;
+        let text = String::from_js(scope, item)?;
+        out.push(text);
+    }
+    Ok(out)
+}
+
+fn header_pairs(scope: &mut Scope<'_>, value: &Value) -> Result<Vec<(String, String)>, RuntimeError> {
+    let items = string_list(scope, value)?;
+    let (pairs, _) = items.as_chunks::<2>();
+    Ok(pairs
+        .iter()
+        .map(|[k, v]| (k.clone(), v.clone()))
+        .collect())
 }

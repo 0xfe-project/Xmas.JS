@@ -13,11 +13,14 @@
   const CLOSING = 2;
   const CLOSED = 3;
 
+  const SERVER_SOCKET = Symbol('ws.server');
+
   // The opcode byte the runtime puts in front of every message it hands over.
   const OP_OPEN = 0;
   const OP_TEXT = 1;
   const OP_BINARY = 2;
   const OP_CLOSE = 8;
+  const OP_ERROR = 15;
 
   const describe = (error) => {
     if (error === null || error === undefined) return String(error);
@@ -25,9 +28,51 @@
     return String(error);
   };
 
+  function normalizeConnectArgs(protocolsOrOptions) {
+    let protocols = [];
+    const headerPairs = [];
+    if (protocolsOrOptions === undefined || protocolsOrOptions === null) {
+      return { protocols, headerPairs };
+    }
+    if (typeof protocolsOrOptions === 'string') {
+      protocols = [protocolsOrOptions];
+    } else if (Array.isArray(protocolsOrOptions)) {
+      protocols = protocolsOrOptions.map(String);
+    } else if (typeof protocolsOrOptions === 'object') {
+      const p = protocolsOrOptions.protocols;
+      if (typeof p === 'string') {
+        protocols = [p];
+      } else if (Array.isArray(p)) {
+        protocols = p.map(String);
+      }
+      const headers = protocolsOrOptions.headers;
+      if (headers !== undefined && headers !== null && typeof headers === 'object') {
+        if (typeof headers.forEach === 'function') {
+          headers.forEach((value, key) => {
+            headerPairs.push(String(key), String(value));
+          });
+        } else {
+          for (const key of Object.keys(headers)) {
+            const value = headers[key];
+            if (value !== undefined && value !== null) {
+              headerPairs.push(String(key), String(value));
+            }
+          }
+        }
+      }
+    } else {
+      throw new TypeError('WebSocket: invalid protocols argument');
+    }
+    for (const proto of protocols) {
+      if (proto === '' || /[\u0000-\u0020()<>@,;:\\"\/\[\]?={}\u007f]/.test(proto)) {
+        throw new SyntaxError('WebSocket: invalid subprotocol ' + JSON.stringify(proto));
+      }
+    }
+    return { protocols, headerPairs };
+  }
+
   class WebSocket {
-    constructor(id) {
-      this._id = id;
+    constructor(urlOrTag, protocolsOrOptions) {
       this._listeners = { open: [], message: [], close: [], error: [] };
       this._asked = null;
 
@@ -42,6 +87,29 @@
       // deno hands bytes over as an ArrayBuffer by default and this is what that flag is called.
       this.binaryType = 'arraybuffer';
 
+      if (urlOrTag === SERVER_SOCKET) {
+        this._id = protocolsOrOptions;
+        this._pump();
+        return;
+      }
+
+      if (urlOrTag === undefined) {
+        throw new TypeError("Failed to construct 'WebSocket': 1 argument required, but only 0 present.");
+      }
+      const rawUrl = urlOrTag instanceof URL ? urlOrTag.href : String(urlOrTag);
+      let normalizedUrl = rawUrl;
+      if (typeof URL === 'function') {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+          throw new SyntaxError("The URL's scheme must be either 'ws' or 'wss'");
+        }
+        normalizedUrl = parsed.href;
+      } else if (!/^wss?:\/\//i.test(rawUrl)) {
+        throw new SyntaxError("The URL's scheme must be either 'ws' or 'wss'");
+      }
+      const { protocols, headerPairs } = normalizeConnectArgs(protocolsOrOptions);
+      this.url = normalizedUrl;
+      this._id = __ws_connect(normalizedUrl, protocols, headerPairs);
       this._pump();
     }
 
@@ -87,6 +155,9 @@
           const opcode = message[0];
           const payload = message.subarray(1);
           if (opcode === OP_OPEN) {
+            if (payload.length > 0) {
+              this.protocol = __bytes_to_text(payload, 'utf8');
+            }
             this.readyState = OPEN;
             this._emit('open', { type: 'open' });
             this._pump();
@@ -105,7 +176,13 @@
           }
           if (opcode === OP_CLOSE) {
             const code = payload.length >= 2 ? (payload[0] << 8) | payload[1] : 1005;
-            this._finish(code, '', true);
+            const reason = payload.length > 2 ? __bytes_to_text(payload.subarray(2), 'utf8') : '';
+            this._finish(code, reason, payload.length >= 2 || true);
+            return;
+          }
+          if (opcode === OP_ERROR) {
+            const reason = payload.length > 0 ? __bytes_to_text(payload, 'utf8') : 'websocket error';
+            this._failed(reason);
             return;
           }
           this._pump();
@@ -170,7 +247,7 @@
 
     const created = __ws_new(key);
     const cut = created.indexOf('\u0000');
-    const socket = new WebSocket(Number(created.slice(0, cut)));
+    const socket = new WebSocket(SERVER_SOCKET, Number(created.slice(0, cut)));
     socket.url = request.url;
     socket.protocol = request.headers.get('sec-websocket-protocol') || '';
 
@@ -188,6 +265,15 @@
 
     return { socket: socket, response: response };
   }
+
+  WebSocket.CONNECTING = CONNECTING;
+  WebSocket.OPEN = OPEN;
+  WebSocket.CLOSING = CLOSING;
+  WebSocket.CLOSED = CLOSED;
+  WebSocket.prototype.CONNECTING = CONNECTING;
+  WebSocket.prototype.OPEN = OPEN;
+  WebSocket.prototype.CLOSING = CLOSING;
+  WebSocket.prototype.CLOSED = CLOSED;
 
   globalThis.WebSocket = WebSocket;
   globalThis.__ws_module = { WebSocket, upgradeWebSocket };
