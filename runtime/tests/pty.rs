@@ -130,17 +130,23 @@ fn windows_conpty_runs_resizes_interrupts_and_closes() {
               const clean = () => stripAnsi(out);
               const diag = (step: string) => () =>
                 'step=' + step + ' clean=' + JSON.stringify(clean()) + ' raw=' + JSON.stringify(out) + ' exit=' + JSON.stringify(exitInfo);
-              pty.write("printf 'pty-%s\\n' ok\r\n");
+              await until(() => out.length > 0, diag('sh-ready'));
+              pty.write("printf 'pty-%s\\n' ok\n");
               await until(() => clean().includes('pty-ok'), diag('sh-hello'));
               pty.resize(100, 40);
-              pty.write("stty size\r\n");
+              const resizeWait = Date.now() + 2000;
+              while (!out.includes('\x1b[8;40;100t') && Date.now() < resizeWait) {
+                await new Promise((r) => setTimeout(r, 25));
+              }
+              await new Promise((r) => setTimeout(r, 150));
+              pty.write("stty size\n");
               await until(() => clean().includes('40 100'), diag('sh-resize'));
-              pty.write("printf 'go-%s\\n' now; sleep 30\r\n");
+              pty.write("printf 'go-%s\\n' now; sleep 30\n");
               await until(() => clean().includes('go-now'), diag('sh-sleep'));
               await new Promise((r) => setTimeout(r, 1000));
               pty.write('\x03');
               await new Promise((r) => setTimeout(r, 300));
-              pty.write("printf 'after-%s\\n' int\r\n");
+              pty.write("printf 'after-%s\\n' int\n");
               await until(() => clean().includes('after-int'), diag('sh-ctrlc'));
               pty.kill();
               pty.close();
@@ -178,6 +184,44 @@ fn unsupported_pty_refuses_cleanly() {
     let console = Console::capture();
     let r = run_file(
         &dir.join("pty.test.ts"),
+        &Options::default(),
+        Host::with_console(console.clone()),
+    );
+    print!("{}", console.take());
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn closing_pty_with_unread_backlog_does_not_deadlock() {
+    let dir = tree(&[("blob.txt", &"x".repeat(700 * 1024))]);
+    let blob = dir.join("blob.txt").to_string_lossy().into_owned();
+    let test_src = format!(
+        r#"
+        import {{ expect, it }} from 'xmas:test';
+        import {{ spawn }} from 'xmas:pty';
+
+        it('closes cleanly even when unread output fills the backlog', async () => {{
+          const blob = {blob:?};
+          const file = process.platform === 'win32' ? 'cmd.exe' : '/bin/sh';
+          const args = process.platform === 'win32'
+            ? ['/Q', '/C', 'type "' + blob + '" & ping -n 6 127.0.0.1 >nul']
+            : ['-c', 'cat "$1"; sleep 10', 'sh', blob];
+          const pty = spawn(file, args, {{ cols: 80, rows: 24 }});
+          // Hold the JS thread so ConPTY/PTY output fills the channel backlog before closing.
+          const until = Date.now() + 250;
+          while (Date.now() < until) {{}}
+          pty.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
+          pty.close();
+          const exit = await pty.exited;
+          expect(exit).toBeDefined();
+        }}, 15_000);
+        "#
+    );
+    let dir2 = tree(&[("backlog.test.ts", &test_src)]);
+    let console = Console::capture();
+    let r = run_file(
+        &dir2.join("backlog.test.ts"),
         &Options::default(),
         Host::with_console(console.clone()),
     );

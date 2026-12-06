@@ -1065,6 +1065,30 @@ fn os_reports_the_machine() {
     assert_eq!(h.expect_text("String(os.homedir().length > 0)"), "true");
     assert_eq!(h.expect_text("String(os.tmpdir().length > 0)"), "true");
     assert_eq!(h.expect_text("typeof os.userInfo().username"), "string");
+
+    let custom_host = xmas_runtime::host::Host::capture();
+    #[cfg(not(windows))]
+    {
+        custom_host.env.set("TMPDIR", "/tmp/xmas-tmpdir-test///");
+        let mut custom = Harness::with_host(custom_host);
+        xmas_runtime::modules::install(custom.driver()).expect("install modules");
+        assert_eq!(custom.expect_text("os.tmpdir()"), "/tmp/xmas-tmpdir-test");
+
+        let unset_host = xmas_runtime::host::Host::capture();
+        unset_host.env.remove("TMPDIR");
+        unset_host.env.remove("TMP");
+        unset_host.env.remove("TEMP");
+        let mut unset = Harness::with_host(unset_host);
+        xmas_runtime::modules::install(unset.driver()).expect("install modules");
+        assert_eq!(unset.expect_text("os.tmpdir()"), "/tmp");
+    }
+    #[cfg(windows)]
+    {
+        custom_host.env.set("TEMP", r"C:\Temp\xmas-tmpdir-test\\\");
+        let mut custom = Harness::with_host(custom_host);
+        xmas_runtime::modules::install(custom.driver()).expect("install modules");
+        assert_eq!(custom.expect_text("os.tmpdir()"), r"C:\Temp\xmas-tmpdir-test");
+    }
 }
 
 #[test]
