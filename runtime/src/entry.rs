@@ -125,10 +125,69 @@ pub fn run_eval_with_preloads_exit(
 }
 
 fn finish_driver(driver: &mut Driver) -> Result<i32, String> {
-    driver.run_until_idle_blocking()?;
-    let rejected = driver.take_rejections();
-    if !rejected.is_empty() {
-        return Err(rejected.join("\n"));
+    use std::time::Instant;
+    loop {
+        let slice = driver.slice()?;
+        let pending = driver
+            .runtime()
+            .is_job_pending()
+            .map_err(|error| format!("{error}"))?;
+        if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
+            continue;
+        }
+        let (rejected, dispatched) = driver.dispatch_rejections()?;
+        if !rejected.is_empty() {
+            return Err(rejected.join("\n"));
+        }
+        if dispatched {
+            continue;
+        }
+        let deadline = driver.host.timers.next_deadline();
+        let until = |when: Option<Instant>| async move {
+            match when {
+                Some(when) => {
+                    let wait = when.saturating_duration_since(Instant::now());
+                    if !wait.is_zero() {
+                        smol::Timer::after(wait).await;
+                    }
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        if driver.host.bridge.has_work() {
+            let bridge = &driver.host.bridge;
+            let host_pending = &driver.host.pending;
+            smol::block_on(futures_lite::future::or(
+                bridge.wait(host_pending),
+                until(deadline),
+            ));
+        } else if driver.host.timers.has_ref() {
+            if let Some(when) = deadline {
+                let wait = when.saturating_duration_since(Instant::now());
+                if !wait.is_zero() {
+                    let host_pending = driver.host.pending.clone();
+                    smol::block_on(futures_lite::future::or(
+                        async move {
+                            smol::Timer::after(wait).await;
+                        },
+                        async move { host_pending.wait().await },
+                    ));
+                }
+            }
+        } else if driver.host.pending.outstanding() > 0 {
+            match deadline {
+                None => driver.host.pending.wait_blocking(),
+                Some(_) => {
+                    let host_pending = driver.host.pending.clone();
+                    smol::block_on(futures_lite::future::or(
+                        async move { host_pending.wait().await },
+                        until(deadline),
+                    ));
+                }
+            }
+        } else {
+            break;
+        }
     }
     let code = driver.eval_number(
         "typeof globalThis.__process_finish === 'function' ? globalThis.__process_finish() : 0",

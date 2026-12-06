@@ -2,6 +2,8 @@
   // xmas:test. Collection (describe/test/hooks) builds a tree while the file
   // loads; __xmas_test_start then runs it and leaves a JSON summary in __xmas_test_result.
   const HAS = Object.prototype.hasOwnProperty;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
   const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 
   class Raw { constructor(s) { this.s = s; } }
@@ -430,8 +432,8 @@
   function invoke(fn, ms) {
     return new Promise((resolve, reject) => {
       let done = false;
-      const timer = setTimeout(() => { if (!done) { done = true; reject(new Error('Test timed out after ' + ms + 'ms')); } }, ms);
-      const finish = (error, failed) => { if (done) return; done = true; clearTimeout(timer); failed ? reject(error) : resolve(); };
+      const timer = realSetTimeout(() => { if (!done) { done = true; reject(new Error('Test timed out after ' + ms + 'ms')); } }, ms);
+      const finish = (error, failed) => { if (done) return; done = true; realClearTimeout(timer); failed ? reject(error) : resolve(); };
       try {
         if (fn.length >= 1) {
           fn((error) => finish(error, !!error));

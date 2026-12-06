@@ -414,3 +414,82 @@ fn fetch_is_a_module_and_a_global() {
     let same = h.property(&namespace, "same").unwrap();
     assert!(format!("{same:?}").contains("true"));
 }
+
+#[test]
+fn fetch_abort_signal_closes_streaming_body_socket() {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let closed_on_server = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&closed_on_server);
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept");
+        let _ = socket.set_read_timeout(Some(std::time::Duration::from_millis(50)));
+        let mut req_buf = Vec::new();
+        let mut tmp = [0u8; 256];
+        while !req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            match std::io::Read::read(&mut socket, &mut tmp) {
+                Ok(0) => break,
+                Ok(n) => req_buf.extend_from_slice(&tmp[..n]),
+                Err(_) => break,
+            }
+        }
+        let _ = socket.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+        );
+        for i in 0..200 {
+            let payload = format!("data: {i}\n\n");
+            let chunk = format!("{:x}\r\n{payload}\r\n", payload.len());
+            if socket.write_all(chunk.as_bytes()).is_err() {
+                flag.store(true, Ordering::SeqCst);
+                return;
+            }
+            let _ = socket.flush();
+            // Also probe if peer closed on write side.
+            let mut buf = [0u8; 16];
+            match std::io::Read::read(&mut socket, &mut buf) {
+                Ok(0) => {
+                    flag.store(true, Ordering::SeqCst);
+                    return;
+                }
+                Err(e) if e.kind() != std::io::ErrorKind::WouldBlock && e.kind() != std::io::ErrorKind::TimedOut => {
+                    flag.store(true, Ordering::SeqCst);
+                    return;
+                }
+                _ => {}
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    });
+
+    let mut h = Harness::with_modules();
+    h.eval(&format!(
+        "(async () => {{
+            const ac = new AbortController();
+            const res = await fetch('http://127.0.0.1:{port}/sse', {{ signal: ac.signal }});
+            const reader = res.body.getReader();
+            let count = 0;
+            try {{
+                while (true) {{
+                    const {{ done }} = await reader.read();
+                    if (done) break;
+                    count += 1;
+                    if (count === 2) ac.abort();
+                }}
+            }} catch (e) {{
+                globalThis.errName = e && e.name;
+            }}
+            globalThis.count = count;
+        }})();"
+    ))
+    .unwrap();
+    idle(&mut h);
+    server.join().expect("server");
+    assert_eq!(h.expect_text("String(errName)"), "AbortError");
+    assert!(closed_on_server.load(Ordering::SeqCst), "server did not see client disconnect");
+}

@@ -5,6 +5,8 @@ use std::time::Duration;
 use quickjs_oxide::engine::api::core::Value;
 use xmas_runtime::testkit::{Harness, text_of};
 
+mod common;
+
 /// Evaluate `body` with the realm prelude in scope, and read back what it answers.
 ///
 /// The prelude installs `xmas:realm` on the global, so a test reaches it without importing a
@@ -696,4 +698,61 @@ fn wasm_with_vector_locals_runs_inside_a_realm() {
         settled(&mut h, &format!("globalThis.__r.evaluate('{source}')")),
         "value:[7,0,0,0]"
     );
+}
+
+#[test]
+fn parses_accepts_top_level_await_in_js() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    assert_eq!(
+        run(&mut h, "return String(globalThis.__r.parses('export default (await Promise.resolve(1));', { identifier: 'eval.js' }));"),
+        "true"
+    );
+}
+
+#[test]
+fn dynamic_import_linker_error_is_caught_inside_try_catch() {
+    let mut h = Harness::with_modules();
+    realm(&mut h);
+    assert_eq!(
+        settled(
+            &mut h,
+            r#"globalThis.__r.evaluate(
+                'let msg = ""; try { await import("mcp:needs-login"); } catch (e) { msg = e.message; } export default msg;',
+                {
+                    identifier: 'app.ts',
+                    linker(spec) {
+                        if (spec === 'mcp:needs-login') throw new Error('sign-in required');
+                    },
+                }
+            )"#,
+        ),
+        r#"value:"sign-in required""#
+    );
+}
+
+#[test]
+fn timeout_ms_interrupts_synchronous_spin() {
+    let dir = common::tree(&[(
+        "timeout.test.ts",
+        r#"
+        import { expect, it } from 'xmas:test';
+        import { createRealm } from 'xmas:realm';
+
+        it('interrupts a synchronous spin and leaves the realm usable', async () => {
+          const r = createRealm({ name: 'spin' });
+          const err = await r.evaluate('while (true) {}', { timeoutMs: 100 }).catch((e: Error) => e);
+          expect((err as Error).message).toMatch(/timed out/i);
+          expect(r.killed).toBe(false);
+          const ok = await r.evaluate('export default 1 + 2;');
+          expect(ok.value).toBe(3);
+        });
+        "#,
+    )]);
+    let r = xmas_runtime::testrun::run_file(
+        &dir.join("timeout.test.ts"),
+        &xmas_runtime::testrun::Options::default(),
+        xmas_runtime::host::Host::capture(),
+    );
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }

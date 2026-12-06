@@ -11,6 +11,9 @@
   // before it tries the disk, so the name lands on the source that was just compiled; giving it a
   // './' prefix or escaping it would stop it matching the key.
 
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+
   function asModule(name) {
     return import(name);
   }
@@ -29,12 +32,34 @@
   // sources, the values it provided (and the host callbacks inside them), its aliases. Not while
   // one of its evaluations is still in flight -- the engine may yet ask for a module it has not
   // loaded -- so such a realm is noted here and released when the last one settles.
+  const DEFERRED_ERRORS = new Map();
+  const REALM_DEFERRED = new Map();
+  let nextDeferredErrorId = 1;
+  Object.defineProperty(globalThis, '__realm_deferred_error', {
+    value: function (errId) {
+      return DEFERRED_ERRORS.get(errId);
+    },
+    configurable: true,
+  });
+
+  function releaseDeferredErrors(id) {
+    const set = REALM_DEFERRED.get(id);
+    if (!set) return;
+    REALM_DEFERRED.delete(id);
+    for (const errId of set) DEFERRED_ERRORS.delete(errId);
+  }
+
+  function releaseRealm(id) {
+    releaseDeferredErrors(id);
+    __realm_release(id);
+  }
+
   const COLLECTED = new Set();
   const RELEASE =
     typeof FinalizationRegistry === 'function'
       ? new FinalizationRegistry(function (id) {
           if (WAITING.has(id)) COLLECTED.add(id);
-          else __realm_release(id);
+          else releaseRealm(id);
         })
       : null;
 
@@ -58,8 +83,26 @@
     async function walk(name, where, text) {
       if (walked.has(name)) return;
       walked.add(name);
-      for (const specifier of specifiersOf(text)) {
-        const answer = await linker(specifier, where);
+      for (const entry of specifiersOf(text)) {
+        const specifier = entry.specifier;
+        let answer;
+        try {
+          answer = await linker(specifier, where);
+        } catch (error) {
+          if (!entry.dynamic) throw error;
+          const errId = nextDeferredErrorId++;
+          DEFERRED_ERRORS.set(errId, error);
+          let errSet = REALM_DEFERRED.get(id);
+          if (!errSet) REALM_DEFERRED.set(id, (errSet = new Set()));
+          errSet.add(errId);
+          const target = __realm_compile(
+            id,
+            'deferred-error-' + errId + '.js',
+            'throw globalThis.__realm_deferred_error(' + errId + ');',
+          );
+          __realm_alias(name, specifier, target);
+          continue;
+        }
         if (answer === undefined || answer === null) continue;
         if (typeof answer !== "object") {
           throw new TypeError(
@@ -309,11 +352,16 @@
   function specifiersOf(source) {
     const tokens = tokensOf(source);
     const found = [];
-    const seen = new Set();
-    const add = function (specifier) {
-      if (seen.has(specifier)) return;
-      seen.add(specifier);
-      found.push(specifier);
+    const seen = new Map();
+    const add = function (specifier, dynamic) {
+      const prev = seen.get(specifier);
+      if (prev !== undefined) {
+        if (!dynamic) prev.dynamic = false;
+        return;
+      }
+      const entry = { specifier: specifier, dynamic: dynamic };
+      seen.set(specifier, entry);
+      found.push(entry);
     };
     for (let index = 0; index < tokens.length; index++) {
       const token = tokens[index];
@@ -334,17 +382,17 @@
             close.kind === "punct" &&
             close.value === ")"
           ) {
-            add(specifier.value);
+            add(specifier.value, true);
           }
           continue;
         }
         if (next.kind === "string") {
-          add(next.value);
+          add(next.value, false);
           continue;
         }
       }
       const specifier = fromSpecifier(tokens, index + 1);
-      if (specifier !== undefined) add(specifier);
+      if (specifier !== undefined) add(specifier, false);
     }
     return found;
   }
@@ -390,11 +438,27 @@
       }
       const settings = options || {};
       const name = settings.identifier || 'esm.js';
+      const timeoutMs =
+        typeof settings.timeoutMs === 'number' && Number.isFinite(settings.timeoutMs) && settings.timeoutMs > 0
+          ? Math.floor(settings.timeoutMs)
+          : 0;
 
       // From here until the evaluation settles the engine is running this realm's code, and the
       // interrupt answers by looking at that. It has to be said before the import, because the
       // import is where the loop runs.
-      const entry = { reject: null, id };
+      let timer = 0;
+      const entry = {
+        reject: null,
+        id,
+        token: 0,
+        finished: false,
+        clearTimer: function () {
+          if (timer) {
+            realClearTimeout(timer);
+            timer = 0;
+          }
+        },
+      };
       const waiting = new Promise(function (_, reject) {
         entry.reject = reject;
       });
@@ -402,13 +466,26 @@
       if (!pending) WAITING.set(id, (pending = new Set()));
       pending.add(entry);
 
+      if (timeoutMs > 0 && typeof realSetTimeout === 'function') {
+        timer = realSetTimeout(function () {
+          timer = 0;
+          if (entry.finished) return;
+          done();
+          entry.reject(new Error('Script execution timed out after ' + timeoutMs + 'ms'));
+        }, timeoutMs);
+      }
+
       const done = function () {
+        if (entry.finished) return;
+        entry.finished = true;
+        entry.clearTimer();
         pending.delete(entry);
         if (pending.size === 0 && WAITING.get(id) === pending) {
           WAITING.delete(id);
-          if (COLLECTED.delete(id)) __realm_release(id);
+          if (COLLECTED.delete(id)) releaseRealm(id);
         }
-        __realm_end(id);
+        __realm_end(id, entry.token);
+        entry.token = 0;
       };
 
       // With a linker the engine is not asked what an import means: the caller is, once for every
@@ -420,11 +497,13 @@
           : __realm_load(id, name, source);
       const settled = Promise.resolve(start)
         .then(function (where) {
-          __realm_begin(id);
+          if (entry.finished) return undefined;
+          entry.token = __realm_begin(id, timeoutMs);
           return asModule(where);
         })
         .then(function (namespace) {
           done();
+          if (!namespace) return { value: undefined, identifier: name };
           return {
             value: Object.hasOwn(namespace, 'default') ? namespace.default : undefined,
             identifier: name,
@@ -433,7 +512,7 @@
           done();
           throw error;
         });
-      // Whichever comes first: the module finishing, or the realm being killed under it.
+      // Whichever comes first: the module finishing, or the realm being killed/timed out under it.
       return Promise.race([settled, waiting]);
     }
 
@@ -575,10 +654,14 @@
       const pending = WAITING.get(id);
       if (pending) {
         WAITING.delete(id);
-        for (const entry of pending) entry.reject(reason);
+        for (const entry of pending) {
+          entry.finished = true;
+          entry.clearTimer();
+          entry.reject(reason);
+        }
       }
       COLLECTED.delete(id);
-      __realm_release(id);
+      releaseRealm(id);
     }
   }
 
@@ -598,15 +681,39 @@
       if (__realm_alive(id)) continue;
       WAITING.delete(id);
       for (const entry of pending) {
+        entry.finished = true;
+        entry.clearTimer();
         entry.reject(reason instanceof Error ? reason : new Error(String(reason)));
         any = true;
       }
       COLLECTED.delete(id);
-      __realm_release(id);
+      releaseRealm(id);
     }
-    __realm_end(-1);
+    __realm_end(-1, 0);
     return any;
   }
 
-  globalThis.__realm_module = { abandon: abandon, createRealm: createRealm, Realm: Realm, default: createRealm };
+  function abandonTimeout(id, token, ms) {
+    const pending = WAITING.get(id);
+    if (!pending) return false;
+    let found = null;
+    for (const entry of pending) {
+      if (entry.token === token) {
+        found = entry;
+        break;
+      }
+    }
+    if (!found) return false;
+    found.finished = true;
+    found.clearTimer();
+    pending.delete(found);
+    if (pending.size === 0 && WAITING.get(id) === pending) {
+      WAITING.delete(id);
+      if (COLLECTED.delete(id)) releaseRealm(id);
+    }
+    found.reject(new Error('Script execution timed out after ' + ms + 'ms'));
+    return true;
+  }
+
+  globalThis.__realm_module = { abandon: abandon, abandonTimeout: abandonTimeout, createRealm: createRealm, Realm: Realm, default: createRealm };
 })();

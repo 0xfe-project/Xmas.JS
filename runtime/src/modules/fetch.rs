@@ -137,6 +137,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
                     // cloned before the request takes one, so the pump can watch the same flag
                     let abort = Arc::clone(&cancel);
+                    let pump_stop = stop_rx.clone();
                     smol::spawn(async move {
                         // An abort has to reach a request that is still waiting for its
                         // response, so the wait races the stop signal instead of polling a flag.
@@ -153,7 +154,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                                 let encoding = response.encoding;
                                 let body = response.body;
                                 smol::spawn(
-                                    async move { pump(body, encoding, chunk_tx, abort).await },
+                                    async move { pump(body, encoding, chunk_tx, abort, pump_stop).await },
                                 )
                                 .detach();
                                 smol::spawn(async move { serve(request_rx, chunk_rx).await })
@@ -219,7 +220,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         return Ok(Value::Undefined);
                     };
                     body.cancel.store(true, Ordering::Relaxed);
-                    let _ = body.stop.try_send(());
+                    body.stop.close();
                     // The error goes through the same channel as the chunks, so a read that is
                     // already waiting rejects now instead of waiting for a byte that never comes.
                     let chunks = body.chunks.clone();
@@ -245,6 +246,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let body = state.bodies.borrow_mut().remove(&(id as u64));
                     if let Some(body) = body {
                         body.cancel.store(true, Ordering::Relaxed);
+                        body.stop.close();
                     }
                     Ok(Value::Undefined)
                 },
@@ -272,7 +274,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
 /// Split the NUL-joined header list JS hands over.
 /// The TLS options node:https hands over, NUL-joined in a fixed order: ca, insecure ("1" or
-/// empty), cert, key. An empty field is an option not given.
+/// empty), cert, key, servername. An empty field is an option not given.
 fn client_options(text: &str) -> ClientOptions {
     let mut fields = text.split('\0');
     let mut next = || {
@@ -285,11 +287,13 @@ fn client_options(text: &str) -> ClientOptions {
     let insecure = next().is_some();
     let cert = next();
     let key = next();
+    let servername = next();
     ClientOptions {
         ca,
         insecure,
         cert,
         key,
+        servername,
     }
 }
 
@@ -367,27 +371,62 @@ async fn pump(
     encoding: Encoding,
     chunks: smol::channel::Sender<Chunk>,
     cancel: Arc<AtomicBool>,
+    stop: smol::channel::Receiver<()>,
 ) {
     let mut decoder = Decoder::new(encoding);
     let mut buffer = vec![0u8; 16 * 1024];
 
     loop {
         if cancel.load(Ordering::Relaxed) {
-            let _ = chunks.send(Chunk::Error(ABORTED.to_string())).await;
+            drop(body);
+            let _ = chunks.try_send(Chunk::Error(ABORTED.to_string()));
             return;
         }
-        let read = match body.read(&mut buffer).await {
-            Ok(0) => break,
-            Ok(read) => read,
-            Err(error) => {
+        enum Next {
+            Read(std::io::Result<usize>),
+            Stopped,
+        }
+        let next = futures_lite::future::or(
+            async { Next::Read(body.read(&mut buffer).await) },
+            async {
+                let _ = stop.recv().await;
+                Next::Stopped
+            },
+        )
+        .await;
+        let read = match next {
+            Next::Stopped => {
+                drop(body);
+                if cancel.load(Ordering::Relaxed) {
+                    let _ = chunks.try_send(Chunk::Error(ABORTED.to_string()));
+                }
+                return;
+            }
+            Next::Read(Ok(0)) => break,
+            Next::Read(Ok(read)) => read,
+            Next::Read(Err(error)) => {
                 let _ = chunks.send(Chunk::Error(error.to_string())).await;
                 return;
             }
         };
         let ended = match decoder.push(&buffer[..read]) {
             Ok((bytes, ended)) => {
-                if !bytes.is_empty() && chunks.send(Chunk::Data(bytes)).await.is_err() {
-                    return;
+                if !bytes.is_empty() {
+                    let sent = futures_lite::future::or(
+                        async { chunks.send(Chunk::Data(bytes)).await.is_ok() },
+                        async {
+                            let _ = stop.recv().await;
+                            false
+                        },
+                    )
+                    .await;
+                    if !sent {
+                        drop(body);
+                        if cancel.load(Ordering::Relaxed) {
+                            let _ = chunks.try_send(Chunk::Error(ABORTED.to_string()));
+                        }
+                        return;
+                    }
                 }
                 ended
             }

@@ -265,7 +265,7 @@
         const name = equals >= 0 ? body.slice(0, equals) : body;
         const definition = options[name];
         if (!definition) {
-          if (strict) throw new TypeError('Unknown option ' + arg);
+          if (strict) throw new TypeError("Unknown option '" + arg + "'");
           unknown.push(name);
           continue;
         }
@@ -296,7 +296,7 @@
           (options[body] ? body : undefined);
         const definition = name === undefined ? undefined : options[name];
         if (!definition) {
-          if (strict) throw new TypeError('Unknown option ' + arg);
+          if (strict) throw new TypeError("Unknown option '" + arg + "'");
           unknown.push(body);
           continue;
         }
@@ -316,7 +316,7 @@
       positionals.push(arg);
     }
     if (!allowPositionals && positionals.length > 0) {
-      throw new TypeError('Unexpected argument ' + positionals[0]);
+      throw new TypeError("Unexpected argument '" + positionals[0] + "'");
     }
     // An option that was not given takes its `default`, as in Node; one that has none stays absent.
     for (const name of Object.keys(options)) {

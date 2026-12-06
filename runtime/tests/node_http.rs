@@ -464,3 +464,35 @@ http.get("http://127.0.0.1:1/wrong", { port: %PORT%, path: "/by-options" });
     );
     assert!(called.contains("default=https%3A "), "{called}");
 }
+
+#[test]
+fn http_request_does_not_auto_follow_redirects() {
+    let port = free_port();
+    let script = r#"
+import http from "node:http";
+
+const server = http.createServer((request, response) => {
+  if (request.url === "/start") {
+    response.writeHead(308, { location: "/target" }).end();
+  } else if (request.url === "/target") {
+    response.writeHead(200).end("followed");
+  } else {
+    http.get("http://127.0.0.1:%PORT%/start", (res) => {
+      response.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({ status: res.statusCode, location: res.headers.location }),
+      );
+    });
+  }
+});
+server.listen(%PORT%, "127.0.0.1");
+"#
+    .replace("%PORT%", &port.to_string());
+    let _running = run(script);
+    let mut stream = connect(port);
+    stream
+        .write_all(b"GET /probe HTTP/1.1\r\nHost: t\r\n\r\n")
+        .expect("write");
+    let (head, body) = response(&mut stream);
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, r#"{"status":308,"location":"/target"}"#);
+}

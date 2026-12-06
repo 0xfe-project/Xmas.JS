@@ -6,6 +6,7 @@ import { Database, SQLiteError, constants as sqliteConstants } from "xmas:sqlite
 import DefaultDatabase from "xmas:sqlite";
 import { Image } from "xmas:image";
 import createRealmDefault, { createRealm, Realm } from "xmas:realm";
+import { spawn as spawnPty, type Pty, type PtyExit } from "xmas:pty";
 import semver, { order } from "xmas:semver";
 import { describe, test, it, expect, beforeEach, mock, spyOn, jest, vi, setDefaultTimeout, type Mock } from "xmas:test";
 
@@ -18,6 +19,11 @@ async function shellModule(): Promise<void> {
     const relaxed = shell$({ nothrow: true, quiet: true, cwd: "/tmp" });
     const failed = await relaxed`exit 1`;
     const sig: number | null = failed.signal;
+    const lines: string[] = head.lines();
+    const parsed: unknown = head.json();
+    const decoded: string = head.text("utf8");
+    const ctrl = new AbortController();
+    const withSignal: Output = await shell$({ signal: ctrl.signal })`echo hi`;
 
     const piped = await shell$`printf one`.pipe`wc -w`;
     const piped2 = await shell$`printf a`.pipe(shell$`tr a-z A-Z`).timeout("1s").nothrow();
@@ -42,7 +48,19 @@ async function shellModule(): Promise<void> {
             const e: number | null = error.exitCode;
         }
     }
-    void [code, ok, sig, piped, piped2, synced, files, filesSync, json, red];
+    void [code, ok, sig, lines, parsed, decoded, withSignal, piped, piped2, synced, files, filesSync, json, red];
+}
+
+function ptyUse(): void {
+    const pty: Pty = spawnPty("/bin/sh", [], { cols: 80, rows: 24, cwd: "/tmp" });
+    const unsub = pty.onData((chunk: Uint8Array) => void chunk);
+    pty.write("echo hi\n");
+    pty.resize(100, 40);
+    pty.kill("SIGTERM");
+    pty.close();
+    const done: Promise<PtyExit> = pty.exited;
+    unsub();
+    void done;
 }
 
 // The same API as globals, no import.
@@ -135,6 +153,7 @@ async function realm(): Promise<void> {
     const evaluation = await r.evaluate("export default 1 + 1;", {
         identifier: "main.ts",
         linker: async (specifier) => (specifier === "host" ? r.values({ answer: 42 }) : undefined),
+        timeoutMs: 100,
     });
     const value: unknown = evaluation.value;
     const fn = await r.eval("(a, b) => a + b");
@@ -206,5 +225,5 @@ import { fetch as shellFetch } from "xmas:shell";
 // @ts-expect-error xmas:entry is internal and not importable.
 import * as entry from "xmas:entry";
 
-void [shellModule, shellGlobals, sqlite, image, realm, semverUse, testing, shellFetch, entry];
+void [shellModule, shellGlobals, ptyUse, sqlite, image, realm, semverUse, testing, shellFetch, entry];
 export {};

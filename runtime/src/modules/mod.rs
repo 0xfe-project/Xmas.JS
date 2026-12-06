@@ -24,6 +24,7 @@ pub mod os;
 pub mod path;
 pub mod perf_hooks;
 pub mod process;
+pub mod pty;
 pub mod realm;
 pub mod semver;
 pub mod server;
@@ -114,6 +115,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     ffi::install(driver)?;
     // $ runs a command through the platform shell, and needs nothing above it.
     exec::install(driver)?;
+    pty::install(driver)?;
     // child_process builds Readables and Writables out of the same host, so it comes after stream
     // node:net/http/readline for @botiverse/oar compatibility
     net::install(driver)?;

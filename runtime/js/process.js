@@ -149,6 +149,16 @@
       return finishStatus(undefined);
     },
   });
+  Object.defineProperty(globalThis, '__process_unhandled_rejection', {
+    value: (reason, promise) => {
+      if (process.listenerCount('unhandledRejection') > 0) {
+        process.emit('unhandledRejection', reason, promise);
+        return true;
+      }
+      return false;
+    },
+    configurable: true,
+  });
 
   process.argv = meta.argv;
   process.argv0 = meta.argv.length > 0 ? meta.argv[0] : '';

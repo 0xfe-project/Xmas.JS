@@ -93,13 +93,38 @@
       }
       return out;
     }
-    fill(value, name) {
+    fill(value, offset, end, name) {
+      let start = 0;
+      let stop = this.length;
+      if (typeof offset === 'string') {
+        name = offset;
+      } else if (offset !== undefined) {
+        const n = Number(offset);
+        start = Number.isNaN(n) ? 0 : Math.max(0, Math.min(this.length, Math.trunc(n)));
+        if (typeof end === 'string') {
+          name = end;
+        } else if (end !== undefined) {
+          const e = Number(end);
+          stop = Number.isNaN(e) ? 0 : Math.max(0, Math.min(this.length, Math.trunc(e)));
+        }
+      }
+      if (start >= stop) return this;
       if (typeof value === 'string') {
         const bytes = Buffer.fromString(value, name);
-        for (let i = 0; i < this.length; i++) this[i] = bytes[i % bytes.length];
+        if (bytes.length === 0) {
+          super.fill(0, start, stop);
+        } else {
+          for (let i = start; i < stop; i++) this[i] = bytes[(i - start) % bytes.length];
+        }
         return this;
       }
-      return super.fill(value);
+      if (value instanceof Uint8Array) {
+        if (value.length === 0) return this;
+        for (let i = start; i < stop; i++) this[i] = value[(i - start) % value.length];
+        return this;
+      }
+      if (value === undefined) return super.fill(0, start, stop);
+      return super.fill(Number(value) & 0xff, start, stop);
     }
     // Node's write(string[, offset[, length]][, encoding]): copies as many whole bytes as fit and
     // answers how many it wrote. A UTF-8 character that would not fit entirely is left out.

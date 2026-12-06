@@ -61,6 +61,22 @@
     toString() {
       return this.stdout;
     }
+
+    lines(delimiter = /\r?\n/) {
+      if (this.stdout === '') return [];
+      const parts = this.stdout.split(delimiter);
+      if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
+      return parts;
+    }
+
+    json() {
+      return JSON.parse(this.stdout);
+    }
+
+    text(encoding) {
+      if (encoding === undefined || encoding === null) return this.stdout;
+      return Buffer.from(this.stdout, 'utf8').toString(encoding);
+    }
   }
 
   class ProcessError extends Error {
@@ -262,6 +278,12 @@
     const options = job._options;
     const command = job._command;
     const quiet = options.quiet === true || preset.quiet === true;
+    const signal = options.signal !== undefined ? options.signal : preset.signal;
+    if (signal !== undefined && signal !== null && signal.aborted) {
+      throw signal.reason !== undefined
+        ? signal.reason
+        : new DOMException('The operation was aborted', 'AbortError');
+    }
     if (!quiet && preset.verbose === true) console.log(command);
 
     const id = ids++;
@@ -272,17 +294,30 @@
     __exec_spawn(id, command, cwd, env, input !== undefined);
 
     let timedOut = false;
+    let aborted = false;
+    let exited = false;
     let timer = 0;
     const deadline = options.timeout !== undefined ? duration(options.timeout) : preset.timeout;
     if (deadline !== undefined && deadline > 0) {
       timer = setTimeout(() => {
-        timedOut = true;
+        if (!exited) timedOut = true;
         try {
           __exec_kill(id);
         } catch (error) {
           // The command finished on its own between the timer and the kill; nothing to stop.
         }
       }, deadline);
+    }
+    const onAbort = () => {
+      if (!exited) aborted = true;
+      try {
+        __exec_kill(id);
+      } catch (error) {
+        // The command finished between the abort and the kill; nothing to stop.
+      }
+    };
+    if (signal !== undefined && signal !== null && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
     }
 
     // Both pipes are read while the command runs: a command that fills a pipe before we ask for its
@@ -298,7 +333,10 @@
 
     let status;
     try {
-      const waiting = __exec_wait(id);
+      const waiting = __exec_wait(id).then((raw) => {
+        exited = true;
+        return raw;
+      });
       const writes = input !== undefined
         ? __exec_write(id, input).then(() => { __exec_end(id); }, () => { __exec_end(id); })
         : Promise.resolve();
@@ -306,6 +344,9 @@
       status = JSON.parse(await waiting);
     } finally {
       if (timer !== 0) clearTimeout(timer);
+      if (signal !== undefined && signal !== null && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
     }
 
     __exec_close(id);
@@ -322,6 +363,11 @@
       if (output.stderr !== '') console.error(output.stderr.replace(/\n$/, ''));
     }
 
+    if (aborted) {
+      throw signal !== undefined && signal !== null && signal.reason !== undefined
+        ? signal.reason
+        : new DOMException('The operation was aborted', 'AbortError');
+    }
     if (timedOut) throw new ProcessError(command, output, 'timed out after ' + deadline + 'ms');
     if (!output.ok && options.nothrow !== true && preset.nothrow !== true) {
       throw new ProcessError(command, output);
@@ -374,6 +420,7 @@
     preferLocal: true,
     halt: false,
     input: undefined,
+    signal: undefined,
     spawn: null,
     log: null,
   };
@@ -389,11 +436,15 @@
       }
       const values = Array.prototype.slice.call(arguments, 1);
       let command = preset.prefix + pieces[0];
+      const formatValue = (item) => {
+        if (item !== null && typeof item === 'object' && item[RAW] === true) return item.text;
+        if (item instanceof ProcessOutput) return preset.quote(item.stdout.replace(/\n$/, ''));
+        return preset.quote(item);
+      };
       for (let i = 0; i < values.length; i++) {
         const value = values[i];
-        if (value !== null && typeof value === 'object' && value[RAW] === true) command += value.text;
-        else if (value instanceof ProcessOutput) command += preset.quote(value.stdout.replace(/\n$/, ''));
-        else command += preset.quote(value);
+        if (Array.isArray(value)) command += value.map(formatValue).join(' ');
+        else command += formatValue(value);
         command += pieces[i + 1];
       }
       command += preset.postfix;
@@ -406,7 +457,7 @@
       return runSync(job);
     };
 
-    const writable = ['cwd', 'env', 'verbose', 'quiet', 'nothrow', 'timeout', 'prefix', 'postfix', 'preferLocal', 'halt', 'input'];
+    const writable = ['cwd', 'env', 'verbose', 'quiet', 'nothrow', 'timeout', 'prefix', 'postfix', 'preferLocal', 'halt', 'input', 'signal'];
     for (const name of writable) {
       Object.defineProperty(tag, name, {
         get() {

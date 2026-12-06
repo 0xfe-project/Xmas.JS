@@ -45,6 +45,8 @@ pub struct ClientOptions {
     /// A client certificate chain and its key (PEM), presented when the server asks.
     pub cert: Option<String>,
     pub key: Option<String>,
+    /// TLS SNI and certificate verification name when dialing a separate address (e.g. a pinned IP).
+    pub servername: Option<String>,
 }
 
 impl ClientOptions {

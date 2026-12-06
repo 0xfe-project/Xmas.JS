@@ -231,20 +231,26 @@
     // built in JS carries its bytes in _bytes, and its body getter makes a stream out of them.
     if (typeof owner._native === 'number') {
       const id = owner._native;
+      const cleanup = owner._cleanup;
       owner._native = null;
+      owner._cleanup = null;
+      const finish = () => {
+        if (typeof cleanup === 'function') cleanup();
+        __fetch_free(id);
+      };
       return new Promise((resolve, reject) => {
         const step = () => {
           __fetch_read(id).then((chunk) => {
             if (chunk === 'eof') {
-              __fetch_free(id);
+              finish();
               resolve(concatBytes(chunks));
               return;
             }
             chunks.push(new Uint8Array(chunk));
             step();
           }, (error) => {
-            __fetch_free(id);
-            reject(error);
+            finish();
+            reject(error && error.message === ABORTED ? abortError() : error);
           });
         };
         step();
@@ -652,25 +658,33 @@
 
   const RESPONSE_INNER = new WeakMap();
 
-  function makeStream(id) {
+  function makeStream(id, cleanup) {
+    const finish = () => {
+      if (typeof cleanup === 'function') {
+        const fn = cleanup;
+        cleanup = null;
+        fn();
+      }
+      __fetch_free(id);
+    };
     return new ReadableStream({
       type: 'byte',
       pull(controller) {
         return __fetch_read(id).then((chunk) => {
           if (chunk === 'eof') {
-            __fetch_free(id);
+            finish();
             controller.close();
             return;
           }
           const bytes = new Uint8Array(chunk);
           if (bytes.length > 0) controller.enqueue(bytes);
         }, (error) => {
-          __fetch_free(id);
-          controller.error(error);
+          finish();
+          controller.error(error && error.message === ABORTED ? abortError() : error);
         });
       },
       cancel() {
-        __fetch_free(id);
+        finish();
       },
     });
   }
@@ -701,7 +715,7 @@
       this._stream = null;
     }
 
-    static _fromNative(id, description) {
+    static _fromNative(id, description, cleanup) {
       const fields = description.split(SEP);
       const response = Object.create(Response.prototype);
       const headers = new Headers();
@@ -716,7 +730,11 @@
       // A response that cannot have a body has none, and its native side is released now.
       const bodyless = fields[0] === '204' || fields[0] === '205' || fields[0] === '304';
       response._native = bodyless ? null : id;
-      if (bodyless) __fetch_free(id);
+      response._cleanup = bodyless ? null : (cleanup || null);
+      if (bodyless) {
+        if (typeof cleanup === 'function') cleanup();
+        __fetch_free(id);
+      }
       response._source = null;
       response._bytes = null;
       response._bodyUsed = false;
@@ -739,7 +757,10 @@
     get body() {
       if (this._source !== null) return this._source;
       if (this._native !== null) {
-        if (this._stream === null) this._stream = makeStream(this._native);
+        if (this._stream === null) {
+          this._stream = makeStream(this._native, this._cleanup);
+          this._cleanup = null;
+        }
         return this._stream;
       }
       if (this._bytes === null) return null;
@@ -851,17 +872,16 @@
       signal.addEventListener('abort', onAbort);
     }
 
+    const cleanup = () => {
+      if (signal !== null && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
     const body = request._bytes;
     return __fetch(id, request.method, request.url, headersWire(request.headers), request.redirect, body, tls)
-      .then((description) => {
-        if (signal !== null && typeof signal.removeEventListener === 'function') {
-          signal.removeEventListener('abort', onAbort);
-        }
-        return Response._fromNative(id, description);
-      }, (error) => {
-        if (signal !== null && typeof signal.removeEventListener === 'function') {
-          signal.removeEventListener('abort', onAbort);
-        }
+      .then((description) => Response._fromNative(id, description, cleanup), (error) => {
+        cleanup();
         if (error && error.message === ABORTED) throw abortError();
         throw error;
       });
