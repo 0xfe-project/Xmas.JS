@@ -279,6 +279,9 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    xmas_runtime::host::exec::clear_stdio_inheritance();
+
     // If this binary carries an embedded app, extract and run it immediately
     if let Some(result) = xmas_runtime::pack::try_run_embedded() {
         return match result {

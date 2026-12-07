@@ -139,7 +139,9 @@ fn windows_conpty_runs_resizes_interrupts_and_closes() {
                 await new Promise((r) => setTimeout(r, 25));
               }
               await new Promise((r) => setTimeout(r, 150));
-              pty.write("stty size\n");
+              // MSYS2 sh.exe handling SIGWINCH after ResizePseudoConsole can swallow the first byte of the
+              // next write when idle in readline; lead with a newline so `stty size` is never truncated.
+              pty.write("\nstty size\n");
               await until(() => clean().includes('40 100'), diag('sh-resize'));
               pty.write("printf 'go-%s\\n' now; sleep 30\n");
               await until(() => clean().includes('go-now'), diag('sh-sleep'));
@@ -222,6 +224,117 @@ fn closing_pty_with_unread_backlog_does_not_deadlock() {
     let console = Console::capture();
     let r = run_file(
         &dir2.join("backlog.test.ts"),
+        &Options::default(),
+        Host::with_console(console.clone()),
+    );
+    print!("{}", console.take());
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_conpty_git_sh_login_resize_and_long_output() {
+    let dir = tree(&[(
+        "pty-login.test.ts",
+        r#"
+        import { describe, expect, it } from 'xmas:test';
+        import fs from 'node:fs';
+        import { spawn } from 'xmas:pty';
+
+        const stripAnsi = (s: string) =>
+          s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
+
+        const until = async (
+          pred: () => boolean,
+          timeoutMs: number,
+          step: string,
+          state: () => { out: string; exit: unknown },
+        ) => {
+          const started = Date.now();
+          while (!pred()) {
+            const elapsed = Date.now() - started;
+            if (elapsed > timeoutMs) {
+              const { out, exit } = state();
+              throw new Error(
+                `timed out step=${step} elapsed=${elapsed}ms len=${out.length} exit=${JSON.stringify(exit)} cleanTail=${JSON.stringify(stripAnsi(out).slice(-600))} rawTail=${JSON.stringify(out.slice(-600))}`,
+              );
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+        };
+
+        describe('xmas:pty (Windows ConPTY Git login shell)', () => {
+          it('handles login shell resize without delay, Ctrl-C, and 800-line output', async () => {
+            const gitSh = 'C:\\Program Files\\Git\\usr\\bin\\sh.exe';
+            if (!fs.existsSync(gitSh)) return;
+
+            const env: Record<string, string> = {};
+            for (const [k, v] of Object.entries(process.env)) {
+              if (typeof v === 'string') env[k] = v;
+            }
+            const pathKey = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+            env[pathKey] = 'C:\\Program Files\\Git\\usr\\bin;C:\\Program Files\\Git\\bin;' + (env[pathKey] ?? '');
+            env.TERM = 'xterm-256color';
+            env.CHERE_INVOKING = '1';
+
+            // Part A: immediate --login -i writes, resize + immediate stty size, and Ctrl-C.
+            {
+              const pty = spawn(gitSh, ['--login', '-i'], { cols: 80, rows: 24, env });
+              let out = '';
+              let exitInfo: unknown = null;
+              pty.onData((bytes) => {
+                out += new TextDecoder().decode(bytes);
+              });
+              void pty.exited.then((info) => {
+                exitInfo = info;
+              });
+              const state = () => ({ out, exit: exitInfo });
+              pty.write('\n');
+              pty.write("printf 'hello-%s\\n' pty\n");
+              await until(() => stripAnsi(out).includes('hello-pty'), 15_000, 'partA-hello', state);
+              pty.resize(100, 40);
+              pty.write('stty size\n');
+              await until(() => stripAnsi(out).includes('40 100'), 10_000, 'partA-resize', state);
+              pty.write("printf 'ready-%s\\n' go; sleep 30\n");
+              await until(() => stripAnsi(out).includes('ready-go'), 10_000, 'partA-sleep', state);
+              await new Promise((r) => setTimeout(r, 1000));
+              pty.write('\x03');
+              await new Promise((r) => setTimeout(r, 300));
+              pty.write("printf 'marker-%s\\n' ok\n");
+              await until(() => stripAnsi(out).includes('marker-ok'), 10_000, 'partA-ctrlc', state);
+              pty.kill();
+              pty.close();
+              const exit = await pty.exited;
+              expect(exit).toBeDefined();
+            }
+
+            // Part B: immediate 80KB pipeline output + exit 3.
+            {
+              const pty = spawn(gitSh, ['--login', '-i'], { cols: 80, rows: 24, env });
+              let out = '';
+              let exitInfo: unknown = null;
+              pty.onData((bytes) => {
+                out += new TextDecoder().decode(bytes);
+              });
+              void pty.exited.then((info) => {
+                exitInfo = info;
+              });
+              const state = () => ({ out, exit: exitInfo });
+              pty.write(
+                "yes 0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789 | head -n 800; printf 'tail-%s\\n' end\n",
+              );
+              await until(() => stripAnsi(out).includes('tail-end'), 30_000, 'partB-tail', state);
+              pty.write('exit 3\n');
+              const exit = await pty.exited;
+              expect(exit.code).toBe(3);
+            }
+          }, 90_000);
+        });
+        "#,
+    )]);
+    let console = Console::capture();
+    let r = run_file(
+        &dir.join("pty-login.test.ts"),
         &Options::default(),
         Host::with_console(console.clone()),
     );

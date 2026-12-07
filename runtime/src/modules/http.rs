@@ -21,7 +21,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_lite::future;
-use quickjs_oxide::engine::api::core::{CallableRef, FromJs, IntoJs, RuntimeError, Scope, Value};
+use quickjs_oxide::engine::api::core::{
+    CallableRef, Context, FromJs, IntoJs, PromiseCapability, RuntimeError, Scope, Value,
+};
 use trillium::{Conn, Transport};
 use trillium_http::{Body, HttpConfig, HttpContext};
 use trillium_rustls::RustlsServerTransport;
@@ -31,6 +33,7 @@ use trillium_smol::SmolTransport;
 use crate::driver::Driver;
 use crate::host::bridge::{Bridge, Event, Request as Incoming};
 use crate::host::net::{Net, TcpListener};
+use crate::host::pending::{Job, Payload};
 use crate::host::server::{self as slots, Answer, AnswerBody};
 use crate::host::tls::{self, ServerOptions};
 use crate::modules::bytes;
@@ -53,7 +56,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     /// The realm's next server id comes from JS, so nothing is allocated here twice.
-    servers: RefCell<BTreeMap<u64, smol::channel::Sender<()>>>,
+    servers: RefCell<BTreeMap<u64, smol::channel::Sender<Option<Job>>>>,
     /// The TLS configuration of each https server, by the same id. A server with none is plain.
     tls: RefCell<BTreeMap<u64, TlsAcceptor>>,
 }
@@ -94,7 +97,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         .map(|address| address.port())
                         .unwrap_or(port as u16);
 
-                    let (stop, stopped) = smol::channel::bounded(1);
+                    let (stop, stopped) = smol::channel::bounded::<Option<Job>>(1);
                     state.servers.borrow_mut().insert(id, stop);
                     let context = Arc::new(HttpContext::new().with_config(
                         HttpConfig::default().with_received_body_max_len(128 * 1024 * 1024),
@@ -153,20 +156,32 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__https_configure: {error}"))?;
     }
 
-    // __http_close(id): stop taking new connections. Connections already open finish on their own.
+    // __http_close(id): stop taking new connections, returning a Promise that resolves once the
+    // accept loop drops the listener. Connections already open finish on their own.
     {
         let state = Rc::clone(&state);
+        let pending = driver.host.pending.clone();
         driver
             .context()
             .define_function(
                 &global,
                 "__http_close",
                 1,
-                move |_scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
-                    if let Some(stop) = state.servers.borrow_mut().remove(&(id as u64)) {
-                        let _ = stop.try_send(());
+                move |scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
+                    let Some(stop) = state.servers.borrow_mut().remove(&(id as u64)) else {
+                        return Ok(Value::Undefined);
+                    };
+                    let capability: PromiseCapability = scope.new_promise()?;
+                    let promise = capability.promise.clone();
+                    let job = pending.park(Box::new(move |context: &mut Context, _reply| {
+                        let _ = capability.resolve(context, Value::Undefined);
+                    }));
+                    if let Err(error) = stop.try_send(Some(job))
+                        && let Some(job) = error.into_inner()
+                    {
+                        job.finish(Ok(Payload::Text(String::new())));
                     }
-                    Ok(Value::Undefined)
+                    Ok(Value::Object(promise))
                 },
             )
             .map_err(|error| format!("__http_close: {error}"))?;
@@ -338,16 +353,26 @@ async fn accept(
     context: Arc<HttpContext>,
     bridge: Bridge,
     realm_slots: Rc<slots::State>,
-    stopped: smol::channel::Receiver<()>,
+    stopped: smol::channel::Receiver<Option<Job>>,
 ) {
     loop {
-        let accepted = future::or(async { Some(listener.accept().await) }, async {
-            stopped.recv().await.ok();
-            None
-        })
+        let accepted = future::or(
+            async {
+                let job = stopped.recv().await.ok().flatten();
+                Err(job)
+            },
+            async { Ok(listener.accept().await) },
+        )
         .await;
-        let Some(accepted) = accepted else {
-            return;
+        let accepted = match accepted {
+            Ok(accepted) => accepted,
+            Err(job) => {
+                drop(listener);
+                if let Some(job) = job {
+                    job.finish(Ok(Payload::Text(String::new())));
+                }
+                return;
+            }
         };
         match accepted {
             Ok((stream, peer)) => {

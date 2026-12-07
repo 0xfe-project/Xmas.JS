@@ -786,3 +786,31 @@ fn describe(status: std::process::ExitStatus, signaled: i32) -> String {
     let signal = "null".to_string();
     format!("{{\"code\":{code},\"signal\":{signal}}}")
 }
+
+/// Clear `HANDLE_FLAG_INHERIT` on this process's standard handles so detached or ignored
+/// grandchildren cannot accidentally inherit a parent's stdout/stderr pipes and block EOF.
+#[cfg(windows)]
+pub fn clear_stdio_inheritance() {
+    use std::ffi::c_void;
+
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5;
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> *mut c_void;
+        fn SetHandleInformation(object: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+
+    let invalid = std::ptr::without_provenance_mut::<c_void>(usize::MAX);
+    for std_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let handle = unsafe { GetStdHandle(std_handle) };
+        if !handle.is_null() && handle != invalid {
+            unsafe {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
