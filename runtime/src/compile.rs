@@ -441,7 +441,53 @@ pub fn compile(
     if kind == Kind::Js {
         return Ok(crate::meta::rewrite(source, path, context)?.unwrap_or_else(|| source.to_owned()));
     }
+    let cache = if has_scheme(path) {
+        None
+    } else {
+        crate::compile_cache::process_cache(Path::new(path))
+    };
+    let (code, _) = transpile_cached(path, source, kind, cache)?;
+    // After the cache, never before it: this is where the environment and `import.meta.main` are
+    // written into the code, and those belong to this run alone.
+    Ok(crate::meta::rewrite(&code, path, context)?.unwrap_or(code))
+}
+
+/// The transpile of a TypeScript / TSX / JSX file, read from `cache` when it holds one for exactly
+/// this file, compiler and configuration, and written to it otherwise.
+pub fn transpile_cached(
+    path: &str,
+    source: &str,
+    kind: Kind,
+    cache: Option<&crate::compile_cache::Cache>,
+) -> Result<(String, crate::compile_cache::Outcome), String> {
+    use crate::compile_cache::{Outcome, trace};
+    let Some(cache) = cache else {
+        return Ok((transpile(path, source, kind)?, Outcome::Compiled));
+    };
+    let (kind_tag, jsx) = match kind {
+        Kind::Js => ("js", String::new()),
+        Kind::Ts => ("ts", String::new()),
+        Kind::Tsx => ("tsx", format!("{:?}", jsx_config_for(path))),
+        Kind::Jsx => ("jsx", format!("{:?}", jsx_config_for(path))),
+    };
+    let key = cache.key(kind_tag, &jsx, path, source);
+    if let Some(code) = cache.get(&key) {
+        trace(format_args!("hit {path}"));
+        return Ok((code, Outcome::Hit));
+    }
+    let code = transpile(path, source, kind)?;
+    let outcome = if cache.put(&key, &code) {
+        Outcome::Stored
+    } else {
+        Outcome::Compiled
+    };
+    Ok((code, outcome))
+}
+
+/// TypeScript and JSX to JavaScript: oxc, and nothing else.
+fn transpile(path: &str, source: &str, kind: Kind) -> Result<String, String> {
     COMPILES.fetch_add(1, Ordering::Relaxed);
+    crate::compile_cache::trace(format_args!("compile {path}"));
 
     let allocator = Allocator::default();
     let mut program = parse(&allocator, path, source, kind)?;
@@ -471,8 +517,7 @@ pub fn compile(
         indent_width: 2,
         initial_indent: 0,
     });
-    let code = codegen.build(&program).code;
-    Ok(crate::meta::rewrite(&code, path, context)?.unwrap_or(code))
+    Ok(codegen.build(&program).code)
 }
 
 #[cfg(test)]

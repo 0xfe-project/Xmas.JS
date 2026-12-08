@@ -119,6 +119,7 @@ pub fn run_file(path: &Path, options: &Options, host: Host) -> FileResult {
 
 fn try_run(path: &Path, options: &Options, host: Host) -> Result<FileResult, String> {
     let absolute = crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    crate::compile_cache::set_entry(&absolute);
     let mut driver = crate::entry::realm(host, "")?;
     crate::modules::testing::install(&mut driver)?;
     driver.eval("__xmas_test_globals()")?;
