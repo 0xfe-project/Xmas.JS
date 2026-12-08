@@ -20,7 +20,7 @@
 
 One binary that runs TypeScript, serves HTTP, installs packages, and executes WebAssembly.
 
-- **TypeScript and TSX run as they are.** oxc strips the types in-process. There is no build step.
+- **TypeScript and TSX run as they are.** oxc strips the types in-process. There is no build step. The result is cached in `node_modules/.xmas/compile`, so the next start skips it: see [runtime/docs/compile-cache.md](runtime/docs/compile-cache.md).
 - **A real server.** `export default { fetch }` and `xmas serve`. Trillium speaks HTTP/1.1, one realm per worker thread, with SSE and WebSocket upgrade.
 - **WebAssembly.** The standard JS API (Module, Instance, Memory, Table, Global, streaming compile), backed by WNJR. `memory.buffer` is the wasm memory itself, not a copy.
 - **Sockets.** WinterTC `connect()` for TCP, plus a `UDPSocket`.

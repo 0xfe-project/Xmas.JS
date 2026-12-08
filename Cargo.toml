@@ -77,7 +77,8 @@ opt-level = 3
 [profile.release.package.quickjs-oxide-regexp]
 opt-level = 3
 
-# TypeScript is compiled on every start, so this is startup latency, not size.
+# TypeScript is compiled on a cold start (and on every start without a node_modules to cache in;
+# see runtime/docs/compile-cache.md), so this is startup latency, not size.
 [profile.release.package.oxc]
 opt-level = 3
 [profile.release.package.oxc_parser]

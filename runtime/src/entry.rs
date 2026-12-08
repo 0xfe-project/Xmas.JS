@@ -22,6 +22,7 @@ use crate::modules::server::serve;
 /// Serve the module at path on addr, with one realm per worker.
 pub fn serve_app(addr: &str, workers: usize, entry: &Path) -> Result<Server, String> {
     let path = entry.to_path_buf();
+    crate::compile_cache::set_entry(&path);
     let addr = addr.to_owned();
 
     let listen = addr.clone();
@@ -58,6 +59,8 @@ pub fn run_file_with_preloads_exit(
     preloads: &[PathBuf],
     script_args: Option<&[String]>,
 ) -> Result<i32, String> {
+    // The compile cache lives by the entry, not by whichever preload happens to load first.
+    crate::compile_cache::set_entry(&crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
     let host = Host::new();
     if let Some(args) = script_args {
         let exe = std::env::current_exe()
@@ -112,6 +115,7 @@ pub fn run_eval_with_preloads_exit(
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let cwd = crate::paths::canonicalize(&cwd).unwrap_or(cwd);
     let virtual_path = cwd.join("[eval].ts");
+    crate::compile_cache::set_entry(&virtual_path);
     let name = crate::paths::specifier(&virtual_path);
 
     let mut driver = realm(host, "")?;

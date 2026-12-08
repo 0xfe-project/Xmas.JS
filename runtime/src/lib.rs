@@ -3,6 +3,7 @@ pub mod pack;
 #[cfg(feature = "compile")]
 pub mod bundle;
 pub mod compile;
+pub mod compile_cache;
 pub mod deps;
 pub mod driver;
 pub mod entry;
