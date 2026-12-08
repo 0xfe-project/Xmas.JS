@@ -54,8 +54,14 @@ fn stdout(out: &Output) -> String {
 /// How many times oxc ran, and how many times the cache answered.
 fn counts(out: &Output) -> (usize, usize) {
     let err = String::from_utf8_lossy(&out.stderr);
-    let compiles = err.lines().filter(|l| l.starts_with("xmas compile-cache: compile ")).count();
-    let hits = err.lines().filter(|l| l.starts_with("xmas compile-cache: hit ")).count();
+    let compiles = err
+        .lines()
+        .filter(|l| l.starts_with("xmas compile-cache: compile "))
+        .count();
+    let hits = err
+        .lines()
+        .filter(|l| l.starts_with("xmas compile-cache: hit "))
+        .count();
     (compiles, hits)
 }
 
@@ -82,7 +88,11 @@ fn project(name: &str) -> PathBuf {
          const n: number = add(2, 3);\n\
          console.log(n, view());\n",
     );
-    write(&dir, "lib.ts", "export function add(a: number, b: number): number { return a + b; }\n");
+    write(
+        &dir,
+        "lib.ts",
+        "export function add(a: number, b: number): number { return a + b; }\n",
+    );
     write(
         &dir,
         "view.tsx",
@@ -98,12 +108,22 @@ fn project(name: &str) -> PathBuf {
 fn the_second_run_compiles_nothing_and_prints_the_same() {
     let dir = project("second");
     let first = xmas(&dir, &["main.ts"], &[]);
-    assert_eq!(counts(&first), (3, 0), "{}", String::from_utf8_lossy(&first.stderr));
+    assert_eq!(
+        counts(&first),
+        (3, 0),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
     assert_eq!(stdout(&first), "5 <b>hi</b>\n");
     assert_eq!(entries(&dir).len(), 3);
 
     let second = xmas(&dir, &["main.ts"], &[]);
-    assert_eq!(counts(&second), (0, 3), "{}", String::from_utf8_lossy(&second.stderr));
+    assert_eq!(
+        counts(&second),
+        (0, 3),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
     assert_eq!(stdout(&second), stdout(&first));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -112,7 +132,11 @@ fn the_second_run_compiles_nothing_and_prints_the_same() {
 fn an_edited_source_is_compiled_again() {
     let dir = project("edit");
     xmas(&dir, &["main.ts"], &[]);
-    write(&dir, "lib.ts", "export function add(a: number, b: number): number { return a * b; }\n");
+    write(
+        &dir,
+        "lib.ts",
+        "export function add(a: number, b: number): number { return a * b; }\n",
+    );
     let after = xmas(&dir, &["main.ts"], &[]);
     assert_eq!(counts(&after), (1, 2));
     assert_eq!(stdout(&after), "6 <b>hi</b>\n");
@@ -123,7 +147,11 @@ fn an_edited_source_is_compiled_again() {
 fn a_changed_tsconfig_jsx_setting_is_compiled_again() {
     let dir = project("tsconfig");
     xmas(&dir, &["main.ts"], &[]);
-    write(&dir, "tsconfig.json", r#"{ "compilerOptions": { "jsx": "react", "jsxFactory": "myh" } }"#);
+    write(
+        &dir,
+        "tsconfig.json",
+        r#"{ "compilerOptions": { "jsx": "react", "jsxFactory": "myh" } }"#,
+    );
     let after = xmas(&dir, &["main.ts"], &[]);
     // Only the .tsx file reads the JSX settings, so only it is compiled again.
     assert_eq!(counts(&after), (1, 2));
@@ -146,7 +174,11 @@ fn the_environment_is_read_fresh_and_never_cached() {
     );
     let first = xmas(&dir, &["main.ts"], &[("XMAS_CC_PROBE", "first-value-7f3a")]);
     assert_eq!(stdout(&first), "first-value-7f3a true\n");
-    let second = xmas(&dir, &["main.ts"], &[("XMAS_CC_PROBE", "second-value-91c2")]);
+    let second = xmas(
+        &dir,
+        &["main.ts"],
+        &[("XMAS_CC_PROBE", "second-value-91c2")],
+    );
     assert_eq!(counts(&second), (0, 1));
     assert_eq!(stdout(&second), "second-value-91c2 true\n");
     let stored = entries(&dir);
@@ -155,7 +187,10 @@ fn the_environment_is_read_fresh_and_never_cached() {
         let bytes = std::fs::read(entry).unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert!(!text.contains("first-value-7f3a") && !text.contains("second-value-91c2"));
-        assert!(text.contains("import.meta"), "the cached code is the code before import.meta is filled in");
+        assert!(
+            text.contains("import.meta"),
+            "the cached code is the code before import.meta is filled in"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -165,7 +200,10 @@ fn without_node_modules_nothing_is_written_anywhere() {
     let dir = scratch("loose");
     let home = scratch("home");
     write(&dir, "a.ts", "const x: number = 1; console.log(x);\n");
-    let env = [("HOME", home.to_str().unwrap()), ("USERPROFILE", home.to_str().unwrap())];
+    let env = [
+        ("HOME", home.to_str().unwrap()),
+        ("USERPROFILE", home.to_str().unwrap()),
+    ];
     let out = xmas(&dir, &["a.ts"], &env);
     assert_eq!(stdout(&out), "1\n");
     let err = String::from_utf8_lossy(&out.stderr);
@@ -177,7 +215,11 @@ fn without_node_modules_nothing_is_written_anywhere() {
         assert_eq!(counts(&again), (1, 0));
     }
     assert!(!dir.join("node_modules").exists());
-    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "nothing in the home directory");
+    assert_eq!(
+        std::fs::read_dir(&home).unwrap().count(),
+        0,
+        "nothing in the home directory"
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -220,11 +262,19 @@ fn a_read_only_node_modules_runs_and_stores_nothing() {
     // A cache directory that exists but cannot be written to is the same: read what is there, add nothing.
     std::fs::set_permissions(&nm, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::create_dir_all(nm.join(".xmas/compile")).unwrap();
-    std::fs::set_permissions(nm.join(".xmas/compile"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    std::fs::set_permissions(
+        nm.join(".xmas/compile"),
+        std::fs::Permissions::from_mode(0o555),
+    )
+    .unwrap();
     let third = xmas(&dir, &["main.ts"], &[]);
     assert_eq!(stdout(&third), "5 <b>hi</b>\n");
     assert_eq!(entries(&dir).len(), 0);
-    std::fs::set_permissions(nm.join(".xmas/compile"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        nm.join(".xmas/compile"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -244,7 +294,12 @@ fn damaged_entries_are_rebuilt() {
     std::fs::write(&stored[2], b"").unwrap();
 
     let second = xmas(&dir, &["main.ts"], &[]);
-    assert_eq!(counts(&second), (3, 0), "{}", String::from_utf8_lossy(&second.stderr));
+    assert_eq!(
+        counts(&second),
+        (3, 0),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
     assert_eq!(stdout(&second), stdout(&first));
     let third = xmas(&dir, &["main.ts"], &[]);
     assert_eq!(counts(&third), (0, 3));
@@ -261,13 +316,20 @@ fn concurrent_processes_share_one_cache() {
     for i in 0..40 {
         // Big enough that a torn write would be easy to catch.
         let filler = format!("export const pad{i}: string = '{}';\n", "x".repeat(4000));
-        write(&dir, &format!("m{i}.ts"), &format!("{filler}export const v{i}: number = {i};\n"));
+        write(
+            &dir,
+            &format!("m{i}.ts"),
+            &format!("{filler}export const v{i}: number = {i};\n"),
+        );
         main.push_str(&format!("import {{ v{i} }} from './m{i}.ts';\n"));
         expected += i;
     }
     main.push_str(&format!(
         "console.log({});\n",
-        (0..40).map(|i| format!("v{i}")).collect::<Vec<_>>().join(" + ")
+        (0..40)
+            .map(|i| format!("v{i}"))
+            .collect::<Vec<_>>()
+            .join(" + ")
     ));
     write(&dir, "main.ts", &main);
 
@@ -288,7 +350,11 @@ fn concurrent_processes_share_one_cache() {
             .collect();
         for child in children {
             let out = child.wait_with_output().unwrap();
-            assert!(out.status.success(), "round {round}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(
+                out.status.success(),
+                "round {round}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
             assert_eq!(stdout(&out), format!("{expected}\n"));
             assert!(!String::from_utf8_lossy(&out.stderr).contains("bad entry"));
         }
@@ -320,7 +386,12 @@ fn xmas_test_workers_hit_the_cache() {
     }
     let first = xmas(&dir, &["test"], &[]);
     // helper.ts plus three test files.
-    assert_eq!(entries(&dir).len(), 4, "{}", String::from_utf8_lossy(&first.stderr));
+    assert_eq!(
+        entries(&dir).len(),
+        4,
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
     let before: Vec<_> = entries(&dir)
         .iter()
         .map(|p| std::fs::metadata(p).unwrap().modified().unwrap())
@@ -330,21 +401,35 @@ fn xmas_test_workers_hit_the_cache() {
         .iter()
         .map(|p| std::fs::metadata(p).unwrap().modified().unwrap())
         .collect();
-    assert_eq!(before, after, "no entry was rewritten: every worker read the cache");
+    assert_eq!(
+        before, after,
+        "no entry was rewritten: every worker read the cache"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn install_keeps_the_cache_and_clean_removes_it() {
     let dir = project("install");
-    write(&dir, "package.json", r#"{ "name": "cc-install", "version": "1.0.0", "dependencies": {} }"#);
+    write(
+        &dir,
+        "package.json",
+        r#"{ "name": "cc-install", "version": "1.0.0", "dependencies": {} }"#,
+    );
     xmas(&dir, &["main.ts"], &[]);
     assert_eq!(entries(&dir).len(), 3);
     // A stray directory is what prune is for; .xmas sits next to it and must survive.
     std::fs::create_dir_all(dir.join("node_modules/not-a-dependency")).unwrap();
     xmas(&dir, &["install"], &[]);
-    assert!(!dir.join("node_modules/not-a-dependency").exists(), "install pruned");
-    assert_eq!(entries(&dir).len(), 3, "install left the compile cache alone");
+    assert!(
+        !dir.join("node_modules/not-a-dependency").exists(),
+        "install pruned"
+    );
+    assert_eq!(
+        entries(&dir).len(),
+        3,
+        "install left the compile cache alone"
+    );
     let again = xmas(&dir, &["main.ts"], &[]);
     assert_eq!(counts(&again), (0, 3));
 

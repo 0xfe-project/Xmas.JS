@@ -78,7 +78,10 @@ pub(crate) fn trace(message: std::fmt::Arguments<'_>) {
 
 fn disabled_by_env() -> bool {
     std::env::var("XMAS_COMPILE_CACHE").is_ok_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        )
     })
 }
 
@@ -175,7 +178,10 @@ impl Cache {
                 Some(code)
             }
             Err(why) => {
-                trace(format_args!("bad entry {} ({why}); recompiling", path.display()));
+                trace(format_args!(
+                    "bad entry {} ({why}); recompiling",
+                    path.display()
+                ));
                 // Out of the way, so the write after the compile is not racing a reader of the
                 // broken one. A failure here changes nothing: the write replaces it anyway.
                 let _ = fs::remove_file(&path);
@@ -191,7 +197,10 @@ impl Cache {
             return false;
         }
         if let Err(error) = self.ensure_dir() {
-            trace(format_args!("cannot create {}: {error}; not writing", self.dir.display()));
+            trace(format_args!(
+                "cannot create {}: {error}; not writing",
+                self.dir.display()
+            ));
             self.writable.store(false, Ordering::Relaxed);
             return false;
         }
@@ -220,7 +229,10 @@ impl Cache {
                 if target.is_file() {
                     return true;
                 }
-                trace(format_args!("cannot write {}: {error}; not writing", target.display()));
+                trace(format_args!(
+                    "cannot write {}: {error}; not writing",
+                    target.display()
+                ));
                 self.writable.store(false, Ordering::Relaxed);
                 false
             }
@@ -236,7 +248,9 @@ impl Cache {
         // dir is <node_modules>/.xmas/compile
         let node_modules = self.dir.parent().and_then(Path::parent);
         if let Some(node_modules) = node_modules
-            && node_modules.file_name().is_some_and(|n| n == "node_modules")
+            && node_modules
+                .file_name()
+                .is_some_and(|n| n == "node_modules")
             && !node_modules.is_dir()
         {
             return Err(std::io::Error::new(
@@ -264,7 +278,10 @@ impl Cache {
             }
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             if path.extension().is_some_and(|e| e == "tmp") {
-                if now.duration_since(modified).is_ok_and(|age| age > STALE_TEMP) {
+                if now
+                    .duration_since(modified)
+                    .is_ok_and(|age| age > STALE_TEMP)
+                {
                     let _ = fs::remove_file(&path);
                 }
                 continue;
@@ -357,7 +374,11 @@ fn hex(bytes: &[u8]) -> String {
 /// The cache directory for a program whose entry is `entry`: `.xmas/compile` in the nearest
 /// `node_modules` at or above the entry's directory.
 pub fn dir_for(entry: &Path) -> Option<PathBuf> {
-    let start = if entry.is_dir() { entry } else { entry.parent()? };
+    let start = if entry.is_dir() {
+        entry
+    } else {
+        entry.parent()?
+    };
     let mut current = Some(start);
     while let Some(dir) = current {
         if dir.file_name().is_some_and(|n| n == "node_modules") {
@@ -525,7 +546,13 @@ mod tests {
         assert_eq!(cache.get(&key).as_deref(), Some(code.as_str()));
         let leftovers = fs::read_dir(&dir)
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "tmp"))
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "tmp")
+            })
             .count();
         assert_eq!(leftovers, 0);
         let _ = fs::remove_dir_all(&root);
@@ -543,7 +570,10 @@ mod tests {
             let key = cache.key("ts", "", &format!("/{i}.ts"), "x");
             cache.swept.store(true, Ordering::Relaxed);
             assert!(cache.put(&key, &body));
-            let file = fs::File::options().write(true).open(cache.entry(&key)).unwrap();
+            let file = fs::File::options()
+                .write(true)
+                .open(cache.entry(&key))
+                .unwrap();
             file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + i))
                 .unwrap();
             keys.push(key);
