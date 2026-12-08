@@ -228,24 +228,44 @@ declare var util: typeof import("node:util").default;
  * A CommonJS target gives its `module.exports`; an ES module or a built-in gives its namespace (a
  * built-in with a default export gives that default).
  *
- * This function has no `resolve`, `cache` or `main` properties; for those use
- * `createRequire` from `node:module`.
+ * A require looks in `require.cache` first; a file deleted from it runs again when it is next
+ * required.
  */
 interface NodeRequire {
     /** The module's exports; its shape is unknown to the type system. */
     (id: string): any;
+    /** The path `id` resolves to from this file; a built-in's bare name for a built-in. */
+    resolve(id: string): string;
+    /**
+     * The CommonJS module table, shared by every require: absolute path to module. Builtins are
+     * never in it. Delete an entry and the file runs again when it is next required; put
+     * `{ exports }` under a path and that is what a require of the file gives.
+     */
+    cache: Record<string, NodeModule | { exports: any }>;
+    /** The entry module when the program started at a CommonJS file; undefined otherwise. */
+    readonly main: NodeModule | undefined;
 }
 
 /** The `module` object of a CommonJS file. */
 interface NodeModule {
     /** What the file exports; replace it or add to it. */
     exports: any;
+    /** The resolved path of the file, or `.` for the entry. */
+    id: string;
     /** The resolved path of the file. */
-    readonly id: string;
-    /** The resolved path of the file. */
-    filename: string;
+    filename: string | null;
+    /** The directory the file is in. */
+    path: string;
     /** True once the file's body has finished running. */
-    loaded?: boolean;
+    loaded: boolean;
+    /** The modules this one required, in order. */
+    children: NodeModule[];
+    /** The node_modules directories a package is looked for in, deepest first. */
+    paths: string[];
+    /** The module that first required this one; null for the entry. */
+    parent: NodeModule | null | undefined;
+    /** This module's require. */
+    require(id: string): any;
 }
 
 /**

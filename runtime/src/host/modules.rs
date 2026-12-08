@@ -226,6 +226,7 @@ impl Modules {
             // A require the requiring package declares it can live without is not linked, so its
             // failure is the call's to catch rather than the whole graph's.
             &|specifier| crate::deps::declared_optional(path, specifier),
+            self.context.borrow().main.as_deref() == Some(path),
         )
         .unwrap_or(code);
         let compiled = kind != Kind::Js;

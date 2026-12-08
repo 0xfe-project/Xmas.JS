@@ -156,10 +156,31 @@ top-level `return`) when it has no `import`/`export` and uses one of those names
 Resolution for `require` differs from `import`: conditions are `node`, `require`, `default`; the entry field is `main`;
 `.cjs`, `.json` and `index.*` are probed. A bare name nobody installed still goes to the package manager.
 
+`require.cache` is the CommonJS module table, as in node: one null-prototype object shared by every require
+(a file's own, `module.require`, `createRequire`'s) and by `Module._cache` from `node:module`. Its keys are
+absolute paths and its values `Module` objects (`id`, `path`, `exports`, `filename`, `loaded`, `children`,
+`paths`, `require`, and `parent` on the prototype); the entry file is `require.main`, with the id `.`.
+
+- A require looks in the table first. An object put there by hand (`require.cache[file] = { exports }`) is
+  what the require of that file gives, and a bare builtin name (`fs`) is looked up there too; `node:fs` never is.
+- `delete require.cache[file]` makes the next require run the file again, with a fresh `module` and
+  `exports`; its own requires go through the table the same way, so a dependency deleted too runs again
+  as well. JSON is read again; an ES module gives the same namespace, as in node.
+- A file whose fresh run throws leaves the table again, so the next require tries afresh.
+- Builtins are never in the table.
+- An `import` of a CommonJS file and a `require` of it share one run and one `module.exports`. After a
+  `delete`, the `import` keeps the first one: ES modules have their own table, as in node.
+
 What it does not do:
 
-- A computed specifier (`require(name)`) throws `MODULE_NOT_FOUND` and says why.
-- Every static require runs before the file does, even one inside an `if`. A cycle sees `undefined` for the
-  other side's exports, because dependencies run before the file's own body.
+- A computed specifier (`require(name)`) is served only from what is already loaded: a file in the table,
+  or one some other require has run before. Anything else throws `MODULE_NOT_FOUND` and says why.
+- Every static require runs before the file does, even one inside an `if`, so those files are in the table
+  before the file's body starts, and the table fills in dependency-first order (node's is the order the
+  requires run in). A cycle sees `undefined` for the other side's exports, because dependencies run before
+  the file's own body.
+- A file is first run by its own shell, so a `require` of it cannot catch an error it throws on that first
+  run: that fails the module graph. A run after a `delete` throws at the require, as in node.
+- A file an ES module imported first, and a CommonJS file required later, gets that file as `module.parent`;
+  node leaves it undefined.
 - The body is module code, so it is strict: `with`, octal literals and `arguments.callee` do not parse.
-- `require.resolve`, `require.cache` and `module.parent` do not exist.
