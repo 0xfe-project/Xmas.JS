@@ -15,7 +15,8 @@ runtime and none of the tools.
 
 ```
 xmas compile [ENTRY]
-  -o, --output <FILE>       default: the entry's name (`.exe` for a windows target)
+  -o, --output <FILE>       default: the entry's name; for a windows target `.exe` is added
+                            to a name without an extension
       --from <DIR>          pack an existing `xmas bundle` output instead of bundling; ENTRY is
                             then the entry file in DIR (default: its only top-level script, else
                             main.js or index.js). Every chunk in DIR is carried.

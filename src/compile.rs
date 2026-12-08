@@ -26,7 +26,7 @@ pub struct CompileArgs {
     #[arg(value_name = "ENTRY")]
     entry: Option<PathBuf>,
 
-    /// Output file (default: the entry's name, `.exe` for a windows target)
+    /// Output file (default: the entry's name; `.exe` is added for a windows target)
     #[arg(short, long)]
     output: Option<PathBuf>,
 
@@ -268,6 +268,8 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
     // 5. The executable.
     let windows = stubs::is_windows(&target);
     let out_path = match &args.output {
+        // Windows runs nothing without its extension.
+        Some(path) if windows && path.extension().is_none() => path.with_extension("exe"),
         Some(path) => path.clone(),
         None => {
             let stem = Path::new(&entry_name)
