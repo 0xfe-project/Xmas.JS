@@ -95,9 +95,9 @@ we love web standard, sadly Deno passed away this year.
 ### FFI (libc build)
 
 `xmas:ffi` is `bun:ffi`'s API over libffi: `dlopen`, `JSCallback` (threadsafe ones too), `ptr`,
-`toArrayBuffer`, `CString`, `read`. It is in the **libc build** only (`xmas-libc-*` release assets,
-`cargo build --features libc`, `xmas --version` says `(libc)`); the default build leaves it, and
-libffi's C, out. See
+`toArrayBuffer`, `CString`, `read`. It is in the **standalone** and **full-embed** builds (`xmas-*` and `xmas-full-embed-*`
+release assets, `cargo build --features libc`); the **small-embed** build and a bare `cargo build`
+leave it, and libffi's C, out. See
 [runtime/docs/ffi.md](runtime/docs/ffi.md).
 
 `Worker` (a module in a realm and thread of its own, `postMessage`, `URL.createObjectURL`), and
@@ -115,6 +115,21 @@ cd Xmas.JS
 cargo build --release      # needs a recent nightly Rust, no C compiler
 ./target/release/xmas --help
 ```
+
+### Release builds
+
+Every release ships three builds of `xmas` per platform; `xmas --version` names the one it is.
+
+| Build | Asset | What is in it |
+|---|---|---|
+| standalone | `xmas-<tag>-<target>` | everything, for development: `xmas bundle` / `xmas compile` (rolldown), `xmas:ffi`, `xmas:sqlite`, `xmas:image` |
+| full-embed | `xmas-full-embed-<tag>-<target>` | all of the runtime (`xmas:ffi`, `xmas:sqlite`, `xmas:image`), no bundler: what a packed single-file program runs on |
+| small-embed | `xmas-small-embed-<tag>-<target>` | the smallest runtime: no FFI, no bundler, no `xmas:sqlite`, no `xmas:image` |
+
+`xmas-libc-<tag>-<target>` is the full-embed binary again, under the name earlier releases gave the
+libc build. From source: `cargo build --release --no-default-features --features standalone` (or
+`full-embed`, `small-embed`); a bare `cargo build` is xmas:sqlite and xmas:image without FFI or the
+bundler.
 
 ### GitHub Actions
 
@@ -162,6 +177,9 @@ xmas [OPTIONS] [COMMAND]
   create   Create new project from a starter kit
   x        Download and execute a package (like npx)
   serve    Serve a module as an HTTP app
+  test     Run the tests
+  bundle   Bundle a program into one JavaScript file (standalone build)
+  compile  Compile a module into a standalone executable (standalone build)
 
 Options:
   -v, --verbose
@@ -171,7 +189,13 @@ Options:
 
 `xmas serve <ENTRY>` takes `--port` (default 8000), `--host` (default 0.0.0.0) and `--workers` (default one per core).
 
-There is no REPL and no `xmas file.ts` shortcut at the moment. Use `serve`, or `xmas run` for package scripts.
+`xmas bundle <ENTRIES>...` writes `dist/<name>.js`, which runs as `xmas dist/main.js`. It takes
+tsdown's flags: `-o/--out-dir`, `--outfile`, `--clean`, `--minify`, `--split`/`--no-split`,
+`--format esm|cjs`, `--sourcemap [linked|inline|hidden]`, `--define K=V`, `--tsconfig`,
+`--packages bundle|deps|external`, `--external`/`--no-external <pattern>` and
+`--external-workspace`. See [runtime/docs/bundle.md](runtime/docs/bundle.md).
+
+`xmas <file> [args]` runs a module as a program. There is no REPL at the moment.
 
 ---
 

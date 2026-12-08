@@ -16,13 +16,16 @@ members = ["runtime"]
 default-members = ["."]
 
 [workspace.dependencies]
-xmas-runtime = { path = "runtime" }
+# No default features: the binary chooses them (see [features] below).
+xmas-runtime = { path = "runtime", default-features = false }
 # The wasm engine, pinned to one commit of its repository: wnjr-core runs a module.
 # 3263e28 is 39f2fa4 plus the v128 edge/entry/call-spill and arm64 bulk-len fixes (branch fix/v128-call-spill-on-39f2fa4).
 wnjr-core = { git = "https://github.com/0xfe-project/wnjr", rev = "3263e28d2721963238e8483d8de78274de9002ee" }
 
 [dependencies]
-xmas-runtime = { workspace = true }
+# The runtime's optional modules are chosen here, by this crate's features, so a build that leaves
+# them out (small-embed) really has none of them.
+xmas-runtime = { workspace = true, default-features = false }
 anyhow = "1.0.100"
 clap = { version = "4.5", features = ["derive"] }
 compact_str = { version = "0.9.0", features = ["serde"] }
@@ -35,11 +38,29 @@ tracing-subscriber = "0.3"
 libc = "0.2"
 
 [features]
-default = []
+# A bare `cargo build` is what it always was: xmas:sqlite and xmas:image, no FFI, no bundler.
+default = ["sqlite", "image-module"]
+sqlite = ["xmas-runtime/sqlite"]
+image-module = ["xmas-runtime/image-module"]
+# `xmas bundle` and `xmas compile`: rolldown, and the tokio runtime it runs on.
 compile = ["xmas-runtime/compile"]
-# xmas:ffi (bun:ffi-shaped FFI). `libc` is the build released as xmas-libc-*: it turns ffi on.
+# xmas:ffi (bun:ffi-shaped FFI).
 ffi = ["xmas-runtime/ffi"]
 libc = ["xmas-runtime/libc"]
+
+# The three builds a release ships. Each is a whole build: release.yml builds them with
+# `--no-default-features --features <name>`, and `xmas --version` says which one it is.
+#
+# standalone, `xmas-<tag>-<target>`: for development, everything in it -- FFI, the bundler,
+# xmas:sqlite and xmas:image.
+standalone = ["libc", "compile", "sqlite", "image-module"]
+# full-embed, `xmas-full-embed-<tag>-<target>` (and, for now, `xmas-libc-<tag>-<target>`): what a
+# program packed into one executable runs on. All of the runtime, none of the tools: no rolldown,
+# no tokio.
+full-embed = ["libc", "sqlite", "image-module"]
+# small-embed, `xmas-small-embed-<tag>-<target>`: the smallest runtime. No FFI, no bundler, no
+# xmas:sqlite, no xmas:image.
+small-embed = []
 
 # Two speeds in one binary.
 #

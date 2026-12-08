@@ -122,6 +122,61 @@ jobs:
             *) echo "::error::--version of the libc build does not say (libc): $version"; exit 1 ;;
           esac
 
+  # The three release builds (root Cargo.toml features; see release.yml), each exactly as released:
+  # `--no-default-features --features <build>`. Clippy sees each one's code, and the bundler's tests
+  # run in the one that has it. small-embed's run of the binary's own tests is what shows a build
+  # without FFI, the bundler, xmas:sqlite and xmas:image still works.
+  builds:
+    name: build ${{ matrix.build }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [standalone, full-embed, small-embed]
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v7
+        with:
+          path: Xmas.JS
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          components: clippy
+          cache: false
+      - name: Set up mbx
+        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        with:
+          version: 2.0.0
+          working-directory: Xmas.JS
+          cache-generation: builds-${{ matrix.build }}-v1
+      - name: Clippy ${{ matrix.build }}
+        working-directory: Xmas.JS
+        shell: bash
+        run: mbx clippy --workspace --all-targets --no-default-features --features ${{ matrix.build }} -- -D warnings
+      - name: Test ${{ matrix.build }}
+        working-directory: Xmas.JS
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The binary's own tests, the bundle's among them where the build has the bundler.
+          mbx test -p xmas --no-default-features --features ${{ matrix.build }} --no-fail-fast
+          if [ "${{ matrix.build }}" = standalone ]; then
+            mbx test -p xmas-runtime --features compile --lib bundle
+          fi
+      - name: The build says which it is
+        working-directory: Xmas.JS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mbx build -q --no-default-features --features ${{ matrix.build }}
+          version=$(target/debug/xmas --version)
+          echo "$version"
+          case "$version" in
+            *"(${{ matrix.build }})") ;;
+            *) echo "::error::--version of the ${{ matrix.build }} build: $version"; exit 1 ;;
+          esac
+
   targets:
     name: every target compiles / ${{ matrix.target }}
     runs-on: ${{ matrix.os }}

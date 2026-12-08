@@ -8,9 +8,21 @@ name: Release
 # Any other tag shape, or a tag whose X.Y.Z is not the version in Cargo.toml, fails the run
 # before anything is built.
 #
-# Every target is built twice, in parallel jobs: the default build, `xmas-<tag>-<target>`, and the
-# libc build (`--features libc`, which has xmas:ffi), `xmas-libc-<tag>-<target>`. Both binaries are
-# called `xmas`; `xmas --version` of the libc one ends in "(libc)". SHA256SUMS covers all of them.
+# Every target is built three times, in parallel jobs, each with `--no-default-features --features
+# <build>` (the builds are features of the root Cargo.toml):
+#
+#   standalone   xmas-<tag>-<target>              for development, like bun: everything, the bundler
+#                                                 (`xmas bundle`, rolldown + tokio) and xmas:ffi included
+#   full-embed   xmas-full-embed-<tag>-<target>   what a program packed into one executable runs on:
+#                                                 all of the runtime (xmas:ffi, xmas:sqlite, xmas:image),
+#                                                 none of the tools
+#   small-embed  xmas-small-embed-<tag>-<target>  the smallest runtime: no FFI, no bundler, no
+#                                                 xmas:sqlite, no xmas:image
+#
+# plus `xmas-libc-<tag>-<target>`, the full-embed binary again under the name eta's packer downloads
+# today (scripts/xmas-pack.ts): the same file, kept while that name is in use. Every binary is called
+# `xmas`, and `xmas --version` ends in the build's name: "(standalone)", "(full-embed)",
+# "(small-embed)". SHA256SUMS covers all of them.
 #
 # Running it by hand (workflow_dispatch) builds and packages every target without releasing
 # anything. On master that is also what fills the cargo cache the tag builds restore from: a cache
@@ -89,14 +101,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Two builds per target, each its own job: twice the runner time, the same wall time.
+        # Three builds per target, each its own job: three times the runner time, the same wall time.
         target:
           - x86_64-unknown-linux-gnu
           - aarch64-unknown-linux-gnu
           - x86_64-apple-darwin
           - aarch64-apple-darwin
           - x86_64-pc-windows-msvc
-        variant: [default, libc]
+        variant: [standalone, full-embed, small-embed]
         include:
           # Every target is built on a runner of its own kind: no cross, no foreign linker. The
           # linux runners are the oldest ubuntu GitHub still offers, so the binary asks for the
@@ -121,10 +133,10 @@ jobs:
         with:
           toolchain: stable
           target: ${{ matrix.target }}
-          # The release profile is fat LTO; the dependencies are what is worth keeping.
-          # The libc build's dependencies are a superset, kept under a key of their own so the two
-          # jobs of a target do not race to save one entry.
-          cache-key: release-${{ matrix.target }}${{ matrix.variant == 'libc' && '-libc' || '' }}
+          # The release profile is fat LTO; the dependencies are what is worth keeping. Each build
+          # has its own feature set, so its own key: the three jobs of a target never race to save
+          # one entry.
+          cache-key: release-${{ matrix.target }}-${{ matrix.variant }}
           # Only master writes the cache: a tag's cache could never be read by another tag.
           cache-save-if: ${{ github.ref == 'refs/heads/master' }}
           # The toolchain action turns warnings into errors by default; a release is not where
@@ -134,8 +146,8 @@ jobs:
       - name: Build
         shell: bash
         env:
-          FEATURES: ${{ matrix.variant == 'libc' && '--features libc' || '' }}
-        run: cargo build --release --target ${{ matrix.target }} $FEATURES
+          VARIANT: ${{ matrix.variant }}
+        run: cargo build --release --target ${{ matrix.target }} --no-default-features --features "$VARIANT"
 
       - name: Smoke test
         shell: bash
@@ -145,16 +157,14 @@ jobs:
         run: |
           set -euo pipefail
           xmas=./target/$TARGET/release/xmas
-          version=$("$xmas" --version)
+          version=$("$xmas" --version | tr -d '\r')
           echo "$version"
-          case "$VARIANT:$version" in
-            libc:*"(libc)") ;;
-            default:*"(libc)") echo "::error::the default build says (libc)"; exit 1 ;;
-            default:*) ;;
-            *) echo "::error::the libc build does not say (libc): $version"; exit 1 ;;
+          case "$version" in
+            *"($VARIANT)") ;;
+            *) echo "::error::the $VARIANT build does not say ($VARIANT): $version"; exit 1 ;;
           esac
-          # The libc build calls into the platform's C library once; the default one must refuse.
           mkdir -p smoke
+          # standalone and full-embed call into the platform's C library once; small-embed must refuse.
           cat > smoke/ffi.mjs <<'JS'
           const libc = process.platform === 'linux' ? 'libc.so.6'
             : process.platform === 'darwin' ? '/usr/lib/libSystem.B.dylib' : 'msvcrt.dll';
@@ -170,10 +180,38 @@ jobs:
           out=$("$xmas" smoke/ffi.mjs | tr -d '\r')
           echo "$out"
           case "$VARIANT:$out" in
-            libc:'ffi: strlen("xmas") = 4') ;;
-            default:"no ffi: 'xmas:ffi' is not in this build"*) ;;
+            standalone:'ffi: strlen("xmas") = 4' | full-embed:'ffi: strlen("xmas") = 4') ;;
+            small-embed:"no ffi: 'xmas:ffi' is not in this build"*) ;;
             *) echo "::error::unexpected FFI smoke output for the $VARIANT build"; exit 1 ;;
           esac
+          # Only standalone has the bundler; the embed builds say so and exit 2.
+          printf 'import { sep } from "node:path";\nconst { hello } = await import("./lib.ts");\nconsole.log(hello(sep.length));\n' > smoke/main.ts
+          printf 'export const hello = (n: number): string => `bundled ${n}`;\n' > smoke/lib.ts
+          if [ "$VARIANT" = standalone ]; then
+            "$xmas" bundle smoke/main.ts -o smoke/dist
+            out=$("$xmas" smoke/dist/main.js | tr -d '\r')
+            echo "$out"
+            [ "$out" = "bundled 1" ] || { echo "::error::the bundle did not run: $out"; exit 1; }
+          else
+            set +e
+            "$xmas" bundle smoke/main.ts -o smoke/dist
+            code=$?
+            set -e
+            [ "$code" = 2 ] || { echo "::error::xmas bundle in the $VARIANT build exited $code, not 2"; exit 1; }
+          fi
+
+      - name: Size
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          set -euo pipefail
+          file=./target/$TARGET/release/xmas
+          [ -f "$file" ] || file="$file.exe"
+          bytes=$(wc -c < "$file" | tr -d ' ')
+          echo "$TARGET $VARIANT: $bytes bytes"
+          echo "| $TARGET | $VARIANT | $bytes |" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Package
         id: package
@@ -184,28 +222,38 @@ jobs:
           VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
-          if [ "$VARIANT" = libc ]; then
-            stem="xmas-libc-$NAME-$TARGET"
-          else
-            stem="xmas-$NAME-$TARGET"
-          fi
-          mkdir -p "dist/$stem"
-          cp README.md "dist/$stem/"
-          cd dist
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp "../target/$TARGET/release/xmas.exe" "$stem/"
-            7z a -tzip "$stem.zip" "$stem" > /dev/null
-            echo "file=$stem.zip" >> "$GITHUB_OUTPUT"
-          else
-            cp "../target/$TARGET/release/xmas" "$stem/"
-            tar czf "$stem.tar.gz" "$stem"
-            echo "file=$stem.tar.gz" >> "$GITHUB_OUTPUT"
-          fi
+          case "$VARIANT" in
+            standalone) stems=("xmas-$NAME-$TARGET") ;;
+            # The same binary under the name eta downloads today.
+            full-embed) stems=("xmas-full-embed-$NAME-$TARGET" "xmas-libc-$NAME-$TARGET") ;;
+            small-embed) stems=("xmas-small-embed-$NAME-$TARGET") ;;
+          esac
+          mkdir -p dist
+          files=()
+          for stem in "${stems[@]}"; do
+            mkdir -p "dist/$stem"
+            cp README.md "dist/$stem/"
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "target/$TARGET/release/xmas.exe" "dist/$stem/"
+              (cd dist && 7z a -tzip "$stem.zip" "$stem" > /dev/null)
+              files+=("dist/$stem.zip")
+            else
+              cp "target/$TARGET/release/xmas" "dist/$stem/"
+              (cd dist && tar czf "$stem.tar.gz" "$stem")
+              files+=("dist/$stem.tar.gz")
+            fi
+          done
+          ls -l "${files[@]}"
+          {
+            echo "files<<EOF"
+            printf '%s\n' "${files[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}-${{ matrix.variant }}
-          path: dist/${{ steps.package.outputs.file }}
+          path: ${{ steps.package.outputs.files }}
           if-no-files-found: error
 
   release:
@@ -241,9 +289,20 @@ jobs:
           else
             kind=(--latest)
           fi
+          cat > ../notes.md <<'MD'
+          ## Assets
+
+          Every target is released as three builds (every binary is called `xmas`; `xmas --version` names the build):
+
+          - `xmas-<tag>-<target>`: **standalone**, for development. Everything: `xmas bundle` (rolldown), `xmas:ffi`, `xmas:sqlite`, `xmas:image`. From this release on, this name is the standalone build, which includes the libc build's FFI.
+          - `xmas-full-embed-<tag>-<target>`: **full-embed**, what a program packed into one executable runs on: all of the runtime (`xmas:ffi`, `xmas:sqlite`, `xmas:image`), no bundler.
+          - `xmas-small-embed-<tag>-<target>`: **small-embed**, the smallest runtime: no FFI, no bundler, no `xmas:sqlite`, no `xmas:image`.
+          - `xmas-libc-<tag>-<target>`: the full-embed binary again, under the name earlier releases used for the libc build. Kept for the tools that download it by that name.
+          MD
           gh release create "$TAG" \
             --verify-tag \
             --title "Xmas.JS $TAG" \
+            --notes-file ../notes.md \
             --generate-notes \
             "${kind[@]}" \
             -- *

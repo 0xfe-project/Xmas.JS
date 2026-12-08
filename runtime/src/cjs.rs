@@ -98,6 +98,37 @@ fn required(expr: &Expression) -> Option<String> {
     None
 }
 
+/// The callee name a require made and called in one expression is filed under: not an identifier.
+const INLINE_CREATED: &str = "(createRequire)";
+
+/// Whether `expr` makes a require with `createRequire`: `createRequire(..)`, `module.createRequire(..)`,
+/// or that call inside an arrow or function called on the spot, which is how rolldown writes it in an
+/// ESM bundle that requires an external package:
+/// `var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();`.
+fn creates_require(expr: &Expression) -> bool {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return false;
+    };
+    match call.callee.get_inner_expression() {
+        Expression::Identifier(callee) => callee.name == "createRequire",
+        Expression::StaticMemberExpression(member) => member.property.name == "createRequire",
+        Expression::ArrowFunctionExpression(arrow) if call.arguments.is_empty() => {
+            match arrow.body.statements.as_slice() {
+                [Statement::ExpressionStatement(only)] if arrow.expression => creates_require(&only.expression),
+                [Statement::ReturnStatement(only)] => only.argument.as_ref().is_some_and(creates_require),
+                _ => false,
+            }
+        }
+        Expression::FunctionExpression(function) if call.arguments.is_empty() => {
+            match function.body.as_ref().map(|body| body.statements.as_slice()) {
+                Some([Statement::ReturnStatement(only)]) => only.argument.as_ref().is_some_and(creates_require),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// `exports`, or `module.exports`.
 fn is_exports(expr: &Expression) -> bool {
     expr.is_specific_id("exports") || expr.is_specific_member_access("module", "exports")
@@ -217,16 +248,11 @@ impl Scan {
 impl<'a> Visit<'a> for Scan {
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         if let BindingPatternKind::BindingIdentifier(id) = &it.id.kind
-            && let Some(Expression::CallExpression(call)) = &it.init
+            && let Some(init) = &it.init
+            && creates_require(init)
+            && !self.created.iter().any(|name| name == id.name.as_str())
         {
-            let callee = match &call.callee {
-                Expression::Identifier(callee) => Some(callee.name.as_str()),
-                Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
-                _ => None,
-            };
-            if callee == Some("createRequire") && !self.created.iter().any(|name| name == id.name.as_str()) {
-                self.created.push(id.name.to_string());
-            }
+            self.created.push(id.name.to_string());
         }
         if let BindingPatternKind::BindingIdentifier(id) = &it.id.kind
             && let Some(init) = &it.init
@@ -305,6 +331,21 @@ impl<'a> Visit<'a> for Scan {
             && mentions_exports(|mentions| mentions.visit_expression(callback))
         {
             self.source(source);
+        }
+        // `(() => createRequire(import.meta.url))()("x")`: rolldown inlines its `__require` where
+        // it is used once. The require is made and called in one expression, so the call is filed
+        // under a name no binding can have, which counts as created.
+        if call.arguments.len() == 1
+            && let Argument::StringLiteral(text) = &call.arguments[0]
+            && creates_require(call.callee.get_inner_expression())
+        {
+            let call = (INLINE_CREATED.to_owned(), text.value.to_string());
+            if !self.calls.contains(&call) {
+                self.calls.push(call);
+            }
+            if !self.created.iter().any(|name| name == INLINE_CREATED) {
+                self.created.push(INLINE_CREATED.to_owned());
+            }
         }
         if let Expression::Identifier(callee) = &call.callee
             && call.arguments.len() == 1
@@ -656,13 +697,23 @@ pub fn wrap(
         return None;
     }
     let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, code, SourceType::unambiguous())
-        .with_options(ParseOptions {
-            parse_regular_expression: false,
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
+    let parse = |source_type: SourceType, allow_return: bool| {
+        Parser::new(&allocator, code, source_type)
+            .with_options(ParseOptions {
+                parse_regular_expression: false,
+                allow_return_outside_function: allow_return,
+                ..ParseOptions::default()
+            })
+            .parse()
+    };
+    // A CommonJS file may `return` at its top; a module may `await` at its top, and the parser
+    // allows the one only by giving up the other. So the file is read as either, and when that fails
+    // it is read once more as a module: a bundle that inlines a dynamic import awaits it at the top
+    // (rolldown's single-file output does), and its `createRequire` has to be found all the same.
+    let mut parsed = parse(SourceType::unambiguous(), true);
+    if (parsed.panicked || !parsed.errors.is_empty()) && !cjs_name {
+        parsed = parse(SourceType::mjs(), false);
+    }
     if parsed.panicked || !parsed.errors.is_empty() {
         return None;
     }

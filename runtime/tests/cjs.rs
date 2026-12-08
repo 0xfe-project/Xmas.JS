@@ -230,6 +230,28 @@ fn create_require_works_under_any_name_and_with_a_url() {
     assert_eq!(body, "5|MODULE_NOT_FOUND");
 }
 
+/// The shapes rolldown writes a require in an ESM bundle with: bound once as `__require` from an
+/// arrow called on the spot, or (used once) made and called in one expression -- and in a file
+/// with a top-level `await`, which a bundle that inlines an `import()` has.
+#[test]
+fn create_require_in_rolldowns_shapes_and_beside_top_level_await() {
+    let entry = "import { createRequire } from 'node:module';\n\
+        var __require = /* @__PURE__ */ (() => createRequire(import.meta.url))();\n\
+        const add = __require('./add.js');\n\
+        const pkg = (/* @__PURE__ */ (() => createRequire(import.meta.url))())('pkg');\n\
+        const viaFunction = (function () { return createRequire(import.meta.url); })()('./add.js');\n\
+        await Promise.resolve();\n\
+        export default { fetch() { return new Response(add(2, 3) + '|' + pkg + '|' + (viaFunction === add)); } };\n";
+    let body = answered(&[
+        ("app.mjs", entry),
+        ("app.ts", "export { default } from './app.mjs';\n"),
+        ("add.js", "module.exports = (a, b) => a + b;\n"),
+        ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"main\": \"main.js\" }"),
+        ("node_modules/pkg/main.js", "module.exports = 'pkg-cjs';"),
+    ]);
+    assert_eq!(body, "5|pkg-cjs|true");
+}
+
 /// The `imports` of the package these fixtures share: an exact name, a pattern, conditions, and a
 /// name that stands for another package.
 const IMPORTS_MANIFEST: &str = r##"{
