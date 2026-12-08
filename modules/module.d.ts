@@ -1,4 +1,4 @@
-// node:module — builtinModules, isBuiltin, createRequire (runtime/js/module.js).
+// node:module — Module, builtinModules, isBuiltin, createRequire, _cache (runtime/js/module.js).
 
 declare module "node:module" {
     /**
@@ -11,9 +11,9 @@ declare module "node:module" {
      * `zlib`. Note these are the module objects, e.g. `require("events")` gives the namespace-like
      * object with `EventEmitter` on it, not the class.
      *
-     * Any other specifier is resolved on disk, but loading a file this way is not available: it
-     * throws `MODULE_NOT_FOUND` ("the file loader is not installed"), and an unresolvable one throws
-     * `MODULE_NOT_FOUND` too. Use `import` / `await import()` for files and packages.
+     * Any other specifier is resolved on disk and served from `require.cache`, or from the files the
+     * compiler loaded ahead of time: a string-literal call on the name `createRequire`'s result was
+     * bound to. A file neither has, or one that does not resolve, throws `MODULE_NOT_FOUND`.
      */
     export interface Require {
         (id: string): any;
@@ -23,11 +23,44 @@ declare module "node:module" {
          * (`paths`) argument.
          */
         resolve(id: string): string;
-        /** An empty object; nothing is ever cached in it. */
-        cache: Record<string, unknown>;
-        /** Always undefined. */
-        main: undefined;
+        /**
+         * The CommonJS module table, shared by every require and by `Module._cache`: absolute path to
+         * `Module`. A require looks here first; delete an entry and the file runs again when it is
+         * next required. Builtins are never in it.
+         */
+        cache: Record<string, Module | { exports: any }>;
+        /** The entry module when the program started at a CommonJS file; undefined otherwise. */
+        main: Module | undefined;
     }
+
+    /** A CommonJS module, as `module` inside the file and as the values of `require.cache`. */
+    export class Module {
+        constructor(id?: string, parent?: Module | null);
+        /** The resolved path, or `.` for the entry. */
+        id: string;
+        /** The directory the file is in. */
+        path: string;
+        exports: any;
+        filename: string | null;
+        /** Whether the file's body has finished running. */
+        loaded: boolean;
+        /** The modules this one required, in order. */
+        children: Module[];
+        /** The node_modules directories a package is looked for in, deepest first. */
+        paths: string[];
+        /** The module that first required this one; null for the entry. */
+        parent: Module | null | undefined;
+        require(id: string): any;
+        /** The module table `require.cache` is. */
+        static _cache: Record<string, Module | { exports: any }>;
+        static builtinModules: string[];
+        static isBuiltin(name: string): boolean;
+        static createRequire(filename: string | URL): Require;
+        static Module: typeof Module;
+    }
+
+    /** The module table `require.cache` is. */
+    export const _cache: Record<string, Module | { exports: any }>;
 
     /**
      * Makes a `require` relative to `filename` (a path or `file:` URL string; `import.meta.url` is
@@ -44,13 +77,8 @@ declare module "node:module" {
     /** Whether `name` (with or without `node:`) is in `builtinModules`. */
     export function isBuiltin(name: string): boolean;
 
-    /** The module as an object: `{ builtinModules, isBuiltin, createRequire }`. */
-    const module: {
-        builtinModules: typeof builtinModules;
-        isBuiltin: typeof isBuiltin;
-        createRequire: typeof createRequire;
-    };
-    export default module;
+    /** The `Module` class, with `builtinModules`, `isBuiltin`, `createRequire` and `_cache` on it. */
+    export default Module;
 }
 
 declare module "module" {
