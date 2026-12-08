@@ -15,6 +15,9 @@
 //! - A cycle executes top-down like Node: an unfinished CommonJS ancestor defers to the cycle root so
 //!   exports assigned before `require()` are visible to the required module.
 //! - The body is module code, so it is strict: `with`, octal literals and `arguments.callee` do not parse.
+//! - Every require goes through `require.cache`, the module table in `runtime/js/module.js`: a hit is
+//!   served from it, and a file deleted from it runs its body again, with a fresh `module`. The body is
+//!   kept as a function of its module for that.
 //!
 //! A file is wrapped when it has no `import` or `export` and uses `require`, `module`, `exports`,
 //! `__filename` or `__dirname` without declaring it, or is called `.cjs`. A module that calls a free
@@ -634,12 +637,14 @@ fn quote(text: &str) -> String {
 /// imported as written. `optional` says which ones the requiring package declares it can live
 /// without: those get no static import at all, and the `require` that asks for one throws where it
 /// is written, which is the only place a `try/catch` can take it -- a static import is linked
-/// before any of the file runs.
+/// before any of the file runs. `main` says the file is the one the program started at: it becomes
+/// `require.main`, with the id `.`.
 pub fn wrap(
     path: &str,
     code: &str,
     keep: &dyn Fn(&str) -> bool,
     optional: &dyn Fn(&str) -> bool,
+    main: bool,
 ) -> Option<String> {
     let cjs_name = path.ends_with(".cjs");
     if !cjs_name
@@ -720,15 +725,18 @@ pub fn wrap(
         index += 1;
     }
     let quoted = quote(path);
-    shell.push_str(concat!(
-        "const __r=(globalThis[Symbol.for('xmas.cjs')]??=new Map());",
-        "const __g=k=>{let m=__r.get(k);if(!m){m={exports:{},id:k};__r.set(k,m)}return m};",
-    ));
+    // The module table lives in runtime/js/module.js, shared with createRequire and node:module:
+    // `__rt.record` is this file's entry in it, `__rt.load` what every require of a file goes
+    // through, so `require.cache` is the table and not a copy of it.
+    shell.push_str(
+        "const __rt=globalThis[Symbol.for('xmas.cjs.rt')];const __r=(globalThis[Symbol.for('xmas.cjs')]??=new Map());",
+    );
     if is_cjs {
         let directory = path.rsplit_once('/').map_or(".", |(directory, _)| directory);
         shell.push_str(&format!(
-            "const module=__g({quoted});module.filename={quoted};module.cjs=true;\
+            "const module=__rt.record({quoted});module.cjs=true;{}\
              const exports=module.exports;const __filename={quoted};const __dirname={};",
+            if main { "__rt.setMain(module);" } else { "" },
             quote(directory),
         ));
     }
@@ -738,18 +746,26 @@ pub fn wrap(
         .map(|(spec, reason)| format!("[{},{}]", quote(spec), quote(reason)))
         .collect();
     shell.push_str(&format!("const __absent=new Map([{}]);", absent.join(",")));
+    // One require per module, so the files it asks for are that module's children. A specifier the
+    // scan did not see is looked up when the call is made: a file some require already loaded is
+    // in the table, and that is enough.
     shell.push_str(&format!(
-        "const require=s=>{{const d=__deps.get(s);\
+        "const __mkreq=__m=>{{const require=s=>{{const d=__deps.get(s);\
          if(!d){{const why=__absent.get(s);\
+         if(why===undefined&&typeof s==='string'){{const hit=__rt.dynamic(__m,{quoted},s,true);if(hit!==__rt.miss)return hit;}}\
          const code=typeof s==='string'&&s.startsWith('node:')?'ERR_UNKNOWN_BUILTIN_MODULE':'MODULE_NOT_FOUND';\
          throw Object.assign(new Error(why??`Cannot find module '${{s}}': require is resolved by static scan, so the specifier must be a string literal`),{{code}});}}\
-         const[ns,k]=d;const m=__r.get(k);if(m&&m.cjs)return m.__exec?m.__exec():m.exports;\
-         if(k.endsWith('.json'))return ns.default;\
-         if(k[0]!=='/'&&k[1]!==':')return ns.default??ns;\
-         try{{void ns.default;return ns}}catch(e){{if(e instanceof ReferenceError)return __g(k).exports;throw e}}}};\
+         const[ns,k]=d;\
+         if(k[0]!=='/'&&k[1]!==':'){{const c=__rt.builtin(s);return c!==__rt.miss?c:(ns.default??ns)}}\
+         return __rt.load(k,__m,ns,s)}};\
          require.resolve=s=>{{const k=String(s);\
          if(globalThis.__module_module&&globalThis.__module_module.isBuiltin(k))return k.replace(/^node:/,'');\
-         try{{return __xmas_require_resolve({quoted},k);}}catch(e){{throw Object.assign(new Error(e&&e.message?e.message:`Cannot resolve '${{k}}'`),{{code:'MODULE_NOT_FOUND'}});}}}};",
+         try{{return __xmas_require_resolve({quoted},k);}}catch(e){{throw Object.assign(new Error(e&&e.message?e.message:`Cannot resolve '${{k}}'`),{{code:'MODULE_NOT_FOUND'}});}}}};\
+         require.cache=__rt.cache;\
+         Object.defineProperty(require,'main',{{get:__rt.main,enumerable:true,configurable:true}});\
+         __rt.own(__m,require);return require}};\
+         const require=__mkreq({});",
+        if is_cjs { "module" } else { "undefined" },
     ));
     if !is_cjs {
         shell.push_str(code);
@@ -776,15 +792,17 @@ pub fn wrap(
         ));
     }
     shell.push_str("};\n");
-    shell.push_str(
-        "module.__exec=()=>{if(module.__started)return module.exports;module.__started=true;\
-         try{(function(exports,require,module,__filename,__dirname){",
-    );
+    // The body is a function of its module: the shell's own record runs it first, and a module made
+    // fresh after `delete require.cache[file]` runs it again with a require of its own.
+    shell.push_str("const __body=function(exports,require,module,__filename,__dirname){");
     shell.push_str(code);
-    shell.push_str(
-        "\n}).call(module.exports,exports,require,module,__filename,__dirname);module.loaded=true;\
-         }finally{module.__sync();}return module.exports;};\n",
-    );
+    shell.push_str(&format!(
+        "\n}};\
+         __rt.define({quoted},__m=>{{__body.call(__m.exports,__m.exports,__mkreq(__m),__m,__filename,__dirname)}});\
+         module.__exec=()=>{{if(module.__started)return module.exports;module.__started=true;let __xok=false;\
+         try{{__body.call(module.exports,exports,require,module,__filename,__dirname);module.loaded=true;__xok=true;\
+         }}finally{{if(!__xok)__rt.drop(module);module.__sync();}}return module.exports;}};\n",
+    ));
     // Defer execution if any transitive CJS dependency is still in ESM evaluation (TDZ), so the
     // outermost cycle root invokes `__exec()` top-down in Node require order and then drains any
     // remaining members of the strongly connected component.

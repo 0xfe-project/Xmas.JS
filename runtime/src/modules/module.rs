@@ -46,7 +46,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     let module = driver
         .eval("globalThis.__module_module")
         .map_err(|error| format!("module exports: {error}"))?;
-    let mut exports = super::collect(driver, &module, &["builtinModules", "isBuiltin", "createRequire"])?;
+    let mut exports = super::collect(driver, &module, &["builtinModules", "isBuiltin", "createRequire", "Module", "_cache"])?;
     exports.push(("default".to_string(), module));
     super::define_with_alias(driver, "module", exports)
 }

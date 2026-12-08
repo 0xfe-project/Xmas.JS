@@ -129,6 +129,7 @@ const builtins: string[] = builtinModules;
 const isFs: boolean = isBuiltin("node:fs") && moduleDefault.isBuiltin("fs");
 // @ts-expect-error -- node:module has no register() in Xmas.JS
 moduleDefault.register("x");
+const sharedCache: boolean = req.cache === moduleDefault._cache && moduleDefault.Module === moduleDefault;
 
 // --- globals --------------------------------------------------------------------------------
 const g: typeof globalThis = global;
@@ -136,8 +137,10 @@ const fileName: string = __filename;
 const dirName: string = __dirname;
 const lodash: unknown = require("lodash");
 module.exports = { a: 1 };
-// @ts-expect-error -- the CommonJS require has no resolve()
-require.resolve("x");
+const resolved: string = require.resolve("x");
+delete require.cache[resolved];
+const cachedExports: unknown = require.cache[resolved]?.exports;
+const isMain: boolean = require.main === module && module.loaded && module.children.length >= 0;
 
 export {
     b1, b2, b3, hex, part, cmp, t, u, blob, fromString, isBuf, sameClass, globalClass, bare, events, monitor, fns,
