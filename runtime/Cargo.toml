@@ -14,9 +14,11 @@ default = ["sqlite", "image-module"]
 sqlite = ["dep:rusqlite"]
 # xmas:image – Bun.Image-compatible API: decode, resize, encode JPEG/WebP/PNG.
 image-module = ["dep:image"]
-# xmas compile: bundle via rolldown (needs tokio runtime at build time, not runtime).
-compile = ["dep:rolldown", "dep:tokio"]
-rolldown = ["dep:rolldown"]
+# xmas bundle and xmas compile: rolldown, and the tokio runtime it is driven on. Only those two
+# commands reach either crate (src/bundle.rs); running a program never does, so the "runtime"
+# release build -- the one a single-file executable is made of -- is built without this feature and
+# has neither in it.
+compile = ["dep:rolldown", "dep:rolldown_common", "dep:rolldown_error", "dep:string_wizard", "dep:anyhow", "dep:oxc_resolver", "dep:tokio"]
 # xmas:ffi -- bun:ffi-shaped foreign function interface: dlopen a shared library, call its symbols,
 # wrap JS functions as C function pointers. libffi does the calls (its C and assembly are compiled
 # from source by libffi-sys: a C compiler at build time, nothing at run time); libloading opens the
@@ -119,7 +121,19 @@ rand = "0.8.5"
 which = "8.0.0"
 owo-colors = "4.2.3"
 tokio = { version = "1", optional = true, features = ["rt-multi-thread"] }
-rolldown = { version = "1.3.2", optional = true }
+# The rolldown crates are pinned together: they are published as one release, and the output and
+# diagnostic types src/bundle.rs reads are in rolldown_common and rolldown_error.
+rolldown = { version = "=1.3.2", optional = true }
+rolldown_common = { version = "=1.3.2", optional = true }
+rolldown_error = { version = "=1.3.2", optional = true }
+# The error type rolldown's plugin hooks return.
+anyhow = { version = "1", optional = true }
+# rolldown's MagicString: the rewrite of a chunk's builtin imports keeps its source map.
+string_wizard = { version = "=1.3.2", optional = true }
+# Not used directly: rolldown_resolver 1.3.2 builds oxc_resolver's options with a struct literal,
+# and oxc_resolver 11.25 added fields to it, so with no lock file a fresh resolve picks a version
+# that does not compile. Holding it at the release rolldown 1.3.2 was built against.
+oxc_resolver = { version = "=11.24.3", optional = true }
 libffi = { version = "5.3", optional = true }
 libloading = { version = "0.9", optional = true }
 
