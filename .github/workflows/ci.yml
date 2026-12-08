@@ -228,3 +228,173 @@ jobs:
         working-directory: Xmas.JS
         shell: bash
         run: mbx clippy --workspace --all-targets --target ${{ matrix.target }} --features xmas/libc -- -D warnings
+
+  # `xmas compile` on the three platforms. The integration tests (tests/compile.rs) run on each
+  # runner, with the compile feature; then every runner builds a full-embed stub, one linux job packs
+  # a program onto each of them with `--target` (a fake release: the stubs and their SHA256SUMS in a
+  # directory, which is what XMAS_RELEASE_BASE points at), and every runner runs the executable
+  # made for it. So a macOS and a Windows executable made on linux are run where they belong.
+  compile-stubs:
+    name: compile / stub and tests / ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v7
+        with:
+          path: Xmas.JS
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - name: Set up mbx
+        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        with:
+          version: 2.0.0
+          working-directory: Xmas.JS
+          cache-generation: compile-v1
+      - name: Test xmas compile
+        working-directory: Xmas.JS
+        shell: bash
+        run: mbx test --features compile --test compile --no-fail-fast
+      # A debug build without debug info: the stub is copied into every executable.
+      - name: Build the full-embed stub
+        working-directory: Xmas.JS
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_TARGET_DIR: target-stub
+        run: mbx build --no-default-features --features full-embed
+      - name: Package it as a release does
+        working-directory: Xmas.JS
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          stem="xmas-full-embed-vci-$TARGET"
+          mkdir -p "stub/$stem"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target-stub/debug/xmas.exe "stub/$stem/"
+            (cd stub && 7z a -tzip "$stem.zip" "$stem" > /dev/null)
+          else
+            cp target-stub/debug/xmas "stub/$stem/"
+            (cd stub && tar czf "$stem.tar.gz" "$stem")
+          fi
+          rm -rf "stub/$stem"
+          ls -l stub
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compile-stub-${{ matrix.target }}
+          path: Xmas.JS/stub/*
+          if-no-files-found: error
+
+  compile-cross:
+    name: compile / pack for every target on linux
+    needs: compile-stubs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v7
+        with:
+          path: Xmas.JS
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+          cache: false
+      - name: Set up mbx
+        uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+        with:
+          version: 2.0.0
+          working-directory: Xmas.JS
+          cache-generation: compile-v1
+      - name: Build xmas with the bundler
+        working-directory: Xmas.JS
+        run: mbx build --features compile
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: compile-stub-*
+          path: release
+          merge-multiple: true
+      - name: Pack a program for each target
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          xmas=$PWD/Xmas.JS/target/debug/xmas
+          export XMAS_RELEASE_BASE=$PWD/release XMAS_CACHE_DIR=$PWD/cache
+          mkdir -p app/public out
+          cat > app/one.ts <<'TS'
+          const n: number = 41;
+          console.log(`one ${n + 1} cwd=${process.cwd()} args=${JSON.stringify(process.argv.slice(2))}`);
+          TS
+          cat > app/assets.ts <<'TS'
+          import { readFileSync } from "node:fs";
+          const text = readFileSync(new URL("./public/msg.txt", import.meta.url), "utf8").trim();
+          console.log(`assets ${text} cwd=${process.cwd()}`);
+          TS
+          echo "from public" > app/public/msg.txt
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            ext=; case "$target" in *windows*) ext=.exe ;; esac
+            "$xmas" compile app/one.ts --target "$target" --release vci -o "out/one-$target$ext"
+            "$xmas" compile app/assets.ts --assets app/public --target "$target" --release vci -o "out/assets-$target$ext"
+          done
+          file out/*
+          file "out/one-x86_64-unknown-linux-gnu" | grep -q 'ELF 64-bit.*x86-64'
+          file "out/one-aarch64-apple-darwin" | grep -q 'Mach-O 64-bit.*arm64'
+          file "out/one-x86_64-pc-windows-msvc.exe" | grep -q 'PE32+ executable.*x86-64'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compile-executables
+          path: out/*
+          if-no-files-found: error
+
+  compile-run:
+    name: compile / run on ${{ matrix.target }}
+    needs: compile-cross
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: compile-executables
+          path: out
+      - name: Run what linux made for this platform
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          ext=; [ "$RUNNER_OS" = Windows ] && ext=.exe
+          chmod +x out/* || true
+          mkdir -p user && cd user
+          here=$(node -p 'process.cwd()')
+          home=$(node -p 'require("os").homedir()')
+          out=$("../out/one-$TARGET$ext" a --b | tr -d '\r')
+          echo "$out"
+          [ "$out" = "one 42 cwd=$here args=[\"a\",\"--b\"]" ] || { echo "::error::one-file run: $out"; exit 1; }
+          out=$("../out/assets-$TARGET$ext" | tr -d '\r')
+          echo "$out"
+          [ "$out" = "assets from public cwd=$here" ] || { echo "::error::assets run: $out"; exit 1; }
+          # Nothing under ~/.xmas: the one-file program unpacked nothing, the other unpacked into the cache.
+          [ ! -e "$home/.xmas" ] || { echo "::error::~/.xmas was written"; ls -R "$home/.xmas"; exit 1; }

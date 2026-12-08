@@ -128,6 +128,26 @@ pub fn run_eval_with_preloads_exit(
     finish_driver(&mut driver)
 }
 
+/// Run `source` as the program's entry module under the name `path`, which need not exist: a
+/// single-file executable runs its bundle from memory this way (crate::pack). `import.meta.url`,
+/// `import.meta.filename` and the module's name in a stack trace are `path`; relative imports, if
+/// the bundle has any left, resolve against its directory. `process.argv` is
+/// `[execPath, ...script_args]`.
+pub fn run_source_exit(path: &Path, source: &str, script_args: &[String]) -> Result<i32, String> {
+    let name = crate::paths::specifier(path);
+    let host = Host::new();
+    let exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| std::env::args().next().unwrap_or_else(|| "xmas".to_string()));
+    let mut argv = Vec::with_capacity(1 + script_args.len());
+    argv.push(exe);
+    argv.extend_from_slice(script_args);
+    host.env.set_args(argv);
+    let mut driver = realm(host, "")?;
+    evaluate_named(&mut driver, &name, source)?;
+    finish_driver(&mut driver)
+}
+
 fn finish_driver(driver: &mut Driver) -> Result<i32, String> {
     use std::time::Instant;
     loop {

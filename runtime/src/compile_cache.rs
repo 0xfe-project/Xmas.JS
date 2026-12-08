@@ -401,6 +401,12 @@ pub fn set_entry(entry: &Path) {
     let _ = process_cache(entry);
 }
 
+/// No cache for this process, whatever its entry. A single-file executable runs a bundle that is
+/// already JavaScript, and must not leave a `node_modules/.xmas` beside wherever it was unpacked.
+pub fn disable() {
+    let _ = PROCESS.set(None);
+}
+
 /// The process's cache, settled from `first` if nothing settled it yet.
 pub fn process_cache(first: &Path) -> Option<&'static Cache> {
     PROCESS

@@ -429,7 +429,7 @@ impl Manifest {
 
 /// The directory `node_modules/<name>` is in, looked for from `from` upwards as node looks, with
 /// its links followed. `None` when no node_modules above `from` has it.
-fn installed_copy(from: &Path, name: &str) -> Option<PathBuf> {
+pub fn installed_copy(from: &Path, name: &str) -> Option<PathBuf> {
     from.ancestors()
         .filter(|dir| dir.file_name().is_none_or(|last| last != "node_modules"))
         .map(|dir| dir.join("node_modules").join(name))
@@ -727,6 +727,71 @@ async fn run(options: &Options) -> Result<Output, String> {
         }
     }
     Ok(Output { entries: entry_files, files, warnings })
+}
+
+/// Every module name `source` asks for by a literal: `import` and `export .. from`, `import("x")`,
+/// and `require("x")` (or rolldown's `__require("x")`). What a bundle still imports, for `xmas
+/// compile` to know which packages to carry beside it.
+pub fn imported_specifiers(path: &Path, source: &str) -> Vec<String> {
+    use oxc::allocator::Allocator;
+    use oxc::ast::ast::{CallExpression, Expression, ImportExpression};
+    use oxc::ast_visit::{Visit, walk};
+    use oxc::parser::{ParseOptions, Parser};
+    use oxc::span::SourceType;
+
+    let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::unambiguous());
+    let allocator = Allocator::default();
+    let parse = |source_type: SourceType, allow_return: bool| {
+        Parser::new(&allocator, source, source_type)
+            .with_options(ParseOptions { allow_return_outside_function: allow_return, ..ParseOptions::default() })
+            .parse()
+    };
+    let mut parsed = parse(source_type, !source_type.is_module());
+    if parsed.panicked || !parsed.errors.is_empty() {
+        parsed = parse(source_type.with_module(true), false);
+    }
+    if parsed.panicked {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = parsed
+        .module_record
+        .requested_modules
+        .keys()
+        .map(|name| name.to_string())
+        .collect();
+
+    fn literal(expression: &Expression) -> Option<String> {
+        match expression.get_inner_expression() {
+            Expression::StringLiteral(s) => Some(s.value.to_string()),
+            Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
+                t.quasis.first().map(|q| q.value.raw.to_string())
+            }
+            _ => None,
+        }
+    }
+    struct Found(Vec<String>);
+    impl<'a> Visit<'a> for Found {
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            if (call.callee.is_specific_id("require") || call.callee.is_specific_id("__require"))
+                && let Some(name) = call.arguments.first().and_then(|a| a.as_expression()).and_then(literal)
+            {
+                self.0.push(name);
+            }
+            walk::walk_call_expression(self, call);
+        }
+        fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
+            if let Some(name) = literal(&it.source) {
+                self.0.push(name);
+            }
+            walk::walk_import_expression(self, it);
+        }
+    }
+    let mut found = Found(Vec::new());
+    found.visit_program(&parsed.program);
+    out.extend(found.0);
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// What in a module the bundle carries cannot be known until it runs, and so may not survive being

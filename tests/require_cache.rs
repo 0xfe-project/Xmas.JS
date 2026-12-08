@@ -8,9 +8,12 @@
 use std::process::{Command, Stdio};
 
 fn run(files: &[(&str, &str)], entry: &str) -> String {
+    // The tests run in parallel in one process: the counter keeps two of them out of one directory.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "xmas-require-cache-{}-{}",
+        "xmas-require-cache-{}-{}-{}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()

@@ -6,11 +6,12 @@
 //! the runtime itself, and the command functions take plain values.
 
 use std::ffi::OsString;
-#[cfg(feature = "compile")]
-use std::path::Path;
 use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
+
+#[cfg(feature = "compile")]
+mod compile;
 use compact_str::CompactString;
 use xmas_runtime::package::{self, commands, Options};
 
@@ -169,19 +170,10 @@ enum Commands {
     /// The output runs as `xmas dist/main.js`. See runtime/docs/bundle.md.
     Bundle(BundleArgs),
 
-    /// Compile a module into a standalone executable
-    Compile {
-        /// Entry module (.ts, .tsx or .js)
-        entry: PathBuf,
-
-        /// Output file (default: ./xmas-compiled)
-        #[arg(short, long)]
-        output: Option<PathBuf>,
-
-        /// Assets directory to include (e.g. public/)
-        #[arg(long)]
-        assets: Option<PathBuf>,
-    },
+    /// Bundle a program and append it to a runtime binary: one executable, nothing to install
+    ///
+    /// See runtime/docs/compile.md.
+    Compile(CompileArgs),
 
     /// `xmas <file> [args]`: run a module as a program
     #[command(external_subcommand)]
@@ -273,12 +265,23 @@ struct BundleArgs {
     external_workspace: bool,
 }
 
+#[cfg(feature = "compile")]
+use compile::CompileArgs;
+
+/// A build without the bundler takes `xmas compile` with anything after it, only to say where it is.
+#[cfg(not(feature = "compile"))]
+#[derive(clap::Args)]
+struct CompileArgs {
+    #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    _args: Vec<std::ffi::OsString>,
+}
+
 /// A build without the bundler takes `xmas bundle` with anything after it, only to say where the
 /// bundler is: the flags above would be dead weight in the embed builds.
 #[cfg(not(feature = "compile"))]
 #[derive(clap::Args)]
 struct BundleArgs {
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
     _args: Vec<std::ffi::OsString>,
 }
 
@@ -393,7 +396,7 @@ fn main() -> anyhow::Result<()> {
     xmas_runtime::host::exec::clear_stdio_inheritance();
 
     // If this binary carries an embedded app, extract and run it immediately
-    if let Some(result) = xmas_runtime::pack::try_run_embedded() {
+    if let Some(result) = xmas_runtime::pack::try_run_embedded(env!("CARGO_PKG_VERSION")) {
         return match result {
             Ok(0) => Ok(()),
             Ok(code) => std::process::exit(code),
@@ -460,10 +463,10 @@ fn main() -> anyhow::Result<()> {
         }
 
         #[cfg(feature = "compile")]
-        Commands::Compile { entry, output, assets } => cmd_compile(&entry, output.as_deref(), assets.as_deref()),
+        Commands::Compile(args) => compile::run(args, own_build()),
 
         #[cfg(not(feature = "compile"))]
-        Commands::Compile { .. } => {
+        Commands::Compile(_) => {
             eprintln!(
                 "error: xmas {VERSION} has no bundler; `xmas compile` is in the standalone build (the \
                  xmas-<tag>-<target> release assets), or build with --features compile"
@@ -539,7 +542,7 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
     xmas_runtime::package::progress::set_verbose(options.verbose);
 
     let done = match command {
-        Commands::Compile { .. } | Commands::Bundle(_) => {
+        Commands::Compile(_) | Commands::Bundle(_) => {
             unreachable!("compile and bundle are handled before package_command")
         }
         Commands::Install => commands::cmd_install(&options),
@@ -564,69 +567,20 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
 }
 
 
+/// Which embed build this binary is, if it is one: `xmas compile` then packs onto itself for its
+/// own platform instead of downloading the same thing.
 #[cfg(feature = "compile")]
-fn cmd_compile(entry: &Path, output: Option<&Path>, assets: Option<&Path>) -> anyhow::Result<()> {
-    use std::env::consts::EXE_SUFFIX;
-    use xmas_runtime::{bundle, pack};
-
-    let out_path = output.unwrap_or_else(|| {
-        Path::new(if EXE_SUFFIX.is_empty() { "xmas-compiled" } else { "xmas-compiled.exe" })
-    });
-
-    if !entry.exists() {
-        anyhow::bail!("entry file not found: {}", entry.display());
+fn own_build() -> Option<xmas_runtime::stubs::Build> {
+    use xmas_runtime::stubs::Build;
+    if cfg!(feature = "standalone") {
+        None
+    } else if cfg!(feature = "full-embed") {
+        Some(Build::FullEmbed)
+    } else if cfg!(feature = "small-embed") {
+        Some(Build::SmallEmbed)
+    } else {
+        None
     }
-
-    println!("Bundling {}...", entry.display());
-    let temp_dir = std::env::temp_dir().join(format!("xmas-compile-{}", std::process::id()));
-    std::fs::create_dir_all(&temp_dir)?;
-    // One file: the payload carries main.js and nothing beside it, so no chunk may be split off.
-    let options = bundle::Options {
-        entries: vec![entry.to_path_buf()],
-        outfile: Some(temp_dir.join("main.js")),
-        split: Some(false),
-        ..Default::default()
-    };
-    let output = bundle::bundle(&options).map_err(|e| anyhow::anyhow!(e))?;
-    for warning in &output.warnings {
-        eprintln!("{warning}");
-    }
-    let bundle_path = &output.entries[0];
-    let bundle_bytes = std::fs::read(bundle_path)?;
-    println!("  → {} ({} bytes)", bundle_path.display(), bundle_bytes.len());
-
-    let mut asset_files = Vec::new();
-    if let Some(assets_dir) = assets {
-        if assets_dir.is_dir() {
-            println!("Collecting assets from {}...", assets_dir.display());
-            collect_assets_recursive(assets_dir, assets_dir, &mut asset_files)?;
-            println!("  → {} files", asset_files.len());
-        }
-    }
-
-    println!("Creating payload...");
-    let payload = pack::make_payload(&bundle_bytes, &asset_files).map_err(|e| anyhow::anyhow!(e))?;
-    println!("  → {} bytes compressed", payload.len());
-
-    let exe_src = std::env::current_exe()?;
-    println!("Copying runtime from {}...", exe_src.display());
-    std::fs::copy(&exe_src, out_path)?;
-
-    println!("Appending payload to {}...", out_path.display());
-    pack::append_payload_to_exe(out_path, &payload).map_err(|e| anyhow::anyhow!(e))?;
-
-    // Make executable on Unix
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(out_path)?.permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(out_path, perms)?;
-    }
-
-    std::fs::remove_dir_all(&temp_dir).ok();
-    println!("✓ Created {}", out_path.display());
-    Ok(())
 }
 
 #[cfg(feature = "compile")]
@@ -712,26 +666,6 @@ fn human_size(bytes: u64) -> String {
     } else {
         format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
     }
-}
-
-#[cfg(feature = "compile")]
-fn collect_assets_recursive(
-    root: &Path,
-    dir: &Path,
-    out: &mut Vec<(String, Vec<u8>)>,
-) -> anyhow::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            collect_assets_recursive(root, &path, out)?;
-        } else if path.is_file() {
-            let rel = path.strip_prefix(root)?.to_string_lossy().into_owned();
-            let data = std::fs::read(&path)?;
-            out.push((rel, data));
-        }
-    }
-    Ok(())
 }
 
 /// Serve an app until the process is stopped.
