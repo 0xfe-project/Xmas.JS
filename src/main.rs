@@ -208,6 +208,7 @@ enum Commands {
 }
 
 /// `xmas bundle`'s flags, after tsdown's.
+#[cfg(feature = "compile")]
 #[derive(clap::Args)]
 struct BundleArgs {
     /// Entry modules (.ts, .tsx, .js, .mjs ...); each becomes `<out-dir>/<file stem>.js`
@@ -272,12 +273,23 @@ struct BundleArgs {
     external_workspace: bool,
 }
 
+/// A build without the bundler takes `xmas bundle` with anything after it, only to say where the
+/// bundler is: the flags above would be dead weight in the embed builds.
+#[cfg(not(feature = "compile"))]
+#[derive(clap::Args)]
+struct BundleArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    _args: Vec<std::ffi::OsString>,
+}
+
+#[cfg(feature = "compile")]
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum BundleFormat {
     Esm,
     Cjs,
 }
 
+#[cfg(feature = "compile")]
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum BundleSourcemap {
     Linked,
@@ -285,6 +297,7 @@ enum BundleSourcemap {
     Hidden,
 }
 
+#[cfg(feature = "compile")]
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum BundlePackages {
     Bundle,
@@ -440,8 +453,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(not(feature = "compile"))]
         Commands::Bundle(_) => {
             eprintln!(
-                "error: this xmas is the runtime-only build, which has no bundler; `xmas bundle` is in \
-                 the xmas and xmas-libc release builds (or build with --features compile)"
+                "error: xmas {VERSION} has no bundler; `xmas bundle` is in the standalone build (the \
+                 xmas-<tag>-<target> release assets), or build with --features compile"
             );
             std::process::exit(2)
         }
@@ -452,8 +465,8 @@ fn main() -> anyhow::Result<()> {
         #[cfg(not(feature = "compile"))]
         Commands::Compile { .. } => {
             eprintln!(
-                "error: this xmas is the runtime-only build, which has no bundler; `xmas compile` is in \
-                 the xmas and xmas-libc release builds (or build with --features compile)"
+                "error: xmas {VERSION} has no bundler; `xmas compile` is in the standalone build (the \
+                 xmas-<tag>-<target> release assets), or build with --features compile"
             );
             std::process::exit(2)
         }
