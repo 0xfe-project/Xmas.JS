@@ -334,9 +334,17 @@ impl<'a> Visit<'a> for Scan {
         }
         // `(() => createRequire(import.meta.url))()("x")`: rolldown inlines its `__require` where
         // it is used once. The require is made and called in one expression, so the call is filed
-        // under a name no binding can have, which counts as created.
+        // under a name no binding can have, which counts as created. Only that shape, an arrow or
+        // function called on the spot: a plain `createRequire(import.meta.url)("x")` is written by
+        // hand, usually on a path taken only on some platform, and stays a call that is resolved
+        // where it runs.
         if call.arguments.len() == 1
             && let Argument::StringLiteral(text) = &call.arguments[0]
+            && let Expression::CallExpression(maker) = call.callee.get_inner_expression()
+            && matches!(
+                maker.callee.get_inner_expression(),
+                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+            )
             && creates_require(call.callee.get_inner_expression())
         {
             let call = (INLINE_CREATED.to_owned(), text.value.to_string());

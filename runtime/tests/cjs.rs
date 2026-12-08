@@ -241,15 +241,20 @@ fn create_require_in_rolldowns_shapes_and_beside_top_level_await() {
         const pkg = (/* @__PURE__ */ (() => createRequire(import.meta.url))())('pkg');\n\
         const viaFunction = (function () { return createRequire(import.meta.url); })()('./add.js');\n\
         await Promise.resolve();\n\
-        export default { fetch() { return new Response(add(2, 3) + '|' + pkg + '|' + (viaFunction === add)); } };\n";
+        let windowsOnly = 'not called';\n\
+        if (process.platform === 'none') windowsOnly = createRequire(import.meta.url)('./throws.js');\n\
+        export default { fetch() { return new Response(add(2, 3) + '|' + pkg + '|' + (viaFunction === add) + '|' + windowsOnly); } };\n";
     let body = answered(&[
         ("app.mjs", entry),
         ("app.ts", "export { default } from './app.mjs';\n"),
         ("add.js", "module.exports = (a, b) => a + b;\n"),
+        // Only reached by a hand-written `createRequire(..)(..)` on a path never taken: it is not
+        // loaded ahead of the call, so its throwing does not stop the program.
+        ("throws.js", "throw new Error('loaded ahead of its call');\n"),
         ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"main\": \"main.js\" }"),
         ("node_modules/pkg/main.js", "module.exports = 'pkg-cjs';"),
     ]);
-    assert_eq!(body, "5|pkg-cjs|true");
+    assert_eq!(body, "5|pkg-cjs|true|not called");
 }
 
 /// The `imports` of the package these fixtures share: an exact name, a pattern, conditions, and a
