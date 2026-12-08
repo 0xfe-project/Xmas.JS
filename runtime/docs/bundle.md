@@ -105,5 +105,6 @@ are printed with the source around them.
 
 ## `xmas compile`
 
-`xmas compile <entry>` bundles the entry into one file (`--packages bundle --no-split`) and appends
-it to a copy of the running `xmas` binary.
+`xmas compile <entry>` bundles the entry (into one file, by default) and appends it to the
+full-embed runtime of the same release, so the program runs as one executable; `xmas compile --from
+dist/` packs a bundle already written. It takes the flags above. See [compile.md](compile.md).

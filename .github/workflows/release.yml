@@ -19,6 +19,10 @@ name: Release
 #   small-embed  xmas-small-embed-<tag>-<target>  the smallest runtime: no FFI, no bundler, no
 #                                                 xmas:sqlite, no xmas:image
 #
+# The two embed builds are what `xmas compile` appends a program to: it downloads
+# `xmas-full-embed-<tag>-<target>` (or small-embed) of its own tag, checks it against SHA256SUMS
+# and caches it, so these names and SHA256SUMS are an interface (runtime/src/stubs.rs).
+#
 # plus `xmas-libc-<tag>-<target>`, the full-embed binary again under the name eta's packer downloads
 # today (scripts/xmas-pack.ts): the same file, kept while that name is in use. Every binary is called
 # `xmas`, and `xmas --version` ends in the build's name: "(standalone)", "(full-embed)",
@@ -147,6 +151,9 @@ jobs:
         shell: bash
         env:
           VARIANT: ${{ matrix.variant }}
+          # Built into the binary: `xmas compile` downloads its stubs (the full-embed and
+          # small-embed assets) from the release of this tag.
+          XMAS_RELEASE_TAG: ${{ needs.version.outputs.name }}
         run: cargo build --release --target ${{ matrix.target }} --no-default-features --features "$VARIANT"
 
       - name: Smoke test

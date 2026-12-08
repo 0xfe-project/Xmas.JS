@@ -179,7 +179,7 @@ xmas [OPTIONS] [COMMAND]
   serve    Serve a module as an HTTP app
   test     Run the tests
   bundle   Bundle a program into one JavaScript file (standalone build)
-  compile  Compile a module into a standalone executable (standalone build)
+  compile  Bundle a program and append it to a runtime binary: one executable (standalone build)
 
 Options:
   -v, --verbose
@@ -194,6 +194,12 @@ tsdown's flags: `-o/--out-dir`, `--outfile`, `--clean`, `--minify`, `--split`/`-
 `--format esm|cjs`, `--sourcemap [linked|inline|hidden]`, `--define K=V`, `--tsconfig`,
 `--packages bundle|deps|external`, `--external`/`--no-external <pattern>` and
 `--external-workspace`. See [runtime/docs/bundle.md](runtime/docs/bundle.md).
+
+`xmas compile <entry>` makes one executable: the bundle, appended to the full-embed runtime of the
+same release (downloaded and checked once; `--target <triple>` for another platform, `--stub
+small|<path>` for another runtime). A one-file program runs from memory and writes nothing; one
+with assets or chunks is unpacked once, atomically, into the platform's cache directory. See
+[runtime/docs/compile.md](runtime/docs/compile.md).
 
 `xmas <file> [args]` runs a module as a program. There is no REPL at the moment.
 

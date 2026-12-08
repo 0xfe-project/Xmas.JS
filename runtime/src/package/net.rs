@@ -215,3 +215,54 @@ fn inflate(bytes: &[u8]) -> Result<Vec<u8>> {
         .map_err(|error| eyre!("a deflate body did not decode: {error}"))?;
     Ok(out)
 }
+
+/// Fetch a file, following redirects (a GitHub release asset answers with one to its storage), and
+/// return its body as it was sent. For `xmas compile` downloading a stub, not for the registry: no
+/// npm `accept` header, no permit, no decompression.
+pub async fn download(url: &str) -> Result<Vec<u8>> {
+    static PLAIN: LazyLock<Client> =
+        LazyLock::new(|| Client::new(RustlsConfig::new(tls(), TcpClient::default())));
+    let mut url = url::Url::parse(url).map_err(|error| eyre!("invalid URL {url}: {error}"))?;
+    for _ in 0..10 {
+        let shown = url.to_string();
+        let mut conn = bounded(&shown, "no answer", CONNECT_TIMEOUT, async {
+            PLAIN
+                .build_conn(Method::Get, url.clone())
+                .with_request_header("user-agent", "xmas")
+                .await
+                .map_err(|error| eyre!("{shown}: {error}"))
+        })
+        .await?;
+        let status = conn.status().map(u16::from).unwrap_or(0);
+        if (300..400).contains(&status) {
+            let location = conn
+                .response_headers()
+                .get_str("location")
+                .ok_or_else(|| eyre!("{shown} answered {status} without a location"))?
+                .to_owned();
+            url = url.join(&location).map_err(|error| eyre!("{shown}: bad location {location}: {error}"))?;
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(eyre!("{shown} answered {status}"));
+        }
+        let mut body = conn
+            .take_response_body()
+            .ok_or_else(|| eyre!("{shown} answered without a body"))?
+            .with_max_len(1024 * 1024 * 1024);
+        let mut bytes = Vec::new();
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let read = bounded(&shown, "no data", IDLE_TIMEOUT, async {
+                body.read(&mut chunk).await.map_err(|error| eyre!("{shown}: {error}"))
+            })
+            .await?;
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..read]);
+        }
+        return Ok(bytes);
+    }
+    Err(eyre!("{url}: too many redirects"))
+}

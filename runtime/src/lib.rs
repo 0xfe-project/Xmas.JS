@@ -14,5 +14,7 @@ pub mod package;
 pub mod paths;
 pub mod remote;
 pub mod resolve;
+#[cfg(feature = "compile")]
+pub mod stubs;
 pub mod testkit;
 pub mod testrun;
