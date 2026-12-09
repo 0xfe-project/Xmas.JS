@@ -285,7 +285,7 @@ fn the_entry_keeps_its_own_url_and_reports_what_it_cannot_follow() {
     assert!(root.join("dist/_assets/x.txt").is_file(), "{printed}");
     let stdout = ok(
         xmas()
-            .arg(root.join("dist/main.js"))
+            .arg(root.join("dist").join("main.js"))
             .current_dir(&root)
             .output()
             .unwrap(),
@@ -493,7 +493,9 @@ fn an_embedded_executable_is_written_out_once_and_spawned() {
             "import {{ execFileSync }} from 'node:child_process';\n\
              import {{ fileURLToPath }} from 'node:url';\n\
              const tool = fileURLToPath(new URL('./{tool}', import.meta.url));\n\
-             const out = execFileSync(tool, ['x'], {{ encoding: 'utf8' }}).trim();\n\
+             // hostname.exe with an argument would try to set the name.\n\
+             const args = process.platform === 'win32' ? [] : ['x'];\n\
+             const out = execFileSync(tool, args, {{ encoding: 'utf8' }}).trim();\n\
              console.log('ran=' + (out.length > 0) + ' ' + (process.platform === 'win32' ? 'tool-ok' : out));\n"
         ),
     );
