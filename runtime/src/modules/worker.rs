@@ -129,7 +129,7 @@ fn source_of(href: &str) -> Result<(String, String), String> {
         None => std::path::PathBuf::from(href),
     };
     let path = crate::paths::canonicalize(&path).map_err(|error| format!("Worker: {href}: {error}"))?;
-    let source = std::fs::read_to_string(&path).map_err(|error| format!("Worker: {}: {error}", path.display()))?;
+    let source = crate::vfs::fs_read_to_string(&path).map_err(|error| format!("Worker: {}: {error}", path.display()))?;
     Ok((crate::entry::specifier(&path)?, source))
 }
 

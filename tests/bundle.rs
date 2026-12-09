@@ -455,8 +455,8 @@ fn what_cannot_move_into_a_bundle_is_reported_with_its_place() {
     );
     let out = bundle(&root, &["main.ts"]);
     assert!(out.contains("warning: main.ts:2:33: require() of a computed name"), "{out}");
-    assert!(out.contains("warning: main.ts:3:14: new URL(.., import.meta.url)"), "{out}");
-    assert!(out.contains("warning: main.ts:4:31: __dirname"), "{out}");
+    assert!(out.contains("warning: main.ts:3:22: data.txt does not exist where the bundle is made"), "{out}");
+    assert!(out.contains("warning: main.ts:4:31: __dirname is used in a way `xmas bundle` cannot follow"), "{out}");
     // Readable, never a Debug dump.
     assert!(!out.contains("BuildDiagnostic") && !out.contains("{ "), "{out}");
 }
@@ -475,9 +475,8 @@ fn errors_are_readable() {
     assert!(text(&output).1.contains("entry not found: missing.ts"));
 }
 
-/// `xmas compile` packs the bundle's one file: a dynamic import goes inside it rather than into a
-/// chunk the payload would leave behind (rolldown splits by default, and compile used to read back
-/// main.js alone).
+/// `xmas compile` packs every chunk of the bundle: a dynamic import's chunk is read from the
+/// embedded file system when it is imported.
 #[test]
 fn compile_packs_one_file_with_dynamic_imports_inside() {
     let root = scratch("compile");

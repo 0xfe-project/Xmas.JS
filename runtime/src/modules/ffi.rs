@@ -817,7 +817,20 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             // SAFETY: loading a library runs its initialisers; that is what dlopen is asked for.
             let opened = match &path {
                 Value::Null | Value::Undefined => this_process(),
-                Value::String(text) => unsafe { libloading::Library::new(text.to_utf8_lossy()) },
+                Value::String(text) => {
+                    // A library carried in a compiled executable is written out to a real file.
+                    let name = text.to_utf8_lossy();
+                    let name = match crate::vfs::contains(&name) {
+                        true => match crate::vfs::real_path(&name) {
+                            Ok(real) => real.to_string_lossy().into_owned(),
+                            Err(error) => {
+                                return Ok(Value::String(JsString::try_from_utf8(&format!("dlopen failed: {name}: {error}"))?));
+                            }
+                        },
+                        false => name,
+                    };
+                    unsafe { libloading::Library::new(name) }
+                }
                 _ => return Err(super::throw(scope, "dlopen: path must be a string")),
             };
             match opened {

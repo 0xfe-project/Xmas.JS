@@ -197,8 +197,9 @@ tsdown's flags: `-o/--out-dir`, `--outfile`, `--clean`, `--minify`, `--split`/`-
 
 `xmas compile <entry>` makes one executable: the bundle, appended to the full-embed runtime of the
 same release (downloaded and checked once; `--target <triple>` for another platform, `--stub
-small|<path>` for another runtime). A one-file program runs from memory and writes nothing; one
-with assets or chunks is unpacked once, atomically, into the platform's cache directory. See
+small|<path>` for another runtime). The program's chunks, workers and the files its modules read
+beside themselves are a read-only file system inside the executable, read in place; nothing is
+unpacked, and only a program it spawns or a library it loads is written out, one file, on demand. See
 [runtime/docs/compile.md](runtime/docs/compile.md).
 
 `xmas <file> [args]` runs a module as a program. There is no REPL at the moment.

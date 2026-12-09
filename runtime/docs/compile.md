@@ -20,12 +20,15 @@ xmas compile [ENTRY]
       --from <DIR>          pack an existing `xmas bundle` output instead of bundling; ENTRY is
                             then the entry file in DIR (default: its only top-level script, else
                             main.js or index.js). Every chunk in DIR is carried.
+      --asset <GLOB>        carry these files too, at their place in the source tree (repeatable;
+                            see bundle.md)
       --assets <DIR>        carry a directory beside the program, under its own name
+      --split / --no-split  chunks (the default), or one file
       --stub <full|small|PATH>  the runtime to append to (default: full)
       --target <TRIPLE>     build for another platform (its stub is downloaded)
       --release <TAG>       the release to download stubs from (default: this xmas's own)
 
-  and the bundle's own flags: --minify, --split, --format, --sourcemap, --define, --tsconfig,
+  and the bundle's own flags: --minify, --format, --sourcemap, --define, --tsconfig,
   --packages bundle|deps|external, --external, --no-external, --external-workspace
 ```
 
@@ -42,7 +45,7 @@ tokio, which a packed program never runs.
 
 A stub is downloaded from the GitHub release `<tag>` of this repository, checked against that
 release's `SHA256SUMS` (a mismatch is an error, and nothing is cached), and cached under
-`<cache>/xmas/stubs/<tag>/<target>/<build>/` (the cache directory is the one [below](#where-a-program-is-unpacked)).
+`<cache>/xmas/stubs/<tag>/<target>/<build>/` (the cache directory is the one [below](#running-the-embedded-file-system)).
 `<tag>` is the tag the running xmas was released under, or `v<version>` for a build of your own;
 `--release` names another. `XMAS_RELEASE_BASE` replaces the download location: a URL the asset names
 are appended to, or a local directory holding the assets and `SHA256SUMS` (a mirror, an offline
@@ -65,13 +68,16 @@ When the running xmas is itself the embed build asked for (a build of your own w
 
 ## What is carried
 
-The payload is a gzip'd tar of:
+Everything `xmas bundle` writes, and a little more:
 
-- the bundle: one file by default (`--no-split`), every chunk with `--split` or `--from`, and the
-  source maps if there are any;
+- the bundle: **every chunk** (`--split` is the default here: a chunk is read when it is first
+  imported, so a start compiles only the code it reaches; `--no-split` makes one file, which is
+  compiled whole before the first line runs), the workers, and the source maps if there are any;
+- **the asset tree**, `_assets/`: every file and directory the program's modules and its packages
+  read beside themselves, found and copied by the bundler (see
+  [bundle.md](bundle.md#files-a-module-reads-beside-itself)), plus `--asset <glob>`;
 - `--assets <DIR>`, under the directory's name: `--assets public` is `public/...` beside the
-  entry, read as `new URL('./public/index.html', import.meta.url)` or
-  `join(import.meta.dirname, 'public', 'index.html')`;
+  entry, read as `new URL('./public/index.html', import.meta.url)` from the entry;
 - **packages left as imports** (`--packages deps`, `--packages external`, `--external`): a
   `node_modules` of the payload's own, holding each such package and its production dependencies
   (`dependencies`, `optionalDependencies`, `peerDependencies`, followed transitively), each the
@@ -80,21 +86,47 @@ The payload is a gzip'd tar of:
   version goes inside the package that needs it (`node_modules/a/node_modules/b`). The package's
   own files are copied as they are, executables keeping their executable bit.
 
-## Running
+## Running: the embedded file system
 
-**One file, run from memory.** A payload that is only the entry (the default: everything bundled,
-no assets) is never written anywhere. The source goes to the module loader directly, under a name
-beside the executable and called after it: `/usr/local/bin/eta` runs `/usr/local/bin/eta.js`
-(`.mjs`/`.cjs` if the bundle was). That is what `import.meta.url`, `import.meta.filename`,
-`import.meta.dirname` and a stack trace say; the file itself does not exist.
-
-**More than one file, unpacked once.** Anything else is unpacked on the first run into
+Nothing is unpacked. The files are an **embedded, read-only file system** under one directory that
+is not on disk, the executable's path with `.xmasfs` added:
 
 ```
-<cache>/xmas/apps/<xmas version>-<sha256(payload)[..16]>/
+/usr/local/bin/eta                        the executable
+/usr/local/bin/eta.xmasfs/main.js         the entry, as process.argv[1] and import.meta.url name it
+/usr/local/bin/eta.xmasfs/main-3f2a.js    a chunk
+/usr/local/bin/eta.xmasfs/_assets/...     the asset tree
 ```
 
-where `<cache>` is `$XMAS_CACHE_DIR` if set, else the platform's cache directory:
+(`C:\tools\eta.exe.xmasfs\main.js` on Windows.) At startup only the end of the file and the index
+are read; a file's bytes are read from the executable, and inflated, when something asks for them.
+Every reader in the runtime asks the embedded file system first:
+
+| what | under `<exe>.xmasfs/` |
+| ---- | -------------------- |
+| `fs`, `fs/promises`: `readFile`, `readdir` (with `withFileTypes`), `stat`, `lstat`, `exists`, `existsSync`, `access`, `realpath`, `open` + `read`/`fstat`, `FileHandle.readFile`, `createReadStream`, `copyFile` out of it, `fetch('file://...')` | read from the executable |
+| `import`, `require`, `import()` of a computed name, a chunk, `new Worker(url)`, `import.meta.*`, `__dirname` | loaded from the executable |
+| `writeFile`, `appendFile`, `mkdir`, `rm`, `unlink`, `rmdir`, `rename`, `copyFile` into it, `truncate`, `utimes`, `chmod`, `symlink`, `link`, `open` for writing | `EROFS` |
+| spawning a program (`child_process`, `xmas:exec`, a pty), `dlopen` in `xmas:ffi` | the file is written out first, see below |
+
+Stats of an embedded file say mode `0444` (`0555` if it is executable, `040555` for a directory),
+owner 0, every time the epoch. Nothing under the root is a link.
+
+**Written out on demand.** What another program or the OS has to open -- a program to spawn, a
+library to `dlopen`, and a spawn's working directory or an argument that is exactly an embedded
+file's path -- is written out, one file at a time, when it is asked for:
+
+```
+<cache>/xmas/embed/<xmas version>-<payload hash, 16 hex>/<its path under the root>
+```
+
+through a temporary file beside it and one rename, so a file there is always whole; processes
+starting together each write the same bytes and the last rename wins. Its executable bit is kept.
+A later run finds it (by its size) and uses it. A program that only reads writes nothing to the
+cache, or anywhere else. The program is never unpacked whole, and the working directory is never
+changed.
+
+`<cache>` is `$XMAS_CACHE_DIR` if set, else the platform's cache directory:
 
 | platform | `<cache>` |
 | -------- | --------- |
@@ -102,44 +134,50 @@ where `<cache>` is `$XMAS_CACHE_DIR` if set, else the platform's cache directory
 | macOS | `~/Library/Caches` |
 | Windows | `%LOCALAPPDATA%` |
 
-The version is in the name, so two versions of xmas never share a directory, and the hash is of
-the payload, so two programs (or two versions of one) never do either; any number of them run side
-by side under one home. The same program compiled twice is the same payload (every timestamp in it
-is zero), so it reuses its directory.
-
-Unpacking is atomic: the payload is unpacked into a sibling temporary directory
-(`.<name>.tmp-<pid>-...`), a `.xmas-complete` file holding the payload's whole SHA-256 is written
-last, and the directory is renamed into place in one step. A run that is killed half way leaves
-only its temporary directory, which the next run ignores (and removes once it is an hour old); runs
-that start together each unpack and the first rename wins, the others use the winner's directory. A
-directory found without its mark (an older xmas's unpacking, or one something removed files from) is
-moved aside and replaced.
-
-**Either way**, the working directory is the user's: `process.cwd()` is where the executable was
-run from. `process.argv` is laid out as node and bun lay it out, `[execPath, <entry>, ...arguments]`,
+**The working directory** is the user's: `process.cwd()` is where the executable was run from.
+`process.argv` is laid out as node and bun lay it out, `[execPath, <root>/<entry>, ...arguments]`,
 so `process.argv.slice(2)` is the arguments. No compile cache is written (the program is JavaScript
-already).
+already), and an import that names a package the executable does not carry fails rather than
+download it.
+
+**What does not work.** A shell command line (`exec('…/eta.xmasfs/_assets/bin/tool')`,
+`spawn(..., { shell: true })`) is passed to the shell as it is, so an embedded path inside it is not
+written out: spawn the program with an argument list instead. `xmas:sqlite` opens a real file only.
+A program the executable spawns with `process.execPath` runs the executable again, which runs the
+embedded program, not a script given to it.
 
 ## The file
 
 ```
-[ stub ][ payload: tar.gz ][ payload length: u64 LE ][ "XMASPK2\0" ]
+[ stub ][ payload ][ payload length: u64 LE ][ "XMASPK3\0" ]
+payload = [ index length: u64 LE ][ index: JSON ][ every file's bytes, one after the other ]
 ```
 
-The payload's first entry is `.xmas-pack.json`:
+The index:
 
 ```json
-{ "format": 2, "xmas": "0.10.0", "entry": "main.js", "memory": true }
+{ "format": 3, "xmas": "0.10.0", "entry": "main.js", "hash": "<sha256 of names and contents>",
+  "files": [ { "path": "main.js", "offset": 0, "size": 52113, "stored": 11872, "deflate": true, "exec": false }, ... ],
+  "dirs": [ "empty/dir" ] }
 ```
 
-then the entry, then the rest in name order. On startup the runtime reads the last 16 bytes of its
-own file and, if they end in the magic, reads the payload (not the binary in front of it).
+Each file is stored as a raw deflate stream when that saves a twentieth or more, else as it is. The
+files are in name order and nothing has a time in it, so the same program compiled twice is the
+same payload. On startup the runtime reads the last 16 bytes of its own file and, if they end in the
+magic, the index (not the binary in front of it, not the files).
 
 The stub is not modified. An ELF or Mach-O loader maps only what the headers name; a PE file keeps
 the bytes after its last section as an *overlay*, which the Windows loader does not read, so the
 `.exe` runs as it is. On macOS the linker's ad-hoc signature covers the stub and stops where the
 payload starts, so the executable runs as it is; sign it yourself (`codesign`) only after
 `xmas compile`, if you sign at all.
+
+### Older executables
+
+`XMASPK2\0` (a tar.gz whose first entry is `.xmas-pack.json`, written by `xmas compile` before the
+embedded file system) still runs as it did: one file from memory, more unpacked atomically into
+`<cache>/xmas/apps/<xmas version>-<sha256(payload)[..16]>/` (a sibling temporary directory, a
+`.xmas-complete` mark, one rename).
 
 The format before this one, `XMASPKG\0` (`main.js` at the payload's root, written by xmas 0.10 and
 earlier and by tools that copied it), still runs: unpacked under `~/.xmas/apps/<sha256[..16]>/`

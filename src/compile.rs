@@ -56,9 +56,19 @@ pub struct CompileArgs {
     #[arg(long)]
     minify: bool,
 
-    /// Split shared and dynamically imported code into chunks (default: one file, which runs from memory)
-    #[arg(long)]
+    /// Split shared and dynamically imported code into chunks (the default: a chunk is read from
+    /// the embedded file system when it is first imported, so a start compiles only what it reaches)
+    #[arg(long, overrides_with = "no_split")]
     split: bool,
+
+    /// One file instead of chunks: every module is compiled at the start
+    #[arg(long, overrides_with = "split")]
+    no_split: bool,
+
+    /// Also carry the files this glob matches, at their place in the source tree (repeatable); see
+    /// `xmas bundle --asset`
+    #[arg(long = "asset", value_name = "GLOB")]
+    asset: Vec<String>,
 
     /// Output format of the bundle
     #[arg(long, value_enum, default_value_t = BundleFormat::Esm)]
@@ -165,7 +175,8 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
         }
     };
     let mut files = Vec::new();
-    collect(&bundle_dir, &bundle_dir, "", &mut files)?;
+    let mut dirs = Vec::new();
+    collect(&bundle_dir, &bundle_dir, "", &mut files, &mut dirs)?;
 
     // 2. What the bundle still imports: builtins are the runtime's; packages are carried.
     let mut specifiers = Vec::new();
@@ -206,7 +217,7 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "assets".into());
         let before = files.len();
-        collect(assets, assets, &name, &mut files)?;
+        collect(assets, assets, &name, &mut files, &mut dirs)?;
         println!("Carrying {} asset files under {name}/", files.len() - before);
     }
 
@@ -214,8 +225,7 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
         bail!("the program imports xmas:ffi (or bun:ffi), which the small-embed build does not have; use --stub full");
     }
 
-    let payload = pack::make_payload(version, &entry_name, &files).map_err(anyhow::Error::msg)?;
-    let memory = files.len() == 1;
+    let payload = pack::make_payload_with_dirs(version, &entry_name, &files, &dirs).map_err(anyhow::Error::msg)?;
 
     // 4. The stub.
     let tag = args
@@ -261,7 +271,7 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
     if let Some(found) = stub_target.filter(|found| *found != target) {
         bail!("the stub {} is for {found}, not {target}", stub.display());
     }
-    if pack::read_payload(&stub)?.is_some() {
+    if pack::read_trailer(&stub)?.is_some() {
         bail!("the stub {} already carries a program", stub.display());
     }
 
@@ -309,11 +319,11 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
         stub_target.unwrap_or("unknown target")
     );
     println!(
-        "  payload  {}  {} file{}, {}",
+        "  payload  {}  {} file{} ({} of them), read in place from the executable",
         human(payload.len() as u64),
         files.len(),
         if files.len() == 1 { "" } else { "s" },
-        if memory { "runs from memory" } else { "unpacked once on first run" }
+        human(files.iter().map(|f| f.data.len() as u64).sum())
     );
     println!("✓ {}  {}  ({target})", out_path.display(), human(total));
     Ok(())
@@ -334,7 +344,8 @@ fn bundle_into(args: &CompileArgs, entry: &Path, dir: &Path) -> anyhow::Result<b
         outfile: None,
         clean: false,
         minify: args.minify,
-        split: Some(args.split),
+        split: Some(!args.no_split),
+        assets: args.asset.clone(),
         format: match args.format {
             BundleFormat::Esm => bundle::Format::Esm,
             BundleFormat::Cjs => bundle::Format::Cjs,
@@ -394,15 +405,20 @@ fn is_js(name: &str) -> bool {
     [".js", ".mjs", ".cjs"].iter().any(|ext| name.ends_with(ext))
 }
 
-/// Every file under `dir`, named `<prefix>/<path from root>`.
-fn collect(root: &Path, dir: &Path, prefix: &str, out: &mut Vec<PackFile>) -> anyhow::Result<()> {
+/// Every file under `dir`, named `<prefix>/<path from root>`; a directory with nothing in it goes
+/// into `dirs`.
+fn collect(root: &Path, dir: &Path, prefix: &str, out: &mut Vec<PackFile>, dirs: &mut Vec<String>) -> anyhow::Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(|e| e.file_name());
+    if entries.is_empty() && dir != root {
+        let rel = dir.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        dirs.push(if prefix.is_empty() { rel } else { format!("{prefix}/{rel}") });
+    }
     for entry in entries {
         let path = entry.path();
         let meta = std::fs::metadata(&path)?;
         if meta.is_dir() {
-            collect(root, &path, prefix, out)?;
+            collect(root, &path, prefix, out, dirs)?;
         } else if meta.is_file() {
             let rel = path.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
             let name = if prefix.is_empty() { rel } else { format!("{prefix}/{rel}") };

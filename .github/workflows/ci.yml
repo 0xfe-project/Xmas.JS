@@ -266,7 +266,7 @@ jobs:
       - name: Test xmas compile
         working-directory: Xmas.JS
         shell: bash
-        run: mbx test --features compile --test compile --no-fail-fast
+        run: mbx test --features compile --test compile --test embed --no-fail-fast
       # A debug build without debug info: the stub is copied into every executable.
       - name: Build the full-embed stub
         working-directory: Xmas.JS
@@ -345,10 +345,36 @@ jobs:
           console.log(`assets ${text} cwd=${process.cwd()}`);
           TS
           echo "from public" > app/public/msg.txt
+          # The embedded file system: a directory found through import.meta.dirname, a chunk, a worker,
+          # and a write that has to fail.
+          mkdir -p app/data
+          echo '{"name":"app","type":"module"}' > app/package.json
+          echo "alpha" > app/data/a.txt; echo "beta" > app/data/b.txt
+          cat > app/embed.ts <<'TS'
+          import { readFileSync, readdirSync, writeFileSync, statSync } from "node:fs";
+          import { join } from "node:path";
+          import { Worker } from "node:worker_threads";
+          const dir = join(import.meta.dirname, "data");
+          const names = readdirSync(dir).sort().join(",");
+          const text = readFileSync(join(dir, "a.txt"), "utf8").trim();
+          let write = "written";
+          try { writeFileSync(join(dir, "c.txt"), "x"); } catch (e: any) { write = e.code; }
+          const { twice } = await import("./lazy.ts");
+          const worker = new Worker(new URL("./worker.ts", import.meta.url), { workerData: 21 });
+          const reply = await new Promise((resolve) => worker.on("message", resolve));
+          await worker.terminate();
+          console.log(`embed ${names} ${text} ${statSync(dir).isDirectory()} ${write} ${twice(2)} ${reply}`);
+          TS
+          echo 'export const twice = (n: number) => n * 2;' > app/lazy.ts
+          cat > app/worker.ts <<'TS'
+          import { parentPort, workerData } from "node:worker_threads";
+          parentPort!.postMessage((workerData as number) * 2);
+          TS
           for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
             ext=; case "$target" in *windows*) ext=.exe ;; esac
             "$xmas" compile app/one.ts --target "$target" --release vci -o "out/one-$target$ext"
             "$xmas" compile app/assets.ts --assets app/public --target "$target" --release vci -o "out/assets-$target$ext"
+            "$xmas" compile app/embed.ts --target "$target" --release vci -o "out/embed-$target$ext"
           done
           file out/*
           file "out/one-x86_64-unknown-linux-gnu" | grep -q 'ELF 64-bit.*x86-64'
@@ -396,5 +422,10 @@ jobs:
           out=$("../out/assets-$TARGET$ext" | tr -d '\r')
           echo "$out"
           [ "$out" = "assets from public cwd=$here" ] || { echo "::error::assets run: $out"; exit 1; }
-          # Nothing under ~/.xmas: the one-file program unpacked nothing, the other unpacked into the cache.
+          export XMAS_CACHE_DIR=$PWD/../cache
+          out=$("../out/embed-$TARGET$ext" | tr -d '\r')
+          echo "$out"
+          [ "$out" = "embed a.txt,b.txt alpha true EROFS 4 42" ] || { echo "::error::embed run: $out"; exit 1; }
+          # Read in place: nothing was written out, and nothing under ~/.xmas.
+          [ ! -e ../cache ] || { echo "::error::the cache was written"; ls -R ../cache; exit 1; }
           [ ! -e "$home/.xmas" ] || { echo "::error::~/.xmas was written"; ls -R "$home/.xmas"; exit 1; }

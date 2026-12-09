@@ -4,35 +4,27 @@
 //! with a 16-byte trailer:
 //!
 //! ```text
-//!   [ stub ][ payload: tar.gz ][ payload_len: u64 LE ][ b"XMASPK2\0" ]
+//!   [ stub ][ payload ][ payload_len: u64 LE ][ b"XMASPK3\0" ]
+//!   payload = [ index_len: u64 LE ][ index: JSON ][ data: every file, stored or deflated ]
 //! ```
 //!
 //! The stub is untouched: an ELF or Mach-O loader maps only what its headers name, and a PE file
 //! keeps the bytes past its last section as an "overlay" no loader reads. (On macOS the linker's
 //! ad-hoc signature covers the stub and nothing after it, so the result runs as it is.)
 //!
-//! The payload is a gzip-compressed tar whose first entry is the manifest, `.xmas-pack.json`
-//! ([`Manifest`]): which file is the entry, and whether the program can run from memory.
+//! At startup only the trailer and the index are read. The files are an embedded, read-only file
+//! system under `<executable>.xmasfs/` ([`crate::vfs`]), read from the executable when something
+//! asks for them and never unpacked: the entry runs as `<executable>.xmasfs/<entry>`, its chunks
+//! load from there, `fs` reads from there. Only what has to be a real file (a program to spawn, a
+//! library to dlopen) is written out, one file at a time, when it is asked for.
 //!
-//! - **From memory** (`memory: true`): the payload is the manifest and one JavaScript file. Nothing
-//!   is written anywhere: the source goes straight to the module loader under a name made from the
-//!   executable's own path (`/usr/local/bin/eta` runs `/usr/local/bin/eta.js`), which is what
-//!   `import.meta.url`, `import.meta.filename` and a stack trace say.
-//! - **Unpacked** (chunks, assets, a `node_modules`): the payload is unpacked once into
-//!   `<cache>/xmas/apps/<xmas version>-<sha256(payload)[..16]>/`, where `<cache>` is the platform's
-//!   cache directory (`$XDG_CACHE_HOME` or `~/.cache`, `~/Library/Caches`, `%LOCALAPPDATA%`;
-//!   `XMAS_CACHE_DIR` overrides it). It is unpacked into a sibling temporary directory, marked
-//!   complete, and renamed into place in one step, so a run that is killed half way, or two that
-//!   start together, never leave a directory that looks finished and is not. A directory that is
-//!   there without its mark is replaced.
-//!
-//! Either way the working directory is the user's: nothing here changes it. A program finds its
-//! own files through `import.meta.dirname` / `import.meta.url`. `process.argv` is laid out as node
+//! The working directory is the user's: nothing here changes it. `process.argv` is laid out as node
 //! and bun lay it out for a program: `[execPath, <entry>, ...arguments]`.
 //!
-//! The older format, `XMASPKG\0` (a tar.gz with `main.js` at its root, from xmas 0.10 and earlier),
-//! still runs, as it always did: unpacked under `~/.xmas/apps/<sha256[..16]>/` and run from there,
-//! with that directory as the working directory. Only the unpacking is new: it is atomic too.
+//! The two formats before this one still run as they did: `XMASPK2\0` (a tar.gz with a manifest
+//! first: one file run from memory, more unpacked atomically into `<cache>/xmas/apps/`), and
+//! `XMASPKG\0` (a tar.gz with `main.js` at its root, unpacked under `~/.xmas/apps/` and run with a
+//! chdir).
 //!
 //! The reading side lives here, not behind the `compile` feature: the embed builds, which have no
 //! bundler, are what a program is packed onto.
@@ -43,34 +35,34 @@ use std::path::{Path, PathBuf};
 
 use flate2::Compression;
 use flate2::read::GzDecoder;
-use flate2::write::GzEncoder;
+use flate2::write::DeflateEncoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tar::{Archive, Builder, Header};
+use tar::Archive;
 
-/// The trailer's magic for this format.
-pub const MAGIC: &[u8; 8] = b"XMASPK2\0";
-/// The trailer's magic for the format before it: `main.js` at the root, run with a chdir.
+use crate::vfs::{Index, IndexFile};
+
+/// The trailer's magic for this format: an index, then the files, read where they are.
+pub const MAGIC: &[u8; 8] = b"XMASPK3\0";
+/// The format before it (xmas 0.10's `xmas compile` v2): a tar.gz, unpacked or run from memory.
+pub const V2_MAGIC: &[u8; 8] = b"XMASPK2\0";
+/// The trailer's magic for the format before that: `main.js` at the root, run with a chdir.
 pub const LEGACY_MAGIC: &[u8; 8] = b"XMASPKG\0";
 const TRAILER: u64 = 16; // u64 payload_len (8) + magic (8)
-/// The payload's first entry.
+/// A v2 payload's first entry.
 pub const MANIFEST: &str = ".xmas-pack.json";
 /// Written last into an unpacked directory, holding the payload's whole SHA-256: a directory
 /// without it, or with another hash in it, is not finished.
 pub const COMPLETE: &str = ".xmas-complete";
-/// The format the manifest declares.
-pub const FORMAT: u32 = 2;
+/// The format the index declares.
+pub const FORMAT: u32 = 3;
 
-/// What the payload says about itself.
+/// What a v2 payload says about itself.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Manifest {
-    /// [`FORMAT`].
     pub format: u32,
-    /// The xmas that packed it, for a person reading the manifest.
     pub xmas: String,
-    /// The entry module, a path inside the payload (`main.js`).
     pub entry: String,
-    /// The payload is the entry and nothing else: run it from memory, unpack nothing.
     pub memory: bool,
 }
 
@@ -80,34 +72,37 @@ pub struct PackFile {
     /// Its path inside the payload, `/`-separated (`chunk-1a2b.js`, `node_modules/a/index.js`).
     pub name: String,
     pub data: Vec<u8>,
-    /// Unpacked with the executable bits on (a package's `bin`).
+    /// Carries the executable bits (a package's `bin`, a program to spawn).
     pub executable: bool,
 }
 
 /// Which trailer a binary ends with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// Format 3: the embedded file system.
     Current,
+    /// Format 2: a tar.gz.
+    V2,
+    /// `XMASPKG`.
     Legacy,
 }
 
 // ─── running ──────────────────────────────────────────────────────────────────
 
 /// If the running binary carries a program, run it and return Some(exit code). None for a plain
-/// xmas binary. `version` is xmas's (the binary's, not this crate's): it is in the name of every
-/// directory a program is unpacked to, so two versions of xmas never share one.
+/// xmas binary. `version` is xmas's (the binary's, not this crate's).
 pub fn try_run_embedded(version: &str) -> Option<Result<i32, String>> {
     let exe = std::env::current_exe().ok()?;
-    let (kind, payload) = read_payload(&exe).ok().flatten()?;
+    let (kind, start, len) = read_trailer(&exe).ok().flatten()?;
     Some(match kind {
-        Kind::Current => run(&exe, &payload, version),
-        Kind::Legacy => run_legacy(&payload),
+        Kind::Current => run(&exe, start),
+        Kind::V2 => read_range(&exe, start, len).map_err(|e| e.to_string()).and_then(|p| run_v2(&exe, &p, version)),
+        Kind::Legacy => read_range(&exe, start, len).map_err(|e| e.to_string()).and_then(|p| run_legacy(&p)),
     })
 }
 
-/// The payload at the end of the file at `exe`, if it has one. Only the trailer and the payload are
-/// read, not the binary in front of them.
-pub fn read_payload(exe: &Path) -> io::Result<Option<(Kind, Vec<u8>)>> {
+/// Which trailer the file at `exe` ends with, and where its payload is (start, length).
+pub fn read_trailer(exe: &Path) -> io::Result<Option<(Kind, u64, u64)>> {
     let mut file = File::open(exe)?;
     let size = file.metadata()?.len();
     if size < TRAILER {
@@ -118,6 +113,7 @@ pub fn read_payload(exe: &Path) -> io::Result<Option<(Kind, Vec<u8>)>> {
     file.read_exact(&mut trailer)?;
     let kind = match &trailer[8..] {
         magic if magic == MAGIC => Kind::Current,
+        magic if magic == V2_MAGIC => Kind::V2,
         magic if magic == LEGACY_MAGIC => Kind::Legacy,
         _ => return Ok(None),
     };
@@ -125,14 +121,55 @@ pub fn read_payload(exe: &Path) -> io::Result<Option<(Kind, Vec<u8>)>> {
     let Some(start) = (size - TRAILER).checked_sub(len) else {
         return Ok(None);
     };
+    Ok(Some((kind, start, len)))
+}
+
+fn read_range(exe: &Path, start: u64, len: u64) -> io::Result<Vec<u8>> {
+    let mut file = File::open(exe)?;
     file.seek(SeekFrom::Start(start))?;
     let mut payload = vec![0u8; len as usize];
     file.read_exact(&mut payload)?;
-    Ok(Some((kind, payload)))
+    Ok(payload)
 }
 
-fn run(exe: &Path, payload: &[u8], version: &str) -> Result<i32, String> {
+/// The payload at the end of the file at `exe`, if it has one: the whole of it.
+pub fn read_payload(exe: &Path) -> io::Result<Option<(Kind, Vec<u8>)>> {
+    let Some((kind, start, len)) = read_trailer(exe)? else { return Ok(None) };
+    Ok(Some((kind, read_range(exe, start, len)?)))
+}
+
+/// The index of a format-3 payload starting at `start` in `file`, and where its data starts.
+fn read_index(file: &mut File, start: u64) -> Result<(Index, u64), String> {
+    file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    let mut len = [0u8; 8];
+    file.read_exact(&mut len).map_err(|e| e.to_string())?;
+    let len = u64::from_le_bytes(len);
+    let mut text = vec![0u8; len as usize];
+    file.read_exact(&mut text).map_err(|e| e.to_string())?;
+    let index: Index = serde_json::from_slice(&text).map_err(|e| format!("the index: {e}"))?;
+    Ok((index, start + 8 + len))
+}
+
+/// The embedded file system of the executable at `exe`, installed for this process.
+pub fn mount(exe: &Path, start: u64) -> Result<&'static crate::vfs::Vfs, String> {
+    let mut file = File::open(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let (index, data) = read_index(&mut file, start).map_err(|e| format!("embedded program: {e}"))?;
+    if index.format != FORMAT {
+        return Err(format!("embedded program: format {} (this xmas reads {FORMAT})", index.format));
+    }
+    Ok(crate::vfs::install(crate::vfs::Vfs::new(exe, file, data, index)))
+}
+
+fn run(exe: &Path, start: u64) -> Result<i32, String> {
     // A bundle is JavaScript already; nothing it loads is worth a node_modules/.xmas of its own.
+    crate::compile_cache::disable();
+    let vfs = mount(exe, start)?;
+    let entry = vfs.entry();
+    crate::entry::run_file_with_preloads_exit(&entry, &[], Some(&script_args(&entry)))
+}
+
+/// Format 2: one file from memory, more unpacked once.
+fn run_v2(exe: &Path, payload: &[u8], version: &str) -> Result<i32, String> {
     crate::compile_cache::disable();
     let mut archive = Archive::new(GzDecoder::new(payload));
     let mut entries = archive.entries().map_err(|e| format!("embedded program: {e}"))?;
@@ -149,7 +186,6 @@ fn run(exe: &Path, payload: &[u8], version: &str) -> Result<i32, String> {
     };
 
     if manifest.memory {
-        // The entry is the payload's second file, and its only other one.
         let mut entry = match entries.next() {
             Some(Ok(entry)) => entry,
             _ => return Err(format!("embedded program: {} is missing", manifest.entry)),
@@ -374,32 +410,69 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 // ─── used by `xmas compile` ─────────────────────────────────────────────────
 
-/// The payload for `entry` and `files` (the entry among them): the manifest first, the entry next,
-/// the rest after it in name order. Every timestamp is zero, so one program is one payload, and so
-/// one directory, however often it is compiled.
+/// The payload for `entry` and `files` (the entry among them): an index, then each file, deflated
+/// when that makes it smaller. The files are in name order and nothing in it has a time, so one
+/// program is one payload however often it is compiled.
+///
+/// ```text
+///   [ index length: u64 LE ][ index: JSON (crate::vfs::Index) ][ data ]
+/// ```
 pub fn make_payload(version: &str, entry: &str, files: &[PackFile]) -> Result<Vec<u8>, String> {
-    let Some(main) = files.iter().find(|file| file.name == entry) else {
+    make_payload_with_dirs(version, entry, files, &[])
+}
+
+/// [`make_payload`], with empty directories that should exist too.
+pub fn make_payload_with_dirs(version: &str, entry: &str, files: &[PackFile], dirs: &[String]) -> Result<Vec<u8>, String> {
+    if !files.iter().any(|file| file.name == entry) {
         return Err(format!("the payload has no {entry}"));
-    };
-    let memory = files.len() == 1;
-    let manifest = Manifest {
+    }
+    let mut sorted: Vec<&PackFile> = files.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    sorted.dedup_by(|a, b| a.name == b.name);
+    let mut data = Vec::new();
+    let mut index = Vec::with_capacity(sorted.len());
+    let mut hasher = Sha256::new();
+    for file in sorted {
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&file.data).map_err(|e| e.to_string())?;
+        let deflated = encoder.finish().map_err(|e| e.to_string())?;
+        // Not worth inflating for less than a twentieth.
+        let deflate = (deflated.len() as u64) * 20 < (file.data.len() as u64) * 19;
+        let stored: &[u8] = if deflate { &deflated } else { &file.data };
+        hasher.update(file.name.as_bytes());
+        hasher.update([0, file.executable as u8]);
+        hasher.update(&file.data);
+        index.push(IndexFile {
+            path: file.name.clone(),
+            offset: data.len() as u64,
+            size: file.data.len() as u64,
+            stored: stored.len() as u64,
+            deflate,
+            exec: file.executable,
+        });
+        data.extend_from_slice(stored);
+    }
+    let mut dirs: Vec<String> = dirs.to_vec();
+    dirs.sort();
+    dirs.dedup();
+    for dir in &dirs {
+        hasher.update(dir.as_bytes());
+        hasher.update([1]);
+    }
+    let index = Index {
         format: FORMAT,
         xmas: version.to_owned(),
         entry: entry.to_owned(),
-        memory,
+        hash: hex(&hasher.finalize()),
+        files: index,
+        dirs,
     };
-    let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
-
-    let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
-    append(&mut tar, MANIFEST, &manifest, false)?;
-    append(&mut tar, &main.name, &main.data, main.executable)?;
-    let mut rest: Vec<&PackFile> = files.iter().filter(|file| file.name != entry).collect();
-    rest.sort_by(|a, b| a.name.cmp(&b.name));
-    for file in rest {
-        append(&mut tar, &file.name, &file.data, file.executable)?;
-    }
-    let gz = tar.into_inner().map_err(|e| e.to_string())?;
-    gz.finish().map_err(|e| e.to_string())
+    let text = serde_json::to_vec(&index).map_err(|e| e.to_string())?;
+    let mut payload = Vec::with_capacity(8 + text.len() + data.len());
+    payload.extend_from_slice(&(text.len() as u64).to_le_bytes());
+    payload.extend_from_slice(&text);
+    payload.extend_from_slice(&data);
+    Ok(payload)
 }
 
 /// Append `payload` and the trailer to the file at `exe_path`.
@@ -414,33 +487,63 @@ pub fn append_payload_to_exe(exe_path: &Path, payload: &[u8]) -> Result<(), Stri
     Ok(())
 }
 
-/// The manifest and the file names of a payload, for `xmas compile` to report and for tests.
-pub fn list_payload(payload: &[u8]) -> Result<(Manifest, Vec<String>), String> {
-    let mut archive = Archive::new(GzDecoder::new(payload));
-    let mut manifest = None;
-    let mut names = Vec::new();
-    for entry in archive.entries().map_err(|e| e.to_string())? {
-        let mut entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.path().map_err(|e| e.to_string())?.to_string_lossy().replace('\\', "/");
-        if name == MANIFEST {
-            let mut text = String::new();
-            entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
-            manifest = Some(serde_json::from_str(&text).map_err(|e| e.to_string())?);
-        } else {
-            names.push(name);
-        }
-    }
-    Ok((manifest.ok_or_else(|| format!("no {MANIFEST}"))?, names))
+/// The index of a format-3 payload, for `xmas compile` to report and for tests.
+pub fn payload_index(payload: &[u8]) -> Result<Index, String> {
+    let len = payload.get(..8).ok_or("the payload is too short")?;
+    let len = u64::from_le_bytes(len.try_into().expect("eight bytes")) as usize;
+    let text = payload.get(8..8 + len).ok_or("the payload is too short")?;
+    serde_json::from_slice(text).map_err(|e| e.to_string())
 }
 
-fn append<W: Write>(tar: &mut Builder<W>, name: &str, data: &[u8], executable: bool) -> Result<(), String> {
-    let mut header = Header::new_gnu();
-    header.set_size(data.len() as u64);
-    header.set_mode(if executable { 0o755 } else { 0o644 });
-    header.set_mtime(0);
-    header.set_entry_type(tar::EntryType::Regular);
-    tar.append_data(&mut header, name, data)
-        .map_err(|e| format!("{name}: {e}"))
+/// The bytes of one file of a format-3 payload.
+pub fn payload_file(payload: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let index = payload_index(payload)?;
+    let len = u64::from_le_bytes(payload[..8].try_into().expect("eight bytes")) as usize;
+    let data = &payload[8 + len..];
+    let file = index.files.iter().find(|f| f.path == name).ok_or_else(|| format!("no {name}"))?;
+    let stored = &data[file.offset as usize..(file.offset + file.stored) as usize];
+    if !file.deflate {
+        return Ok(stored.to_vec());
+    }
+    let mut out = Vec::new();
+    flate2::read::DeflateDecoder::new(stored).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The entry and the file names of a format-3 payload (entry first, the rest in name order).
+pub fn list_payload(payload: &[u8]) -> Result<(Index, Vec<String>), String> {
+    let index = payload_index(payload)?;
+    let mut names: Vec<String> = vec![index.entry.clone()];
+    names.extend(index.files.iter().filter(|f| f.path != index.entry).map(|f| f.path.clone()));
+    Ok((index, names))
+}
+
+/// A v2 payload (tar.gz with a manifest first), for the tests of what older executables carry.
+pub fn make_v2_payload(version: &str, entry: &str, files: &[PackFile]) -> Result<Vec<u8>, String> {
+    use flate2::write::GzEncoder;
+    use tar::{Builder, Header};
+    let Some(main) = files.iter().find(|file| file.name == entry) else {
+        return Err(format!("the payload has no {entry}"));
+    };
+    let manifest = Manifest { format: 2, xmas: version.to_owned(), entry: entry.to_owned(), memory: files.len() == 1 };
+    let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
+    let mut append = |name: &str, data: &[u8], executable: bool| -> Result<(), String> {
+        let mut header = Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(if executable { 0o755 } else { 0o644 });
+        header.set_mtime(0);
+        header.set_entry_type(tar::EntryType::Regular);
+        tar.append_data(&mut header, name, data).map_err(|e| format!("{name}: {e}"))
+    };
+    append(MANIFEST, &manifest, false)?;
+    append(&main.name, &main.data, main.executable)?;
+    for file in files.iter().filter(|file| file.name != entry) {
+        append(&file.name, &file.data, file.executable)?;
+    }
+    drop(append);
+    let gz = tar.into_inner().map_err(|e| e.to_string())?;
+    gz.finish().map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -458,17 +561,18 @@ mod tests {
     }
 
     #[test]
-    fn one_file_is_run_from_memory_more_are_unpacked() {
-        let one = make_payload("1.2.3", "main.js", &[file("main.js", "1")]).unwrap();
-        let (manifest, names) = list_payload(&one).unwrap();
-        assert!(manifest.memory);
-        assert_eq!(names, ["main.js"]);
-
-        let two = make_payload("1.2.3", "main.js", &[file("z.txt", "z"), file("main.js", "1"), file("a.js", "a")]).unwrap();
-        let (manifest, names) = list_payload(&two).unwrap();
-        assert!(!manifest.memory);
+    fn the_index_lists_every_file_and_reads_each_back() {
+        let big = "x".repeat(4096);
+        let payload = make_payload("1.2.3", "main.js", &[file("z.txt", "z"), file("main.js", &big), file("a.js", "a")]).unwrap();
+        let (index, names) = list_payload(&payload).unwrap();
         assert_eq!(names, ["main.js", "a.js", "z.txt"]);
-        assert_eq!(manifest.xmas, "1.2.3");
+        assert_eq!(index.xmas, "1.2.3");
+        assert_eq!(index.format, FORMAT);
+        let main = index.files.iter().find(|f| f.path == "main.js").unwrap();
+        assert!(main.deflate && main.stored < main.size, "{main:?}");
+        assert!(!index.files.iter().find(|f| f.path == "z.txt").unwrap().deflate);
+        assert_eq!(payload_file(&payload, "main.js").unwrap(), big.as_bytes());
+        assert_eq!(payload_file(&payload, "z.txt").unwrap(), b"z");
     }
 
     #[test]
@@ -494,7 +598,7 @@ mod tests {
     #[test]
     fn unpacking_replaces_an_unfinished_directory_and_ignores_leftovers() {
         let root = scratch("unpack");
-        let payload = make_payload("1.2.3", "main.js", &[file("main.js", "1"), file("data/x.txt", "x")]).unwrap();
+        let payload = make_v2_payload("1.2.3", "main.js", &[file("main.js", "1"), file("data/x.txt", "x")]).unwrap();
         let hash = sha256_hex(&payload);
         let dir = root.join("app");
         // What an older, non-atomic unpacking killed half way leaves: the directory, no mark.
@@ -515,7 +619,7 @@ mod tests {
     #[test]
     fn many_at_once_agree_on_one_directory() {
         let root = scratch("race");
-        let payload = make_payload("1.2.3", "main.js", &[file("main.js", "1"), file("b.js", "2")]).unwrap();
+        let payload = make_v2_payload("1.2.3", "main.js", &[file("main.js", "1"), file("b.js", "2")]).unwrap();
         let hash = sha256_hex(&payload);
         let dir = root.join("app");
         let threads: Vec<_> = (0..8)

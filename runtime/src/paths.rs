@@ -72,11 +72,18 @@ pub fn specifier(path: &Path) -> String {
 
 /// [`std::fs::canonicalize`], without the verbatim prefix windows puts on its answer.
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    // A path in a compiled program's embedded file system is its own canonical spelling.
+    if let Some(answer) = crate::vfs::canonicalize(path.as_ref()) {
+        return answer;
+    }
     std::fs::canonicalize(path).map(plain)
 }
 
 /// The async [`canonicalize`].
 pub async fn canonicalize_async(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    if let Some(answer) = crate::vfs::canonicalize(path.as_ref()) {
+        return answer;
+    }
     smol::fs::canonicalize(path).await.map(plain)
 }
 

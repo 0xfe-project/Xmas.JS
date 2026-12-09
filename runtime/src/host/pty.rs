@@ -56,6 +56,11 @@ mod imp {
             cols: u16,
             rows: u16,
         ) -> Result<Self, String> {
+            let real = crate::vfs::for_spawn(file, args, cwd)?;
+            let (file, args, cwd) = match &real {
+                Some((file, args, cwd)) => (file.as_str(), args.as_slice(), cwd.as_deref()),
+                None => (file, args, cwd),
+            };
             let master_fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
             if master_fd < 0 {
                 return Err(format!("posix_openpt: {}", std::io::Error::last_os_error()));
@@ -812,6 +817,11 @@ mod imp {
             cols: u16,
             rows: u16,
         ) -> Result<Self, String> {
+            let real = crate::vfs::for_spawn(file, args, cwd)?;
+            let (file, args, cwd) = match &real {
+                Some((file, args, cwd)) => (file.as_str(), args.as_slice(), cwd.as_deref()),
+                None => (file, args, cwd),
+            };
             let resolved = crate::host::exec::resolve_program(file, env)?;
             let resolved_str = resolved.to_string_lossy().replace('/', "\\");
             let is_batch = Path::new(&resolved_str)

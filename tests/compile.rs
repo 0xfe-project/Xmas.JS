@@ -1,10 +1,13 @@
 //! `xmas compile` end to end: the executable it writes, run as a user runs it.
 //!
-//! - one file runs from memory, and leaves nothing on disk;
+//! - a program runs from its embedded file system (`<exe>.xmasfs/`), and leaves nothing on disk;
 //! - the working directory is the user's, and `process.argv` is `[exe, entry, ...args]`;
-//! - more than one file is unpacked once, atomically: a run killed before the rename, an unfinished
-//!   directory, many first runs at once, two programs side by side;
+//! - an executable of the format before (XMASPK2, a tar.gz) still runs: more than one file is
+//!   unpacked once, atomically: a run killed before the rename, an unfinished directory, many first
+//!   runs at once, two programs side by side;
 //! - `--from` a bundle directory, `--packages deps` carrying a minimal node_modules;
+//!
+//! What a compiled program reads from its embedded file system is tests/embed.rs.
 //! - `--stub` and `--target` (from a fake release: a local directory with SHA256SUMS).
 //!
 //! The stub is this test build's own xmas (on linux with its debug info stripped, which is most of a
@@ -168,12 +171,12 @@ console.log("main=" + import.meta.main);
 "#;
 
 #[test]
-fn one_file_runs_from_memory_in_the_users_directory() {
+fn a_program_runs_from_its_embedded_files_in_the_users_directory() {
     let root = scratch("memory");
     let home = Home::new(&root);
     write(&root, "app/main.ts", &format!("const n: number = 41;\nconsole.log('answer=' + (n + 1));\n{REPORT}"));
     let printed = compile(&root, &home, &["app/main.ts", "-o", "bin/hello", "--stub", stub().to_str().unwrap()]);
-    assert!(printed.contains("runs from memory"), "{printed}");
+    assert!(printed.contains("read in place"), "{printed}");
     let exe = root.join("bin").join(exe_name("hello"));
     assert!(exe.is_file());
 
@@ -183,11 +186,12 @@ fn one_file_runs_from_memory_in_the_users_directory() {
     assert_eq!(line(&stdout, "answer"), "42");
     assert_eq!(Path::new(line(&stdout, "cwd")), user);
     assert_eq!(line(&stdout, "args"), r#"["one","--two"]"#);
-    // The entry is named after the executable, beside it.
-    let entry = root.join("bin").join("hello.js");
+    // The entry is in the executable's embedded file system: `<exe>.xmasfs/main.js`.
+    let entry = root.join("bin").join(format!("{}.xmasfs", exe_name("hello"))).join("main.js");
     assert_eq!(Path::new(line(&stdout, "filename")), entry);
     assert_eq!(Path::new(line(&stdout, "argv1")), entry);
-    assert!(line(&stdout, "url").starts_with("file://") && line(&stdout, "url").ends_with("/bin/hello.js"));
+    let url = line(&stdout, "url");
+    assert!(url.starts_with("file://") && url.ends_with(&format!("/bin/{}.xmasfs/main.js", exe_name("hello"))), "{url}");
     assert_eq!(line(&stdout, "main"), "true");
     // Nothing unpacked, nothing cached, nothing written beside the executable.
     assert_eq!(home.everything(), Vec::<String>::new());
@@ -197,7 +201,39 @@ fn one_file_runs_from_memory_in_the_users_directory() {
     std::fs::remove_dir_all(root).ok();
 }
 
+/// An executable of the format before this one (XMASPK2): `files` packed as a tar.gz onto the stub,
+/// as xmas compile v2 wrote it.
+fn v2_exe(root: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    use std::io::Write;
+    let files: Vec<xmas_runtime::pack::PackFile> = files
+        .iter()
+        .map(|(name, data)| xmas_runtime::pack::PackFile { name: (*name).into(), data: data.as_bytes().to_vec(), executable: false })
+        .collect();
+    let payload = xmas_runtime::pack::make_v2_payload(VERSION, "main.js", &files).unwrap();
+    let exe = root.join(exe_name(name));
+    std::fs::copy(stub(), &exe).unwrap();
+    let mut file = std::fs::OpenOptions::new().append(true).open(&exe).unwrap();
+    file.write_all(&payload).unwrap();
+    file.write_all(&(payload.len() as u64).to_le_bytes()).unwrap();
+    file.write_all(xmas_runtime::pack::V2_MAGIC).unwrap();
+    exe
+}
+
+/// A v2 program with a file beside it, read through import.meta.url.
+fn v2_assets_app(root: &Path, message: &str) -> PathBuf {
+    std::fs::create_dir_all(root).unwrap();
+    let main = format!(
+        "import {{ readFileSync }} from 'node:fs';\n\
+         const text = readFileSync(new URL('./public/msg.txt', import.meta.url), 'utf8');\n\
+         console.log('msg=' + text.trim());\n\
+         console.log('dirname=' + import.meta.dirname);\n\
+         await new Promise((r) => setTimeout(r, 200));\n{REPORT}"
+    );
+    v2_exe(root, "app", &[("main.js", &main), ("public/msg.txt", message)])
+}
+
 /// A program with a file beside it, read through import.meta.url.
+#[allow(dead_code)]
 fn assets_app(root: &Path, message: &str) {
     write(
         root,
@@ -225,13 +261,10 @@ fn unpacked_dirs(home: &Home) -> Vec<String> {
 }
 
 #[test]
-fn assets_are_unpacked_atomically_and_a_killed_run_is_recovered() {
+fn a_v2_executable_is_unpacked_atomically_and_a_killed_run_is_recovered() {
     let root = scratch("assets");
     let home = Home::new(&root);
-    assets_app(&root, "hello from public");
-    let printed = compile(&root, &home, &["main.ts", "--assets", "public", "-o", "app", "--stub", stub().to_str().unwrap()]);
-    assert!(printed.contains("unpacked once"), "{printed}");
-    let exe = root.join(exe_name("app"));
+    let exe = v2_assets_app(&root, "hello from public");
     let user = root.join("user");
     std::fs::create_dir_all(&user).unwrap();
 
@@ -269,15 +302,13 @@ fn assets_are_unpacked_atomically_and_a_killed_run_is_recovered() {
 }
 
 #[test]
-fn first_runs_at_once_and_two_programs_side_by_side() {
+fn v2_first_runs_at_once_and_two_programs_side_by_side() {
     let root = scratch("side");
     let home = Home::new(&root);
     let one = root.join("one");
     let two = root.join("two");
-    assets_app(&one, "version one");
-    assets_app(&two, "version two");
-    compile(&one, &home, &["main.ts", "--assets", "public", "-o", "app", "--stub", stub().to_str().unwrap()]);
-    compile(&two, &home, &["main.ts", "--assets", "public", "-o", "app", "--stub", stub().to_str().unwrap()]);
+    v2_assets_app(&one, "version one");
+    v2_assets_app(&two, "version two");
 
     // Four first runs of each, all at once.
     let mut children = Vec::new();
@@ -339,17 +370,20 @@ fn packages_left_as_imports_are_carried_and_nothing_else() {
 
     let printed = compile(&root, &home, &["src/main.ts", "--packages", "deps", "-o", "app", "--stub", stub().to_str().unwrap()]);
     assert!(printed.contains("Carrying 2 packages in node_modules") && printed.contains("dep-a, dep-x"), "{printed}");
-    // Run where there is no node_modules at all.
-    let stdout = run_ok(&root.join(exe_name("app")), &home.root, &home, &[]);
+    // Run where there is no node_modules at all: the packages load from the embedded node_modules.
+    std::fs::remove_dir_all(root.join("node_modules")).unwrap();
+    let exe = root.join(exe_name("app"));
+    let stdout = run_ok(&exe, &home.root, &home, &[]);
     assert_eq!(line(&stdout, "got"), "a+x,b");
-    let dirs: Vec<String> = unpacked_dirs(&home).into_iter().filter(|d| !d.starts_with('.')).collect();
-    let modules = home.apps().join(&dirs[0]).join("node_modules");
-    let mut carried: Vec<String> = std::fs::read_dir(&modules)
-        .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+    assert_eq!(home.everything(), Vec::<String>::new());
+    let (_, payload) = xmas_runtime::pack::read_payload(&exe).unwrap().unwrap();
+    let (_, names) = xmas_runtime::pack::list_payload(&payload).unwrap();
+    let mut carried: Vec<&str> = names
+        .iter()
+        .filter_map(|n| n.strip_prefix("node_modules/"))
+        .filter_map(|n| n.split('/').next())
         .collect();
-    carried.sort();
+    carried.dedup();
     assert_eq!(carried, ["dep-a", "dep-x"]);
     std::fs::remove_dir_all(root).ok();
 }
@@ -464,8 +498,8 @@ fn target_downloads_the_platforms_stub_checks_it_and_caches_it() {
         let bytes = std::fs::read(&exe).unwrap();
         assert_eq!(xmas_runtime::stubs::target_of(&bytes), Some(target));
         let (_, payload) = xmas_runtime::pack::read_payload(&exe).unwrap().unwrap();
-        let (manifest, names) = xmas_runtime::pack::list_payload(&payload).unwrap();
-        assert!(manifest.memory);
+        let (index, names) = xmas_runtime::pack::list_payload(&payload).unwrap();
+        assert_eq!(index.entry, "main.js");
         assert_eq!(names, ["main.js"]);
         std::fs::remove_file(&exe).unwrap();
     }

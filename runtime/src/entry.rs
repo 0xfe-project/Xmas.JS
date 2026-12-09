@@ -312,7 +312,7 @@ pub fn resolve_meta(referrer: &str, specifier: &str) -> Result<String, String> {
 /// (and a future `xmas <file>`) runs a module the way the server runs its entry.
 pub fn evaluate_file(driver: &mut Driver, path: &Path) -> Result<Value, String> {
     let source =
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        crate::vfs::fs_read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
     evaluate(driver, path, &source)
 }
 

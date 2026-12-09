@@ -2,6 +2,8 @@ pub mod cjs;
 pub mod pack;
 #[cfg(feature = "compile")]
 pub mod bundle;
+#[cfg(feature = "compile")]
+pub mod bundle_assets;
 pub mod compile;
 pub mod compile_cache;
 pub mod deps;
@@ -12,6 +14,7 @@ pub mod meta;
 pub mod modules;
 pub mod package;
 pub mod paths;
+pub mod vfs;
 pub mod remote;
 pub mod resolve;
 #[cfg(feature = "compile")]

@@ -137,7 +137,7 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
     let mut current = Some(directory(referrer));
     while let Some(dir) = current {
         let root = dir.join("node_modules").join(package);
-        if root.is_dir() {
+        if crate::vfs::is_dir(&root) {
             if let Some(target) = exports_target(&root, subpath, mode)
                 && let Some(found) = probe(&root.join(target), mode)
             {
@@ -186,7 +186,7 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
 fn workspace_package(start: &Path, name: &str) -> Option<PathBuf> {
     let mut current = Some(start.to_path_buf());
     while let Some(dir) = current {
-        if let Ok(text) = std::fs::read_to_string(dir.join("package.json"))
+        if let Ok(text) = crate::vfs::fs_read_to_string(dir.join("package.json"))
             && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
         {
             let list = match json.get("workspaces") {
@@ -198,13 +198,12 @@ fn workspace_package(start: &Path, name: &str) -> Option<PathBuf> {
                 for pattern in list.iter().filter_map(|p| p.as_str()) {
                     let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
                     let candidates: Vec<PathBuf> = match pattern.strip_suffix("/**").or_else(|| pattern.strip_suffix("/*")) {
-                        Some(parent) => std::fs::read_dir(dir.join(parent))
-                            .map(|it| it.flatten().map(|e| e.path()).collect())
+                        Some(parent) => crate::vfs::fs_read_dir_paths(dir.join(parent))
                             .unwrap_or_default(),
                         None => vec![dir.join(pattern)],
                     };
                     for candidate in candidates {
-                        let named = std::fs::read_to_string(candidate.join("package.json")).ok()
+                        let named = crate::vfs::fs_read_to_string(candidate.join("package.json")).ok()
                             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
                             .and_then(|j| j.get("name").and_then(|n| n.as_str()).map(|n| n == name));
                         if named == Some(true) {
@@ -301,7 +300,7 @@ fn is_absolute(specifier: &str) -> bool {
 /// The directory a referrer's relative imports are relative to. A referrer that is only a name
 /// (a module installed under one) resolves against the working directory.
 fn directory(referrer: &str) -> PathBuf {
-    let referrer = if Path::new(referrer).is_file() {
+    let referrer = if crate::vfs::is_file(Path::new(referrer)) {
         referrer
     } else {
         split_suffix(referrer).0
@@ -347,10 +346,10 @@ fn split_bare(specifier: &str) -> (&str, &str) {
 /// extensions above, including the TypeScript source of a `.js` specifier, which is how a project
 /// written in types spells its own imports.
 fn probe(candidate: &Path, mode: Mode) -> Option<String> {
-    if candidate.is_file() {
+    if crate::vfs::is_file(candidate) {
         return canonical(candidate);
     }
-    if candidate.is_dir() {
+    if crate::vfs::is_dir(candidate) {
         if let Some(target) = package_entry(candidate, mode)
             && let Some(found) = probe(&candidate.join(target), mode)
         {
@@ -377,7 +376,7 @@ fn probe(candidate: &Path, mode: Mode) -> Option<String> {
         // './name.js' is how a project written in types spells its own source: the .js is replaced,
         // not appended to.
         let path = candidate.with_extension(paired);
-        if path.is_file()
+        if crate::vfs::is_file(&path)
             && let Some(found) = canonical(&path)
         {
             return Some(found);
@@ -407,7 +406,7 @@ fn probe_with(candidate: &Path, extension: &str) -> Option<String> {
     path.push(".");
     path.push(extension);
     let path = PathBuf::from(path);
-    if path.is_file() {
+    if crate::vfs::is_file(&path) {
         canonical(&path)
     } else {
         None
@@ -417,7 +416,7 @@ fn probe_with(candidate: &Path, extension: &str) -> Option<String> {
 fn index(dir: &Path) -> Option<String> {
     INDICES.iter().find_map(|name| {
         let path = dir.join(name);
-        if path.is_file() {
+        if crate::vfs::is_file(&path) {
             canonical(&path)
         } else {
             None
@@ -569,7 +568,7 @@ fn package_imports(referrer: &str, specifier: &str, mode: Mode) -> Result<String
         let Some(dir) = current else {
             return Err(not_defined(None));
         };
-        if dir.join("package.json").is_file() {
+        if crate::vfs::is_file(dir.join("package.json")) {
             break dir;
         }
         current = dir.parent().map(Path::to_path_buf);
@@ -616,7 +615,7 @@ fn package_entry(root: &Path, mode: Mode) -> Option<PathBuf> {
 }
 
 fn manifest(root: &Path) -> Option<serde_json::Value> {
-    let text = std::fs::read_to_string(root.join("package.json")).ok()?;
+    let text = crate::vfs::fs_read_to_string(root.join("package.json")).ok()?;
     serde_json::from_str(&text).ok()
 }
 

@@ -336,13 +336,13 @@ impl Modules {
                 .map_err(|_| format!("{path}: the body is not UTF-8"))?;
             return self.load(path, path, &source);
         }
-        let disk_path = if std::path::Path::new(path).is_file() {
+        let disk_path = if crate::vfs::is_file(std::path::Path::new(path)) {
             path
         } else {
             crate::resolve::split_suffix(path).0
         };
         let source =
-            std::fs::read_to_string(disk_path).map_err(|error| format!("{path}: {error}"))?;
+            crate::vfs::fs_read_to_string(disk_path).map_err(|error| format!("{path}: {error}"))?;
         self.load(path, disk_path, &source)
     }
 
