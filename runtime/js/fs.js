@@ -424,16 +424,33 @@
         },
       });
     },
-    createReadStream(path) {
+    // The bytes, read once, then handed out in highWaterMark pieces; `start`/`end` (inclusive) and
+    // `encoding` as node takes them.
+    createReadStream(path, options) {
       const target = pathOf(path);
-      let done = false;
-      return new globalThis.__stream_module.Readable({
+      const settings = typeof options === 'string' ? { encoding: options } : (options || {});
+      const size = settings.highWaterMark > 0 ? settings.highWaterMark : 65536;
+      let data = null;
+      let at = 0;
+      const stream = new globalThis.__stream_module.Readable({
         read() {
-          if (done) return;
-          done = true;
-          try { this.push(__fs_read_file_sync(target)); this.push(null); } catch (error) { this.destroy(error); }
+          try {
+            if (data === null) {
+              const all = Buffer.from(__fs_read_bytes_sync(target));
+              const first = Number.isInteger(settings.start) ? settings.start : 0;
+              const last = Number.isInteger(settings.end) ? settings.end + 1 : all.length;
+              data = all.subarray(first, Math.max(first, last));
+            }
+            if (at >= data.length) { this.push(null); return; }
+            const piece = data.subarray(at, at + size);
+            at += piece.length;
+            this.push(piece);
+          } catch (error) { this.destroy(coded(error)); }
         },
       });
+      if (settings.encoding) stream.setEncoding(settings.encoding);
+      stream.path = target;
+      return stream;
     },
     realpathSync(path) { return __fs_realpath_sync(pathOf(path)); },
     renameSync(from, to) { __fs_rename_sync(pathOf(from), pathOf(to)); },

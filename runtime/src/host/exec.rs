@@ -527,6 +527,19 @@ fn start(
     group: bool,
     options: SpawnOptions,
 ) -> Result<Child, String> {
+    // A program carried in a compiled executable is written out to a real file first.
+    let real = match recipe {
+        Recipe::Argv(program, arguments) => crate::vfs::for_spawn(program, arguments, cwd)?,
+        _ => crate::vfs::for_spawn("", &[], cwd)?,
+    };
+    let recipe = match (&real, recipe) {
+        (Some((program, arguments, _)), Recipe::Argv(..)) => Recipe::Argv(program.as_str(), arguments.as_slice()),
+        (_, recipe) => recipe,
+    };
+    let cwd = match &real {
+        Some((_, _, dir)) => dir.as_deref(),
+        None => cwd,
+    };
     let mut builder = match recipe {
         Recipe::Shell(command) => shell(command, None),
         Recipe::ShellWith(command, custom) => {

@@ -453,7 +453,7 @@ async fn read_file(path: &str, url: &str, cancel: Arc<AtomicBool>) -> Result<Res
     if cancel.load(Ordering::Relaxed) {
         return Err(ABORTED.to_string());
     }
-    let bytes = std::fs::read(path).map_err(|error| format!("{path}: {error}"))?;
+    let bytes = crate::vfs::fs_read(path).map_err(|error| format!("{path}: {error}"))?;
     if cancel.load(Ordering::Relaxed) {
         return Err(ABORTED.to_string());
     }

@@ -75,6 +75,8 @@ pub struct Options {
     pub no_external: Vec<String>,
     /// In `deps` mode, keep workspace packages as imports too, instead of putting them inside.
     pub external_workspace: bool,
+    /// `--asset` globs: more files for the asset tree, at their place in the source tree.
+    pub assets: Vec<String>,
 }
 
 /// What a bundle wrote.
@@ -82,8 +84,10 @@ pub struct Options {
 pub struct Output {
     /// The entry chunks, in the order of the entries.
     pub entries: Vec<PathBuf>,
-    /// Every file written: entry chunks, shared chunks, source maps, assets.
+    /// Every chunk and source map written (workers' too).
     pub files: Vec<PathBuf>,
+    /// Every file copied into `<out>/_assets/`.
+    pub assets: Vec<PathBuf>,
     /// Rolldown's warnings, each already a readable message with its place in the source.
     pub warnings: Vec<String>,
 }
@@ -594,7 +598,7 @@ async fn run(options: &Options) -> Result<Output, String> {
     // Entries are named after their files, as tsdown names them: src/main.ts is main.js. Two
     // entries with one stem are told apart by a number.
     let mut names: Vec<String> = Vec::new();
-    let input = entries
+    let input: Vec<InputItem> = entries
         .iter()
         .map(|entry| {
             let stem = entry.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "main".into());
@@ -617,11 +621,6 @@ async fn run(options: &Options) -> Result<Output, String> {
         None
     };
     let externals = Arc::new(Externals::new(options, manifest.as_ref()));
-    let external = IsExternal::Fn(Some(Arc::new(move |specifier: &str, importer: Option<&str>, is_resolved: bool| {
-        // A resolved id is a path: what it was written as has already been asked about.
-        let answer = !is_resolved && externals.is_external(specifier, importer);
-        Box::pin(std::future::ready(Ok(answer)))
-    })));
 
     // A CommonJS bundle is `.cjs`, so it is read as one inside a `"type": "module"` package too.
     let ext = if options.format == Format::Cjs { "cjs" } else { "js" };
@@ -630,65 +629,130 @@ async fn run(options: &Options) -> Result<Output, String> {
         Some(name) => name.replace(['[', ']'], "_"),
         None => format!("[name].{ext}"),
     };
-    let rolldown_options = BundlerOptions {
-        input: Some(input),
-        cwd: Some(cwd.clone()),
-        external: Some(external),
-        dir: Some(dir.to_string_lossy().into_owned()),
-        format: Some(match options.format {
-            Format::Esm => OutputFormat::Esm,
-            Format::Cjs => OutputFormat::Cjs,
-        }),
-        // The runtime resolves with node's conditions; the bundle has to pick the same branch of an
-        // `exports` or `imports` map (chalk's '#supports-color' has a node and a browser one).
-        platform: Some(Platform::Node),
-        resolve: Some(ResolveOptions {
-            // What runtime/src/resolve.rs reads: `node`, then `import` or `require`, then `default`.
-            // Left unset, rolldown would add `module`, which the runtime never picks.
-            condition_names: Some(Vec::new()),
-            // An import prefers a package's `module` to its `main`, as resolve.rs does.
-            main_fields: Some(vec!["module".into(), "main".into()]),
+    let state = Arc::new(crate::bundle_assets::State::new(
+        crate::bundle_assets::layout_root(&entries),
+        cwd.clone(),
+        options.format,
+        &entries,
+    ));
+    let build = |input: Vec<InputItem>, entry_filenames: String, split: bool, clean: bool| {
+        let externals = externals.clone();
+        let external = IsExternal::Fn(Some(Arc::new(move |specifier: &str, importer: Option<&str>, is_resolved: bool| {
+            // A resolved id is a path: what it was written as has already been asked about.
+            let answer = !is_resolved && externals.is_external(specifier, importer);
+            Box::pin(std::future::ready(Ok(answer)))
+        })));
+        let rolldown_options = BundlerOptions {
+            input: Some(input),
+            cwd: Some(cwd.clone()),
+            external: Some(external),
+            dir: Some(dir.to_string_lossy().into_owned()),
+            format: Some(match options.format {
+                Format::Esm => OutputFormat::Esm,
+                Format::Cjs => OutputFormat::Cjs,
+            }),
+            // The runtime resolves with node's conditions; the bundle has to pick the same branch of an
+            // `exports` or `imports` map (chalk's '#supports-color' has a node and a browser one).
+            platform: Some(Platform::Node),
+            resolve: Some(ResolveOptions {
+                // What runtime/src/resolve.rs reads: `node`, then `import` or `require`, then `default`.
+                // Left unset, rolldown would add `module`, which the runtime never picks.
+                condition_names: Some(Vec::new()),
+                // An import prefers a package's `module` to its `main`, as resolve.rs does.
+                main_fields: Some(vec!["module".into(), "main".into()]),
+                ..Default::default()
+            }),
+            entry_filenames: Some(entry_filenames.into()),
+            chunk_filenames: Some(format!("[name]-[hash].{ext}").into()),
+            code_splitting: Some(CodeSplittingMode::Bool(split)),
+            // Off, dead code still goes (that is the tree shaking), but names and lines stay, so a
+            // stack trace from the bundle still reads.
+            minify: Some(if options.minify { RawMinifyOptions::Bool(true) } else { RawMinifyOptions::DeadCodeEliminationOnly }),
+            sourcemap: options.sourcemap.map(|kind| match kind {
+                Sourcemap::Linked => SourceMapType::File,
+                Sourcemap::Inline => SourceMapType::Inline,
+                Sourcemap::Hidden => SourceMapType::Hidden,
+            }),
+            define: (!options.define.is_empty()).then(|| options.define.iter().cloned().collect()),
+            tsconfig: Some(match &options.tsconfig {
+                Some(path) => TsConfig::Manual(absolute(path, &cwd)),
+                None => TsConfig::Auto(true),
+            }),
+            clean_dir: Some(clean),
             ..Default::default()
-        }),
-        entry_filenames: Some(entry_filenames.into()),
-        chunk_filenames: Some(format!("[name]-[hash].{ext}").into()),
-        code_splitting: Some(CodeSplittingMode::Bool(split)),
-        // Off, dead code still goes (that is the tree shaking), but names and lines stay, so a
-        // stack trace from the bundle still reads.
-        minify: Some(if options.minify { RawMinifyOptions::Bool(true) } else { RawMinifyOptions::DeadCodeEliminationOnly }),
-        sourcemap: options.sourcemap.map(|kind| match kind {
-            Sourcemap::Linked => SourceMapType::File,
-            Sourcemap::Inline => SourceMapType::Inline,
-            Sourcemap::Hidden => SourceMapType::Hidden,
-        }),
-        define: (!options.define.is_empty()).then(|| options.define.iter().cloned().collect()),
-        tsconfig: Some(match &options.tsconfig {
-            Some(path) => TsConfig::Manual(absolute(path, &cwd)),
-            None => TsConfig::Auto(true),
-        }),
-        clean_dir: Some(options.clean),
-        ..Default::default()
+        };
+        let plugins = vec![
+            rolldown::plugin::Pluginable::new_shared(MissingBuiltins),
+            rolldown::plugin::Pluginable::new_shared(crate::bundle_assets::ModulePaths(state.clone())),
+            rolldown::plugin::Pluginable::new_shared(BuiltinNamespaces),
+        ];
+        let cwd = cwd.clone();
+        async move {
+            let mut bundler =
+                Bundler::with_plugins(rolldown_options, plugins).map_err(|errors| render(errors.into_vec(), &cwd))?;
+            let output = bundler.write().await.map_err(|errors| render(errors.into_vec(), &cwd))?;
+            bundler.close().await.ok();
+            Ok::<_, String>(output)
+        }
+    };
+    let workers_now = || state.workers.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let mark_entries = |workers: &std::collections::BTreeMap<PathBuf, String>| {
+        state.entries.lock().unwrap_or_else(|p| p.into_inner()).extend(workers.keys().cloned());
     };
 
-    let plugins = vec![
-        rolldown::plugin::Pluginable::new_shared(MissingBuiltins),
-        rolldown::plugin::Pluginable::new_shared(BuiltinNamespaces),
-    ];
-    let mut bundler =
-        Bundler::with_plugins(rolldown_options, plugins).map_err(|errors| render(errors.into_vec(), &cwd))?;
-    let output = bundler.write().await.map_err(|errors| render(errors.into_vec(), &cwd))?;
-    bundler.close().await.ok();
+    // A worker a `new URL` names is bundled too. With chunks, it is one more entry of the same build,
+    // so it shares the program's chunks: a build that finds a new one is done again with it. In one
+    // file (or with --outfile) each worker is a bundle of its own, in one file too.
+    let mut outputs = Vec::new();
+    if split && entry_name.is_none() {
+        let mut first = true;
+        loop {
+            let workers = workers_now();
+            mark_entries(&workers);
+            let mut all: Vec<InputItem> = input.clone();
+            all.extend(workers.iter().map(|(path, name)| InputItem {
+                name: Some(name.clone()),
+                import: path.to_string_lossy().into_owned(),
+            }));
+            let output = build(all, entry_filenames.clone(), true, options.clean && first).await?;
+            first = false;
+            if workers_now().len() == workers.len() {
+                outputs.push(output);
+                break;
+            }
+            // Found another: what this build wrote is written again, with it.
+            for asset in &output.assets {
+                let _ = std::fs::remove_file(dir.join(asset.filename()));
+            }
+        }
+    } else {
+        outputs.push(build(input, entry_filenames.clone(), split, options.clean).await?);
+        let mut built = std::collections::BTreeSet::new();
+        loop {
+            let workers = workers_now();
+            let pending: Vec<_> = workers.iter().filter(|(path, _)| !built.contains(*path)).collect();
+            if pending.is_empty() {
+                break;
+            }
+            mark_entries(&workers);
+            for (path, name) in pending {
+                built.insert(path.clone());
+                let input = vec![InputItem { name: Some(name.clone()), import: path.to_string_lossy().into_owned() }];
+                outputs.push(build(input, format!("{name}.{ext}"), split, false).await?);
+            }
+        }
+    }
 
-    let warnings = output
-        .warnings
+    let mut warnings: Vec<String> = outputs
         .iter()
+        .flat_map(|output| output.warnings.iter())
         .map(|warning| warning.to_diagnostic_with(&diagnostic_options(&cwd)).convert_to_string(false))
         .collect();
 
     let mut files = Vec::new();
     let mut entry_files = vec![PathBuf::new(); entries.len()];
     let mut modules: Vec<PathBuf> = Vec::new();
-    for asset in &output.assets {
+    for asset in outputs.iter().flat_map(|output| output.assets.iter()) {
         let path = dir.join(asset.filename());
         if let rolldown_common::Output::Chunk(chunk) = asset {
             for id in &chunk.module_ids {
@@ -708,7 +772,9 @@ async fn run(options: &Options) -> Result<Output, String> {
         {
             entry_files[index] = path.clone();
         }
-        files.push(path);
+        if !files.contains(&path) {
+            files.push(path);
+        }
     }
     // A chunk is matched to its entry by module id; should that ever fail, the names still say.
     for (index, file) in entry_files.iter_mut().enumerate() {
@@ -719,6 +785,9 @@ async fn run(options: &Options) -> Result<Output, String> {
             };
         }
     }
+    warnings.extend(state.warnings.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned());
+    let extra = crate::bundle_assets::expand_globs(&options.assets, &cwd)?;
+    let assets = crate::bundle_assets::copy_assets(&state, &dir, &extra)?;
     let mut warnings: Vec<String> = warnings;
     for module in &modules {
         if let Ok(source) = std::fs::read_to_string(module) {
@@ -726,7 +795,7 @@ async fn run(options: &Options) -> Result<Output, String> {
             warnings.extend(portability(&shown.to_string_lossy(), module, &source));
         }
     }
-    Ok(Output { entries: entry_files, files, warnings })
+    Ok(Output { entries: entry_files, files, assets, warnings })
 }
 
 /// Every module name `source` asks for by a literal: `import` and `export .. from`, `import("x")`,
@@ -796,17 +865,16 @@ pub fn imported_specifiers(path: &Path, source: &str) -> Vec<String> {
 
 /// What in a module the bundle carries cannot be known until it runs, and so may not survive being
 /// moved into the bundle: a `require` or `import()` of a computed name (in an ESM bundle a `require`
-/// is resolved by static scan, so a computed one finds nothing), and a path made from where the
-/// source file was (`new URL('./x', import.meta.url)`, `__dirname`, `import.meta.dirname`), which in
-/// the bundle is where the bundle is. Each one is a line with its file, line and column.
+/// is resolved by static scan, so a computed one finds nothing). Each one is a line with its file,
+/// line and column. (What a module reads beside itself is crate::bundle_assets's.)
 pub fn portability(shown: &str, path: &Path, source: &str) -> Vec<String> {
     use oxc::allocator::Allocator;
-    use oxc::ast::ast::{Argument, CallExpression, Expression, IdentifierReference, ImportExpression, NewExpression};
+    use oxc::ast::ast::{Argument, CallExpression, Expression, ImportExpression};
     use oxc::ast_visit::{Visit, walk};
     use oxc::parser::{ParseOptions, Parser};
-    use oxc::span::{GetSpan, SourceType};
+    use oxc::span::SourceType;
 
-    if !["require", "import", "__dirname", "__filename"].iter().any(|word| source.contains(word)) {
+    if !["require", "import"].iter().any(|word| source.contains(word)) {
         return Vec::new();
     }
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::unambiguous());
@@ -844,11 +912,6 @@ pub fn portability(shown: &str, path: &Path, source: &str) -> Vec<String> {
             _ => false,
         }
     }
-    fn is_import_meta(expression: &Expression, property: &str) -> bool {
-        matches!(expression.get_inner_expression(), Expression::StaticMemberExpression(member)
-            if member.property.name == property
-                && matches!(&member.object, Expression::MetaProperty(meta) if meta.meta.name == "import"))
-    }
     impl<'a> Visit<'a> for Found<'_> {
         fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
             if call.callee.is_specific_id("require")
@@ -874,36 +937,6 @@ pub fn portability(shown: &str, path: &Path, source: &str) -> Vec<String> {
                 );
             }
             walk::walk_import_expression(self, it);
-        }
-        fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-            if it.callee.is_specific_id("URL")
-                && it.arguments.len() == 2
-                && it.arguments[1].as_expression().is_some_and(|e| is_import_meta(e, "url"))
-            {
-                self.at(
-                    it.span.start,
-                    "new URL(.., import.meta.url) names a file beside this source; in the bundle it is \
-                     beside the bundle, so copy that file there (or embed it)",
-                );
-            }
-            walk::walk_new_expression(self, it);
-        }
-        fn visit_expression(&mut self, expression: &Expression<'a>) {
-            if is_import_meta(expression, "dirname") || is_import_meta(expression, "filename") {
-                self.at(
-                    expression.span().start,
-                    "import.meta.dirname / import.meta.filename are the bundle's in the bundle, not this file's",
-                );
-            }
-            walk::walk_expression(self, expression);
-        }
-        fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-            if it.name == "__dirname" || it.name == "__filename" {
-                self.at(
-                    it.span.start,
-                    "__dirname / __filename are the bundle's in the bundle, not this file's",
-                );
-            }
         }
     }
     let mut found = Found { source, shown, out: Vec::new() };

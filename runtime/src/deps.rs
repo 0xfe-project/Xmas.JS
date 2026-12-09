@@ -28,6 +28,12 @@ pub fn fetch(specifier: &str, referrer: &str) -> Outcome {
         Some(package) => package,
         None => return Outcome::NotAPackage,
     };
+    // A compiled program carries what it imports; it never downloads a package where it runs.
+    if crate::vfs::contains(referrer) {
+        return Outcome::Failed(format!(
+            "'{package}' is not in the compiled program (bundle it, or carry it with --packages deps)"
+        ));
+    }
     let root = match project_root(referrer) {
         Some(root) => root,
         None => {
@@ -71,7 +77,7 @@ pub fn package_of(specifier: &str) -> Option<String> {
 pub fn project_root(referrer: &str) -> Option<PathBuf> {
     let mut directory = Path::new(referrer).parent()?;
     loop {
-        if directory.join("package.json").is_file() {
+        if crate::vfs::is_file(directory.join("package.json")) {
             return Some(directory.to_path_buf());
         }
         directory = directory.parent()?;
@@ -115,7 +121,7 @@ fn optional_in(directory: &Path) -> Arc<HashSet<String>> {
 
 fn read_optional(directory: &Path) -> HashSet<String> {
     let mut set = HashSet::new();
-    let Ok(text) = std::fs::read_to_string(directory.join("package.json")) else {
+    let Ok(text) = crate::vfs::fs_read_to_string(directory.join("package.json")) else {
         return set;
     };
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {

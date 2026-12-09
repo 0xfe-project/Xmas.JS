@@ -263,6 +263,12 @@ struct BundleArgs {
     /// With --packages deps, keep workspace packages as imports too (by default they are bundled)
     #[arg(long)]
     external_workspace: bool,
+
+    /// Also copy the files this glob matches (relative to the working directory; `*`, `**`, `?`)
+    /// into the output's `_assets/`, at their place in the source tree (repeatable): for a file
+    /// the program reads in a way the bundler cannot follow
+    #[arg(long = "asset", value_name = "GLOB")]
+    asset: Vec<String>,
 }
 
 #[cfg(feature = "compile")]
@@ -626,6 +632,7 @@ fn cmd_bundle(args: BundleArgs) -> anyhow::Result<()> {
         external: args.external,
         no_external: args.no_external,
         external_workspace: args.external_workspace,
+        assets: args.asset,
     };
     let started = std::time::Instant::now();
     let output = match bundle::bundle(&options) {
@@ -646,6 +653,19 @@ fn cmd_bundle(args: BundleArgs) -> anyhow::Result<()> {
         total += size;
         let shown = file.strip_prefix(&cwd).unwrap_or(file);
         println!("  {}  {}", shown.display(), human_size(size));
+    }
+    if !output.assets.is_empty() {
+        let size: u64 = output.assets.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).sum();
+        total += size;
+        let dir = output.entries[0].parent().map(|d| d.join("_assets")).unwrap_or_default();
+        let shown = dir.strip_prefix(&cwd).unwrap_or(&dir);
+        println!(
+            "  {}/  {} file{}, {}",
+            shown.display(),
+            output.assets.len(),
+            if output.assets.len() == 1 { "" } else { "s" },
+            human_size(size)
+        );
     }
     println!(
         "{} file{}, {} in {} ms",

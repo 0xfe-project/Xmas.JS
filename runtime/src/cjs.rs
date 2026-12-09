@@ -432,7 +432,7 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
     if !(path.ends_with(".js") || path.ends_with(".cjs")) {
         return None;
     }
-    let modified = std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
+    let modified = if crate::vfs::contains(path) { None } else { std::fs::metadata(path).and_then(|meta| meta.modified()).ok() };
     if let Some(cached) = SHAPES.with(|shapes| {
         shapes
             .borrow()
@@ -448,7 +448,7 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
         return Some(Shape::default());
     }
     seen.push(path.to_owned());
-    let shape = std::fs::read_to_string(path).ok().and_then(|code| {
+    let shape = crate::vfs::fs_read_to_string(path).ok().and_then(|code| {
         // None of the names a CommonJS file reads: not one, and no parse is needed to say so.
         if !path.ends_with(".cjs") && !NAMES.iter().any(|name| code.contains(name)) {
             return None;
