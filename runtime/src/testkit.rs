@@ -178,9 +178,19 @@ impl Harness {
             .modules
             .load(name, name, source)
             .map_err(|error| format!("failed to compile {name}: {error}"))?;
+        let modules = self.driver.host.modules.clone();
         let context = self.driver.context();
+        let import_meta = modules.import_meta(&module, |url| {
+            context
+                .new_function(
+                    FunctionOptions::new("resolve").length(1),
+                    crate::host::modules::resolver(url),
+                )
+                .ok()
+                .map(Value::from)
+        });
         context
-            .compile_module_with_filename(&module.code, name)
+            .compile_module_bytes_with_import_meta(module.code.as_bytes(), name, import_meta)
             .map_err(|error| format!("failed to compile {name}: {error}"))?;
         let bootstrap = format!("import * as ns from '{name}'; globalThis.__xmas_ns = ns;");
         let bytecode = context

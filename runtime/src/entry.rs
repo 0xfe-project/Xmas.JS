@@ -236,8 +236,13 @@ pub fn realm(host: Host, addr: &str) -> Result<Driver, String> {
     let mut driver = Driver::new(host).map_err(|error| format!("build realm: {error}"))?;
     let modules = driver.host.modules.clone();
     // The environment the realm was built with, which is what `import.meta.env` answers from. The
-    // snapshot is taken once at startup, so every module sees the same object either way.
-    modules.set_env(driver.host.env.all());
+    // snapshot is taken once at startup and made into one frozen object here, so every module
+    // sees the same object -- and no module's text has the environment written into it.
+    let env = modules.set_env(driver.host.env.all());
+    let env = driver
+        .eval(&env)
+        .map_err(|error| format!("import.meta.env: {error}"))?;
+    modules.set_env_object(env);
     driver
         .runtime()
         .set_module_loader(Loader::new(modules))
@@ -254,16 +259,11 @@ pub fn realm(host: Host, addr: &str) -> Result<Driver, String> {
     Ok(driver)
 }
 
-/// `import.meta.resolve`, as a host function.
+/// `globalThis.__xmas_resolve(url, specifier)`: [`resolve_meta`] as a global.
 ///
-/// The compiler turns `import.meta.resolve(x)` into `__xmas_resolve(<this module>, x)`: the
-/// specifier is arbitrary JavaScript and cannot become a literal, but which module asked can be
-/// known before the program runs. It is not a promise and never throws for a module that exists --
-/// a caller asking where something is wants the answer or an error it can catch.
-///
-/// The answer is the same kind of name the loader uses: a `file://` URL for a file, the URL
-/// itself for a remote module. That is what `import.meta.url` says too, so resolving 'x' against
-/// a module and reading its url agree.
+/// `import.meta.resolve` itself is a function on each module's `import.meta` now
+/// (crate::host::modules::resolver); this name stays for code that was compiled when the call was
+/// spelled this way.
 fn install_resolve(driver: &mut Driver) -> Result<(), String> {
     let global = driver
         .context()
@@ -279,25 +279,30 @@ fn install_resolve(driver: &mut Driver) -> Result<(), String> {
              referrer: String,
              specifier: String|
              -> Result<String, quickjs_oxide::engine::api::core::RuntimeError> {
-                // The compiler bakes in a module's own URL, which is what import.meta.url says;
-                // resolution works in paths, so a file: URL comes back to a path first. A remote
-                // referrer is left alone -- resolve already joins URLs.
-                let referrer = match crate::paths::path_of_file_url(&referrer) {
-                    Some(path) if !crate::resolve::is_remote(&referrer) => path.into_owned(),
-                    _ => referrer,
-                };
-                match crate::resolve::resolve(&referrer, &specifier) {
-                    Ok(found) => Ok(crate::meta::url_of(&found)),
-                    Err(reason) => Err(
-                        quickjs_oxide::engine::api::core::RuntimeError::Internal(format!(
-                            "import.meta.resolve: {reason}"
-                        )),
-                    ),
-                }
+                resolve_meta(&referrer, &specifier)
+                    .map_err(quickjs_oxide::engine::api::core::RuntimeError::Internal)
             },
         )
         .map_err(|error| format!("install import.meta.resolve: {error}"))?;
     Ok(())
+}
+
+/// `import.meta.resolve(specifier)` in the module at `referrer` (its URL, as `import.meta.url`
+/// says it).
+///
+/// The answer is the same kind of name the loader uses: a `file://` URL for a file, the URL
+/// itself for a remote module. That is what `import.meta.url` says too, so resolving 'x' against
+/// a module and reading its url agree.
+pub fn resolve_meta(referrer: &str, specifier: &str) -> Result<String, String> {
+    // Resolution works in paths, so a file: URL comes back to a path first. A remote referrer is
+    // left alone -- resolve already joins URLs.
+    let referrer = match crate::paths::path_of_file_url(referrer) {
+        Some(path) if !crate::resolve::is_remote(referrer) => path.into_owned(),
+        _ => referrer.to_owned(),
+    };
+    crate::resolve::resolve(&referrer, specifier)
+        .map(|found| crate::meta::url_of(&found))
+        .map_err(|reason| format!("import.meta.resolve: {reason}"))
 }
 
 /// Read, compile and run the module at a path, and hand back its namespace.
@@ -323,8 +328,8 @@ fn evaluate(driver: &mut Driver, path: &Path, source: &str) -> Result<Value, Str
 ///
 /// The realm has to have a loader, because that is what resolves the module's imports: see "realm".
 pub fn evaluate_named(driver: &mut Driver, name: &str, source: &str) -> Result<Value, String> {
-    // Before anything is compiled: a module asks `import.meta.main` once, at the moment it runs,
-    // and the answer is baked into its source.
+    // Before anything is compiled: a module's `import.meta.main` is worked out when it is loaded,
+    // once.
     driver.host.modules.set_main(name);
     // Compiling the entry into this realm's table is the point: the bootstrap's import then reads it
     // from there, so the file is read and compiled once.

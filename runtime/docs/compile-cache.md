@@ -22,12 +22,12 @@ behind. Nothing is ever written to the home directory, and the cache never creat
 
 ## What is cached
 
-Only the output of the TypeScript / JSX transpile. Two steps run after it on every load and are
-never cached:
+Only the output of the TypeScript / JSX transpile. What is not in it:
 
-- `import.meta` rewriting (`runtime/src/meta.rs`), which writes `import.meta.main` and the
-  environment snapshot behind `import.meta.env` into the code. Caching that would put environment
-  variables on disk and serve stale values after the environment changes.
+- `import.meta` (`runtime/src/meta.rs`). Nothing about it is written into the code: the loader
+  hands `url`, `main`, `env` and the rest to the engine beside the source, and `import.meta.env`
+  is one object the realm makes from its environment when it starts. So the cached code never
+  holds environment variables, and a changed environment is seen on the next run.
 - The CommonJS shell (`runtime/src/cjs.rs`), which writes the resolution of a file's `require`
   calls and the shapes of its dependencies into the code.
 

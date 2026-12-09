@@ -8,7 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use quickjs_oxide::engine::api::core::{
-    ModuleImportAttributes, ModuleLoader, ModuleScope, ModuleSource, NativeErrorKind, Value,
+    FunctionOptions, JsString, ModuleImportAttributes, ModuleLoader, ModuleScope, ModuleSource,
+    NativeErrorKind, RuntimeError, Scope, Value,
 };
 
 use crate::compile::{Kind, compile, kind_of};
@@ -24,6 +25,9 @@ pub struct Module {
     pub code: String,
     /// Whether it has gone through the compiler. Pure js passthrough is false.
     pub compiled: bool,
+    /// What its `import.meta` holds, handed to the engine beside the code (crate::meta). Empty for
+    /// a module that never reads it.
+    pub meta: Vec<(String, crate::meta::Meta)>,
 }
 
 #[derive(Clone)]
@@ -61,6 +65,10 @@ pub struct Modules {
     /// What `import.meta` needs beyond a module's own path: the entry, and the environment.
     /// Shared, so the answer does not change between the first module and the last one compiled.
     context: Rc<RefCell<crate::meta::Context>>,
+    /// The realm's `import.meta.env`: one frozen object, made once from the snapshot and handed
+    /// to every module that reads it. `None` until the realm made it, and for a realm that has no
+    /// environment, where `import.meta.env` is `undefined`.
+    env: Rc<RefCell<Option<Value>>>,
 }
 
 impl Default for Modules {
@@ -79,6 +87,7 @@ impl Modules {
             owners: Rc::new(RefCell::new(BTreeMap::new())),
             scoped: Rc::new(RefCell::new(BTreeMap::new())),
             context: Rc::new(RefCell::new(crate::meta::Context::default())),
+            env: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -205,8 +214,46 @@ impl Modules {
     }
 
     /// The environment `import.meta.env` answers from.
-    pub fn set_env(&self, vars: Vec<(String, String)>) {
-        self.context.borrow_mut().env = Some(vars.into_iter().collect());
+    ///
+    /// What comes back is the source of the object to hand to [`Modules::set_env_object`] once
+    /// the realm has evaluated it: the values are the realm's, so the realm makes the object.
+    pub fn set_env(&self, vars: Vec<(String, String)>) -> String {
+        let vars = vars.into_iter().collect();
+        let source = crate::meta::env_object(&vars);
+        self.context.borrow_mut().env = Some(vars);
+        source
+    }
+
+    /// The object `import.meta.env` is, in every module of this realm.
+    pub fn set_env_object(&self, env: Value) {
+        *self.env.borrow_mut() = Some(env);
+    }
+
+    /// `module`'s `import.meta` as engine values. `resolve` makes the `import.meta.resolve`
+    /// function for a URL; the caller has the scope to make it in.
+    pub fn import_meta(
+        &self,
+        module: &Module,
+        mut resolve: impl FnMut(String) -> Option<Value>,
+    ) -> Vec<(String, Value)> {
+        use crate::meta::Meta;
+        let mut out = Vec::with_capacity(module.meta.len());
+        for (name, meta) in &module.meta {
+            let value = match meta {
+                Meta::Text(text) => match JsString::try_from_utf8(text) {
+                    Ok(text) => Value::String(text),
+                    Err(_) => continue,
+                },
+                Meta::Bool(flag) => Value::Bool(*flag),
+                Meta::Env => self.env.borrow().clone().unwrap_or(Value::Undefined),
+                Meta::Resolve(url) => match resolve(url.clone()) {
+                    Some(function) => function,
+                    None => continue,
+                },
+            };
+            out.push((name.clone(), value));
+        }
+        out
     }
 
     /// Install a module: compilation happens here, and only happens once.
@@ -216,8 +263,11 @@ impl Modules {
         let code = if path.ends_with(".json") {
             format!("export default {};", source.trim_start_matches('\u{feff}'))
         } else {
-            compile(path, source, &self.context.borrow())?
+            compile(path, source)?
         };
+        // Read off the compiled code, which is what the engine runs: for TypeScript that is the
+        // transpile, and for JavaScript the file as it is.
+        let meta = crate::meta::properties(&code, path, path, &self.context.borrow())?;
         // A CommonJS file gets its shell: require, module, exports, __filename and __dirname.
         let code = crate::cjs::wrap(
             path,
@@ -236,6 +286,7 @@ impl Modules {
             kind,
             code,
             compiled,
+            meta,
         });
         self.sources
             .borrow_mut()
@@ -410,9 +461,31 @@ impl ModuleLoader for Loader {
             return Ok(ModuleSource::Synthetic { exports });
         }
         match self.modules.load_file(name) {
-            Ok(module) => Ok(ModuleSource::source(module.code.clone().into_bytes())),
+            Ok(module) => {
+                let import_meta = self.modules.import_meta(&module, |url| {
+                    scope
+                        .new_function(FunctionOptions::new("resolve").length(1), resolver(url))
+                        .ok()
+                        .map(Value::from)
+                });
+                Ok(ModuleSource::Source {
+                    text: module.code.clone().into_bytes(),
+                    import_meta,
+                })
+            }
             Err(reason) => Err(native(scope, &reason)),
         }
+    }
+}
+
+/// `import.meta.resolve` for the module at `url`: the specifier resolved against it, as the same
+/// kind of name `import.meta.url` is. Not a promise, and it never throws for a module that exists
+/// -- a caller asking where something is wants the answer or an error it can catch.
+pub fn resolver(
+    url: String,
+) -> impl Fn(&mut Scope<'_>, String) -> Result<String, RuntimeError> + 'static {
+    move |_scope: &mut Scope<'_>, specifier: String| {
+        crate::entry::resolve_meta(&url, &specifier).map_err(RuntimeError::Internal)
     }
 }
 

@@ -449,6 +449,11 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
     }
     seen.push(path.to_owned());
     let shape = std::fs::read_to_string(path).ok().and_then(|code| {
+        // None of the names a CommonJS file reads: not one, and no parse is needed to say so.
+        if !path.ends_with(".cjs") && !NAMES.iter().any(|name| code.contains(name)) {
+            return None;
+        }
+        crate::compile::count_parse(path, "commonjs shape");
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, &code, SourceType::unambiguous())
             .with_options(ParseOptions {
@@ -494,6 +499,58 @@ fn followed(path: &str, scan: Scan, seen: &mut Vec<String>) -> Shape {
     shape
 }
 
+/// Whether an import of `spec` from the file at `path` has to become a read off `module.exports`
+/// (see [`interop`]): it names a CommonJS file whose names the scan cannot all read.
+fn opaque(path: &str, spec: &str, keep: &dyn Fn(&str) -> bool) -> bool {
+    if keep(spec) || crate::resolve::is_remote(spec) || spec.starts_with("node:") {
+        return false;
+    }
+    crate::resolve::resolve(path, spec)
+        .ok()
+        .and_then(|target| shape(&target))
+        .is_some_and(|shape| shape.opaque)
+}
+
+/// Every specifier the text writes after a `from`, without parsing it: a superset of the ones
+/// `import .. from` and `export .. from` name, since a `from` in a string counts too. `None` when
+/// the text has a `from` this cannot read for certain -- a comment or an escape where the string
+/// would be -- and only a parse can say.
+fn imported_from(code: &str) -> Option<Vec<&str>> {
+    let bytes = code.as_bytes();
+    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(offset) = code[from..].find("from") {
+        let start = from + offset;
+        from = start + 4;
+        if start > 0 && (ident(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            continue;
+        }
+        if bytes.get(from).is_some_and(|byte| ident(*byte)) {
+            continue;
+        }
+        let mut at = from;
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        match bytes.get(at) {
+            Some(quote @ (b'"' | b'\'')) => {
+                let rest = &code[at + 1..];
+                let end = rest.find([*quote as char, '\\', '\n'])?;
+                if rest.as_bytes()[end] != *quote {
+                    return None;
+                }
+                found.push(&rest[..end]);
+            }
+            // `from /* .. */ 'x'`: a declaration with a comment in it, or a division. Either way,
+            // the parse decides.
+            Some(b'/') => return None,
+            _ => {}
+        }
+    }
+    Some(found)
+}
+
 /// An ES module's imports of CommonJS files the scan cannot read to the end, turned into reads off
 /// `module.exports` after it has run.
 ///
@@ -510,15 +567,7 @@ fn interop(path: &str, code: &str, program: &Program, keep: &dyn Fn(&str) -> boo
     let mut edits: Vec<(u32, u32, String)> = Vec::new();
     let mut prelude = String::new();
     let mut count = 0;
-    let opaque = |spec: &str| -> bool {
-        if keep(spec) || crate::resolve::is_remote(spec) || spec.starts_with("node:") {
-            return false;
-        }
-        crate::resolve::resolve(path, spec)
-            .ok()
-            .and_then(|target| shape(&target))
-            .is_some_and(|shape| shape.opaque)
-    };
+    let opaque = |spec: &str| opaque(path, spec, keep);
     for statement in &program.body {
         match statement {
             Statement::ImportDeclaration(import) => {
@@ -696,16 +745,21 @@ pub fn wrap(
     main: bool,
 ) -> Option<String> {
     let cjs_name = path.ends_with(".cjs");
-    if !cjs_name
-        && !NAMES.iter().any(|name| code.contains(name))
-        && !code.contains("createRequire")
-        && !code.contains("import")
-        && !code.contains("export")
-    {
-        return None;
+    if !cjs_name && !NAMES.iter().any(|name| code.contains(name)) && !code.contains("createRequire") {
+        // A file that never writes any of the CommonJS names is not CommonJS, wants no `require`
+        // and builds none, so all the parse below could find is an import of an opaque CommonJS
+        // file. When no `from` in the text names one, the file is left alone without a parse --
+        // which is every plain ES module, and every bundle that imports only what the runtime ships.
+        if !code.contains("import") && !code.contains("export") {
+            return None;
+        }
+        if imported_from(code).is_some_and(|specs| !specs.iter().any(|spec| opaque(path, spec, keep))) {
+            return None;
+        }
     }
     let allocator = Allocator::default();
     let parse = |source_type: SourceType, allow_return: bool| {
+        crate::compile::count_parse(path, "commonjs");
         Parser::new(&allocator, code, source_type)
             .with_options(ParseOptions {
                 parse_regular_expression: false,

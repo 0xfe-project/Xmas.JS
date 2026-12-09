@@ -1,8 +1,7 @@
 //! import.meta, from a module on disk all the way to an answer a request can read.
 //!
-//! The properties are rewritten into the source before the engine sees it, so what these check is
-//! both halves: that the value is the right one, and that reaching it did not disturb the code
-//! around it.
+//! The loader hands the properties to the engine beside the source (crate::meta), so what these
+//! check is that the value is the right one, and that reaching it left the code as it was.
 
 mod common;
 
@@ -95,4 +94,72 @@ fn a_property_nothing_implements_stops_the_build() {
         .err()
         .expect("an unimplemented property is a compile error");
     assert!(error.contains("import.meta.require"), "{error}");
+}
+
+#[test]
+fn import_meta_is_an_object_that_can_be_passed_around() {
+    // The engine holds the values now, so `import.meta` is a real object rather than a spelling
+    // the compiler had to find written out in full.
+    let source = format!(
+        "const m = import.meta;\n{}",
+        app("[typeof m, m.url === import.meta.url, Object.getPrototypeOf(m)].join()")
+    );
+    assert_eq!(answered(&source), "object,true,");
+}
+
+#[test]
+fn resolve_is_a_function_of_the_module_that_asks() {
+    let source = format!(
+        "const r = import.meta.resolve;\n{}",
+        app("[typeof r, r('./dep.js') === import.meta.resolve('./dep.js'), r('./dep.js').endsWith('/dep.js')].join()")
+    );
+    let body = answered_files(&[("app.ts", &source), ("dep.js", "export {};\n")]);
+    assert_eq!(body, "function,true,true");
+}
+
+#[test]
+fn every_module_reads_the_same_environment_object() {
+    let source = format!(
+        "import {{ env }} from './dep.js';\n{}",
+        app("env === import.meta.env")
+    );
+    let body = answered_files(&[("app.ts", &source), ("dep.js", "export const env = import.meta.env;\n")]);
+    assert_eq!(body, "true");
+}
+
+/// A plain ES module goes to the engine as it was read: no transpile, no CommonJS scan, and no
+/// parse to find its `import.meta` -- every property it reads is one the loader hands over.
+#[test]
+fn a_plain_javascript_module_is_never_parsed_by_oxc() {
+    use xmas_runtime::testkit::Harness;
+    let dir = tree(&[
+        (
+            "main.js",
+            "import { two } from './two.js';\n\
+             import { readFileSync } from 'node:fs';\n\
+             export const all = [import.meta.url, import.meta.dir, import.meta.dirname, import.meta.file,\n\
+               import.meta.path, import.meta.filename, import.meta.main, typeof import.meta.env,\n\
+               import.meta.resolve('./two.js'), two, typeof readFileSync].join('|');\n",
+        ),
+        ("two.js", "export const two = 2;\n"),
+    ]);
+    let mut h = Harness::with_modules();
+    let before = xmas_runtime::compile::oxc_parses();
+    let namespace = h.import_file(dir.join("main.js")).expect("loads");
+    assert_eq!(xmas_runtime::compile::oxc_parses() - before, 0);
+    let all = h.property(&namespace, "all").expect("all");
+    let all = xmas_runtime::testkit::text_of(&all).expect("a string");
+    let parts: Vec<&str> = all.split('|').collect();
+    assert!(parts[0].starts_with("file://") && parts[0].ends_with("/main.js"), "{all}");
+    assert!(parts[3] == "main.js" && parts[6] == "true", "{all}");
+    assert!(parts[8].ends_with("/two.js") && parts[9] == "2" && parts[10] == "function", "{all}");
+}
+
+#[test]
+fn a_name_nothing_implements_in_a_comment_is_not_an_error() {
+    let body = answered(&format!(
+        "// import.meta.require is not offered here\n{}",
+        app("import.meta.file")
+    ));
+    assert_eq!(body, "app.ts");
 }

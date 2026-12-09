@@ -23,6 +23,25 @@ pub fn compile_count() -> usize {
     COMPILES.load(Ordering::Relaxed)
 }
 
+thread_local! {
+    /// How many times oxc parsed a file on this thread to load it: a transpile, the CommonJS scan,
+    /// or an `import.meta` name check. Per thread, because a realm loads on its own thread and a
+    /// test asking about one realm should not count another's.
+    static OXC_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The oxc parses made on this thread so far to load modules. A plain JavaScript module that is
+/// not CommonJS is meant to add none.
+pub fn oxc_parses() -> usize {
+    OXC_PARSES.with(std::cell::Cell::get)
+}
+
+/// Counts one oxc parse of `path`, made for `why`; `XMAS_COMPILE_CACHE_TRACE=1` prints it.
+pub(crate) fn count_parse(path: &str, why: &str) {
+    OXC_PARSES.with(|count| count.set(count.get() + 1));
+    crate::compile_cache::trace(format_args!("oxc parse ({why}) {path}"));
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     /// Plain js: pass through directly; do not go through oxc
@@ -390,6 +409,7 @@ fn parse<'a>(
     source: &'a str,
     kind: Kind,
 ) -> Result<oxc::ast::ast::Program<'a>, String> {
+    count_parse(path, "compile");
     let parsed = Parser::new(allocator, source, source_type(kind))
         .with_options(ParseOptions {
             // Parse regex literals on demand; do not run through every /.../ during the parse phase.
@@ -428,18 +448,13 @@ pub fn check(path: &str, source: &str) -> Result<(), String> {
 
 /// Compile a piece of source code. Kind::Js is returned directly as-is, without even creating an allocator.
 ///
-/// Two things happen before the engine sees a file, and neither needs an allocator when the file
-/// asks for neither: `import.meta` is rewritten from the module's own path (crate::meta), and
-/// everything else goes through TypeScript and JSX. A plain JavaScript file that uses
-/// `import.meta` therefore pays one parse; one that does not is passed through untouched.
-pub fn compile(
-    path: &str,
-    source: &str,
-    context: &crate::meta::Context,
-) -> Result<String, String> {
+/// TypeScript and JSX go through oxc (or the transpile cache); plain JavaScript is passed through
+/// untouched. `import.meta` is not written into the code -- the loader hands its values to the
+/// engine beside the source (crate::meta) -- so what comes out of here is the same for every run.
+pub fn compile(path: &str, source: &str) -> Result<String, String> {
     let kind = kind_of(path);
     if kind == Kind::Js {
-        return Ok(crate::meta::rewrite(source, path, context)?.unwrap_or_else(|| source.to_owned()));
+        return Ok(source.to_owned());
     }
     let cache = if has_scheme(path) {
         None
@@ -447,9 +462,7 @@ pub fn compile(
         crate::compile_cache::process_cache(Path::new(path))
     };
     let (code, _) = transpile_cached(path, source, kind, cache)?;
-    // After the cache, never before it: this is where the environment and `import.meta.main` are
-    // written into the code, and those belong to this run alone.
-    Ok(crate::meta::rewrite(&code, path, context)?.unwrap_or(code))
+    Ok(code)
 }
 
 /// The transpile of a TypeScript / TSX / JSX file, read from `cache` when it holds one for exactly
@@ -575,7 +588,6 @@ mod kind_tests {
         let compiled = compile(
             file.to_str().unwrap(),
             "export function View() { return <Box>hi</Box>; }\n",
-            &crate::meta::Context::default(),
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -591,7 +603,6 @@ mod kind_tests {
         let compiled = compile(
             file.to_str().unwrap(),
             "export const v = <><span/></>;\n",
-            &crate::meta::Context::default(),
         )
         .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
