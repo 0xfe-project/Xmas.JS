@@ -70,6 +70,12 @@ pub struct Meta {
     pub exec: bool,
 }
 
+/// An open embedded file: its bytes and the position a read continues from.
+type OpenFile = (Arc<Vec<u8>>, u64);
+
+/// A program, its arguments and its working directory, as a process is started with them.
+pub type Spawn = (String, Vec<String>, Option<String>);
+
 pub struct Vfs {
     /// The root, as the platform spells it.
     root: PathBuf,
@@ -85,7 +91,7 @@ pub struct Vfs {
     version: String,
     entry: String,
     /// Open descriptors on embedded files.
-    fds: Mutex<HashMap<i32, (Arc<Vec<u8>>, u64)>>,
+    fds: Mutex<HashMap<i32, OpenFile>>,
 }
 
 static VFS: OnceLock<Vfs> = OnceLock::new();
@@ -105,14 +111,21 @@ pub fn install(vfs: Vfs) -> &'static Vfs {
 /// The root for an executable: its canonical path with `.xmasfs` added.
 pub fn root_for(exe: &Path) -> PathBuf {
     let exe = crate::paths::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
-    let mut name = exe.file_name().map(|n| n.to_os_string()).unwrap_or_else(|| "xmas".into());
+    let mut name = exe
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "xmas".into());
     name.push(".xmasfs");
     exe.with_file_name(name)
 }
 
 fn key_of(text: &str) -> String {
     let text = crate::paths::strip_verbatim(text).replace('\\', "/");
-    if cfg!(windows) { text.to_lowercase() } else { text }
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
 }
 
 /// `path` with `.` and `..` taken out, `/`-separated, without a trailing slash.
@@ -124,7 +137,11 @@ fn normalize(text: &str) -> String {
         match part {
             "" | "." => {}
             ".." => {
-                if parts.last().is_some_and(|last| *last != "..") && !parts.last().is_some_and(|l| l.ends_with(':') && parts.len() == 1) {
+                if parts.last().is_some_and(|last| *last != "..")
+                    && !parts
+                        .last()
+                        .is_some_and(|l| l.ends_with(':') && parts.len() == 1)
+                {
                     parts.pop();
                 } else if !absolute && parts.is_empty() {
                     parts.push("..");
@@ -134,7 +151,11 @@ fn normalize(text: &str) -> String {
         }
     }
     let joined = parts.join("/");
-    if absolute { format!("/{joined}") } else { joined }
+    if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    }
 }
 
 impl Vfs {
@@ -148,7 +169,9 @@ impl Vfs {
         let add_dir = |dirs: &mut BTreeMap<String, BTreeMap<String, bool>>, path: &str| {
             let mut current = String::new();
             for part in path.split('/').filter(|p| !p.is_empty()) {
-                dirs.entry(current.clone()).or_default().insert(part.to_owned(), true);
+                dirs.entry(current.clone())
+                    .or_default()
+                    .insert(part.to_owned(), true);
                 if !current.is_empty() {
                     current.push('/');
                 }
@@ -167,13 +190,21 @@ impl Vfs {
             };
             add_dir(&mut dirs, &parent);
             dirs.entry(parent).or_default().insert(name, false);
-            let lookup = if cfg!(windows) { file.path.to_lowercase() } else { file.path.clone() };
+            let lookup = if cfg!(windows) {
+                file.path.to_lowercase()
+            } else {
+                file.path.clone()
+            };
             files.insert(lookup, file);
         }
         let dirs = dirs
             .into_iter()
             .map(|(dir, children)| {
-                let dir = if cfg!(windows) { dir.to_lowercase() } else { dir };
+                let dir = if cfg!(windows) {
+                    dir.to_lowercase()
+                } else {
+                    dir
+                };
                 (dir, children.into_iter().collect())
             })
             .collect();
@@ -232,7 +263,11 @@ impl Vfs {
     }
 
     fn lookup_key(rel: &str) -> String {
-        if cfg!(windows) { rel.to_lowercase() } else { rel.to_owned() }
+        if cfg!(windows) {
+            rel.to_lowercase()
+        } else {
+            rel.to_owned()
+        }
     }
 
     fn file(&self, rel: &str) -> Option<&IndexFile> {
@@ -245,10 +280,18 @@ impl Vfs {
 
     fn meta_rel(&self, rel: &str) -> io::Result<Meta> {
         if let Some(file) = self.file(rel) {
-            return Ok(Meta { is_dir: false, size: file.size, exec: file.exec });
+            return Ok(Meta {
+                is_dir: false,
+                size: file.size,
+                exec: file.exec,
+            });
         }
         if self.dir(rel).is_some() {
-            return Ok(Meta { is_dir: true, size: 0, exec: true });
+            return Ok(Meta {
+                is_dir: true,
+                size: 0,
+                exec: true,
+            });
         }
         Err(not_found(rel))
     }
@@ -287,7 +330,9 @@ impl Vfs {
     fn extract_rel(&self, rel: &str) -> io::Result<PathBuf> {
         let target = self.extracted(rel);
         if let Some(file) = self.file(rel) {
-            if std::fs::metadata(&target).is_ok_and(|meta| meta.is_file() && meta.len() == file.size) {
+            if std::fs::metadata(&target)
+                .is_ok_and(|meta| meta.is_file() && meta.len() == file.size)
+            {
                 return Ok(target);
             }
             let data = self.read_rel(rel)?;
@@ -299,7 +344,11 @@ impl Vfs {
         };
         std::fs::create_dir_all(&target)?;
         for (name, _) in children.clone() {
-            let child = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            let child = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
             self.extract_rel(&child)?;
         }
         Ok(target)
@@ -307,7 +356,10 @@ impl Vfs {
 }
 
 fn not_found(rel: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::NotFound, format!("{rel} is not in the embedded file system"))
+    io::Error::new(
+        io::ErrorKind::NotFound,
+        format!("{rel} is not in the embedded file system"),
+    )
 }
 
 /// The error a write under the root gets.
@@ -355,9 +407,14 @@ fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {
 /// rename replaces the first's file with an identical one.
 fn write_atomically(target: &Path, data: &[u8], exec: bool) -> io::Result<()> {
     use std::io::Write;
-    let parent = target.parent().ok_or_else(|| io::Error::other("no parent directory"))?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::other("no parent directory"))?;
     std::fs::create_dir_all(parent)?;
-    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let temp = parent.join(format!(".{name}.tmp-{}", unique()));
     let written = (|| {
         let mut file = File::create(&temp)?;
@@ -367,7 +424,10 @@ fn write_atomically(target: &Path, data: &[u8], exec: bool) -> io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }))?;
+            std::fs::set_permissions(
+                &temp,
+                std::fs::Permissions::from_mode(if exec { 0o755 } else { 0o644 }),
+            )?;
         }
         #[cfg(not(unix))]
         let _ = exec;
@@ -419,7 +479,12 @@ pub fn read(path: impl AsRef<Path>) -> Option<io::Result<Vec<u8>>> {
 
 pub fn read_to_string(path: impl AsRef<Path>) -> Option<io::Result<String>> {
     Some(read(path)?.and_then(|bytes| {
-        String::from_utf8(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
+        String::from_utf8(bytes).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        })
     }))
 }
 
@@ -433,9 +498,10 @@ pub fn read_dir(path: impl AsRef<Path>) -> Option<io::Result<Vec<(String, bool)>
     let (vfs, rel) = ours(path.as_ref())?;
     Some(match vfs.dir(&rel) {
         Some(children) => Ok(children.clone()),
-        None if vfs.file(&rel).is_some() => {
-            Err(io::Error::new(io::ErrorKind::NotADirectory, format!("{rel} is not a directory")))
-        }
+        None if vfs.file(&rel).is_some() => Err(io::Error::new(
+            io::ErrorKind::NotADirectory,
+            format!("{rel} is not a directory"),
+        )),
         None => Err(not_found(&rel)),
     })
 }
@@ -458,16 +524,25 @@ pub fn real_path(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 /// What a process is started with, with every embedded path in it written out to a real one: the
 /// program, the working directory, and an argument that is exactly the path of an embedded file.
 /// `None` when nothing in it is embedded (the common case, and free).
-pub fn for_spawn(program: &str, args: &[String], cwd: Option<&str>) -> Result<Option<(String, Vec<String>, Option<String>)>, String> {
+pub fn for_spawn(
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<Option<Spawn>, String> {
     let Some(vfs) = get() else { return Ok(None) };
     let embedded = |text: &str| vfs.relative(Path::new(text));
-    if embedded(program).is_none() && cwd.is_none_or(|c| embedded(c).is_none()) && args.iter().all(|a| embedded(a).is_none()) {
+    if embedded(program).is_none()
+        && cwd.is_none_or(|c| embedded(c).is_none())
+        && args.iter().all(|a| embedded(a).is_none())
+    {
         return Ok(None);
     }
     let out = |rel: String, what: &str, text: &str| {
         vfs.extract_rel(&rel)
             .map(|path| path.to_string_lossy().into_owned())
-            .map_err(|error| format!("ENOENT: {what} '{text}' from the embedded file system: {error}"))
+            .map_err(|error| {
+                format!("ENOENT: {what} '{text}' from the embedded file system: {error}")
+            })
     };
     let program = match embedded(program) {
         Some(rel) => out(rel, "spawn", program)?,
@@ -538,8 +613,14 @@ pub fn fs_read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
 pub fn fs_read_dir_paths(path: impl AsRef<Path>) -> io::Result<Vec<PathBuf>> {
     let path = path.as_ref();
     match read_dir(path) {
-        Some(entries) => Ok(entries?.into_iter().map(|(name, _)| path.join(name)).collect()),
-        None => Ok(std::fs::read_dir(path)?.flatten().map(|e| e.path()).collect()),
+        Some(entries) => Ok(entries?
+            .into_iter()
+            .map(|(name, _)| path.join(name))
+            .collect()),
+        None => Ok(std::fs::read_dir(path)?
+            .flatten()
+            .map(|e| e.path())
+            .collect()),
     }
 }
 
@@ -557,7 +638,10 @@ pub fn open(path: impl AsRef<Path>, write: bool) -> Option<io::Result<i32>> {
     Some(vfs.read_rel(&rel).map(|data| {
         static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(FD_BASE);
         let fd = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        vfs.fds.lock().unwrap_or_else(|p| p.into_inner()).insert(fd, (Arc::new(data), 0));
+        vfs.fds
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(fd, (Arc::new(data), 0));
         fd
     }))
 }
@@ -578,8 +662,14 @@ fn bad_fd() -> io::Error {
 pub fn read_fd(fd: i32, length: usize, position: f64) -> Option<io::Result<Vec<u8>>> {
     let vfs = is_ours(fd)?;
     let mut fds = vfs.fds.lock().unwrap_or_else(|p| p.into_inner());
-    let Some((data, offset)) = fds.get_mut(&fd) else { return Some(Err(bad_fd())) };
-    let at = if position >= 0.0 { position as u64 } else { *offset };
+    let Some((data, offset)) = fds.get_mut(&fd) else {
+        return Some(Err(bad_fd()));
+    };
+    let at = if position >= 0.0 {
+        position as u64
+    } else {
+        *offset
+    };
     let start = (at as usize).min(data.len());
     let end = start.saturating_add(length).min(data.len());
     let out = data[start..end].to_vec();
@@ -593,7 +683,11 @@ pub fn fstat(fd: i32) -> Option<io::Result<Meta>> {
     let vfs = is_ours(fd)?;
     let fds = vfs.fds.lock().unwrap_or_else(|p| p.into_inner());
     Some(match fds.get(&fd) {
-        Some((data, _)) => Ok(Meta { is_dir: false, size: data.len() as u64, exec: false }),
+        Some((data, _)) => Ok(Meta {
+            is_dir: false,
+            size: data.len() as u64,
+            exec: false,
+        }),
         None => Err(bad_fd()),
     })
 }

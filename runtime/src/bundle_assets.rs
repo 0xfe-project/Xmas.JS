@@ -78,7 +78,11 @@ impl State {
 
     /// The output file extension of a chunk.
     pub fn ext(&self) -> &'static str {
-        if self.format == Format::Cjs { "cjs" } else { "js" }
+        if self.format == Format::Cjs {
+            "cjs"
+        } else {
+            "js"
+        }
     }
 
     /// `path`'s place in the asset tree, `/`-separated: its path from the root, with each `..` of a
@@ -93,8 +97,20 @@ impl State {
         if let Some(name) = workers.get(source) {
             return name.clone();
         }
-        let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "worker".into());
-        let stem: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let stem = source
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "worker".into());
+        let stem: String = stem
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         let hash = crate::pack::sha256_hex(self.rel(source).as_bytes());
         let name = format!("{stem}-{}", &hash[..8]);
         workers.insert(source.to_path_buf(), name.clone());
@@ -102,7 +118,10 @@ impl State {
     }
 
     fn asset(&self, path: &Path) {
-        self.assets.lock().unwrap_or_else(|p| p.into_inner()).insert(path.to_path_buf(), ());
+        self.assets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_path_buf(), ());
     }
 
     fn warn(&self, message: String) {
@@ -117,7 +136,11 @@ impl State {
 pub fn relative(root: &Path, path: &Path) -> String {
     let root: Vec<Component> = root.components().collect();
     let path_parts: Vec<Component> = path.components().collect();
-    let common = root.iter().zip(&path_parts).take_while(|(a, b)| a == b).count();
+    let common = root
+        .iter()
+        .zip(&path_parts)
+        .take_while(|(a, b)| a == b)
+        .count();
     let mut parts: Vec<String> = Vec::new();
     for _ in common..root.len() {
         parts.push("_up".into());
@@ -125,7 +148,9 @@ pub fn relative(root: &Path, path: &Path) -> String {
     for part in &path_parts[common..] {
         match part {
             Component::Normal(name) => parts.push(name.to_string_lossy().into_owned()),
-            Component::Prefix(prefix) => parts.push(prefix.as_os_str().to_string_lossy().replace(':', "")),
+            Component::Prefix(prefix) => {
+                parts.push(prefix.as_os_str().to_string_lossy().replace(':', ""))
+            }
             _ => {}
         }
     }
@@ -137,7 +162,14 @@ pub fn relative(root: &Path, path: &Path) -> String {
 /// with a package.json, else the entry's own directory; widened to hold every entry.
 pub fn layout_root(entries: &[PathBuf]) -> PathBuf {
     let first = entries[0].parent().unwrap_or(Path::new("/")).to_path_buf();
-    const LOCKS: &[&str] = &["bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml"];
+    const LOCKS: &[&str] = &[
+        "bun.lock",
+        "bun.lockb",
+        "package-lock.json",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+    ];
     let is_workspace = |dir: &Path| {
         std::fs::read_to_string(dir.join("package.json"))
             .ok()
@@ -147,7 +179,11 @@ pub fn layout_root(entries: &[PathBuf]) -> PathBuf {
     let mut root = first
         .ancestors()
         .find(|dir| LOCKS.iter().any(|lock| dir.join(lock).is_file()) || is_workspace(dir))
-        .or_else(|| first.ancestors().find(|dir| dir.join("package.json").is_file()))
+        .or_else(|| {
+            first
+                .ancestors()
+                .find(|dir| dir.join("package.json").is_file())
+        })
         .unwrap_or(&first)
         .to_path_buf();
     for entry in entries {
@@ -165,16 +201,20 @@ pub fn layout_root(entries: &[PathBuf]) -> PathBuf {
 const MODULE_EXTENSIONS: &[&str] = &["js", "mjs", "cjs", "ts", "mts", "cts", "tsx", "jsx"];
 
 fn is_module_file(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| MODULE_EXTENSIONS.contains(&e))
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MODULE_EXTENSIONS.contains(&e))
 }
 
 /// A literal: a string, or a template with nothing in it.
-fn literal<'e>(expression: &'e Expression) -> Option<(String, Span)> {
+fn literal(expression: &Expression) -> Option<(String, Span)> {
     match expression.get_inner_expression() {
         Expression::StringLiteral(s) => Some((s.value.to_string(), s.span)),
-        Expression::TemplateLiteral(t) if t.expressions.is_empty() => {
-            t.quasis.first().and_then(|q| q.value.cooked.as_ref()).map(|c| (c.to_string(), t.span))
-        }
+        Expression::TemplateLiteral(t) if t.expressions.is_empty() => t
+            .quasis
+            .first()
+            .and_then(|q| q.value.cooked.as_ref())
+            .map(|c| (c.to_string(), t.span)),
         _ => None,
     }
 }
@@ -297,7 +337,12 @@ impl Rewrite<'_> {
     fn at(&self, offset: u32) -> String {
         let before = &self.source[..(offset as usize).min(self.source.len())];
         let line = before.matches('\n').count() + 1;
-        let column = before.rsplit('\n').next().map(|l| l.chars().count()).unwrap_or(0) + 1;
+        let column = before
+            .rsplit('\n')
+            .next()
+            .map(|l| l.chars().count())
+            .unwrap_or(0)
+            + 1;
         format!("{}:{line}:{column}", self.shown)
     }
 
@@ -308,7 +353,8 @@ impl Rewrite<'_> {
     }
 
     fn warn(&self, offset: u32, what: &str) {
-        self.state.warn(format!("warning: {}: {what}", self.at(offset)));
+        self.state
+            .warn(format!("warning: {}: {what}", self.at(offset)));
     }
 
     fn rel_dir(&self) -> String {
@@ -325,7 +371,11 @@ impl Rewrite<'_> {
 
     /// What replaces a use of the module's directory (`url == false`) or file.
     fn path_value(&self, kind: Kind) -> String {
-        let rel = if kind == Kind::Dir { self.rel_dir() } else { self.rel_file() };
+        let rel = if kind == Kind::Dir {
+            self.rel_dir()
+        } else {
+            self.rel_file()
+        };
         format!("__xmas_asset_path({})", Self::quote(&rel))
     }
 
@@ -365,21 +415,34 @@ impl Rewrite<'_> {
 
     /// `new URL(<literal>, import.meta.url)`: a module is a worker, anything else an asset.
     fn url_literal(&mut self, text: &str, span: Span, optional: bool) {
-        if has_scheme(text) || text.starts_with('/') || text.starts_with('#') || text.starts_with('?') {
+        if has_scheme(text)
+            || text.starts_with('/')
+            || text.starts_with('#')
+            || text.starts_with('?')
+        {
             return;
         }
         let clean = text.split(['?', '#']).next().unwrap_or(text);
         let mut target = normalize(&self.dir.join(clean));
-        if !target.exists() && target.extension().is_none() && !clean.ends_with('/') {
-            if let Some(found) = MODULE_EXTENSIONS.iter().map(|e| target.with_extension(e)).find(|p| p.is_file()) {
-                target = found;
-            }
+        if !target.exists()
+            && target.extension().is_none()
+            && !clean.ends_with('/')
+            && let Some(found) = MODULE_EXTENSIONS
+                .iter()
+                .map(|e| target.with_extension(e))
+                .find(|p| p.is_file())
+        {
+            target = found;
         }
         if target.is_file() && is_module_file(&target) {
             let target = crate::paths::canonicalize(&target).unwrap_or(target);
             let name = self.state.worker_name(&target);
             let file = format!("{name}.{}", self.state.ext());
-            self.edits.push((span.start, span.end, format!("__xmas_chunk_url({})", Self::quote(&file))));
+            self.edits.push((
+                span.start,
+                span.end,
+                format!("__xmas_chunk_url({})", Self::quote(&file)),
+            ));
             return;
         }
         self.collect(target, span.start, optional);
@@ -420,14 +483,25 @@ impl Rewrite<'_> {
 
 /// A place in the asset tree, as a warning shows it.
 fn in_tree(rel: &str) -> String {
-    if rel.is_empty() { ASSETS.to_owned() } else { format!("{ASSETS}/{rel}") }
+    if rel.is_empty() {
+        ASSETS.to_owned()
+    } else {
+        format!("{ASSETS}/{rel}")
+    }
 }
 
 fn has_scheme(text: &str) -> bool {
-    let Some((scheme, _)) = text.split_once(':') else { return false };
+    let Some((scheme, _)) = text.split_once(':') else {
+        return false;
+    };
     scheme.len() > 1
-        && scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && scheme
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// `path` with `.` and `..` taken out, without touching the disk.
@@ -457,7 +531,9 @@ impl<'a> Visit<'a> for Rewrite<'_> {
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
         if it.callee.is_specific_id("URL")
             && it.arguments.len() == 2
-            && it.arguments[1].as_expression().is_some_and(|e| is_import_meta(e, "url"))
+            && it.arguments[1]
+                .as_expression()
+                .is_some_and(|e| is_import_meta(e, "url"))
         {
             let base = it.arguments[1].as_expression().expect("checked");
             self.followed.insert(base.span().start);
@@ -492,9 +568,12 @@ impl<'a> Visit<'a> for Rewrite<'_> {
         // name (left naming its output) does not drag its directory along.
         if name == Some("dirname")
             && it.arguments.len() == 1
-            && it.arguments[0].as_expression().is_some_and(|a| self.names.kind(a) == Some(Kind::File))
+            && it.arguments[0]
+                .as_expression()
+                .is_some_and(|a| self.names.kind(a) == Some(Kind::File))
         {
-            if self.in_alias == 0 && !self.followed.contains(&it.span.start) && self.looked_at == 0 {
+            if self.in_alias == 0 && !self.followed.contains(&it.span.start) && self.looked_at == 0
+            {
                 self.warn(
                     it.span.start,
                     &format!(
@@ -504,17 +583,17 @@ impl<'a> Visit<'a> for Rewrite<'_> {
                     ),
                 );
             }
-            self.edits.push((it.span.start, it.span.end, self.path_value(Kind::Dir)));
+            self.edits
+                .push((it.span.start, it.span.end, self.path_value(Kind::Dir)));
             return;
         }
         // createRequire(import.meta.url): rolldown's own pattern; the URL is left as it is.
         if name == Some("createRequire")
             && let Some(first) = it.arguments.first().and_then(|a| a.as_expression())
+            && (is_import_meta(first, "url") || self.names.kind(first).is_some())
         {
-            if is_import_meta(first, "url") || self.names.kind(first).is_some() {
-                self.followed.insert(first.span().start);
-                self.keep.insert(first.span().start);
-            }
+            self.followed.insert(first.span().start);
+            self.keep.insert(first.span().start);
         }
         // require.resolve('x') / createRequire(..).resolve('x'): a file found by name.
         if name == Some("resolve")
@@ -530,24 +609,39 @@ impl<'a> Visit<'a> for Rewrite<'_> {
                 if found.is_file() {
                     self.state.asset(&found);
                     let rel = self.state.rel(&found);
-                    self.edits.push((it.span.start, it.span.end, format!("__xmas_asset_path({})", Self::quote(&rel))));
+                    self.edits.push((
+                        it.span.start,
+                        it.span.end,
+                        format!("__xmas_asset_path({})", Self::quote(&rel)),
+                    ));
                     // Nothing inside is rewritten: the whole call is replaced.
                     return;
                 }
             }
         }
         // join(<dir>, 'a', 'b') / resolve(<dir>, 'a').
-        if matches!(name, Some("join") | Some("resolve")) && it.arguments.len() >= 2 {
-            if let Some(target) = self.joined(&it.arguments) {
-                if let Some(first) = it.arguments[0].as_expression() {
-                    self.follow(first);
-                }
-                self.collect(target, it.span.start, false);
+        if matches!(name, Some("join") | Some("resolve"))
+            && it.arguments.len() >= 2
+            && let Some(target) = self.joined(&it.arguments)
+        {
+            if let Some(first) = it.arguments[0].as_expression() {
+                self.follow(first);
             }
+            self.collect(target, it.span.start, false);
         }
         // A string test of the module's URL or path (`import.meta.url.endsWith('.ts')`) reads no file.
-        if matches!(name, Some("includes" | "endsWith" | "startsWith" | "toString" | "replace" | "toLowerCase" | "split"))
-            && let Expression::StaticMemberExpression(member) = it.callee.get_inner_expression()
+        if matches!(
+            name,
+            Some(
+                "includes"
+                    | "endsWith"
+                    | "startsWith"
+                    | "toString"
+                    | "replace"
+                    | "toLowerCase"
+                    | "split"
+            )
+        ) && let Expression::StaticMemberExpression(member) = it.callee.get_inner_expression()
             && (self.names.kind(&member.object).is_some() || is_import_meta(&member.object, "url"))
         {
             self.followed.insert(member.object.span().start);
@@ -598,7 +692,10 @@ impl<'a> Visit<'a> for Rewrite<'_> {
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        let alias = it.id.get_binding_identifier().is_some_and(|id| self.names.aliases.contains_key(id.name.as_str()));
+        let alias = it
+            .id
+            .get_binding_identifier()
+            .is_some_and(|id| self.names.aliases.contains_key(id.name.as_str()));
         if alias {
             self.in_alias += 1;
             walk::walk_variable_declarator(self, it);
@@ -615,15 +712,27 @@ impl<'a> Visit<'a> for Rewrite<'_> {
             && (id.name == "__dirname" || id.name == "__filename")
             && !self.names.declared.contains(id.name.as_str())
         {
-            let kind = if id.name == "__dirname" { Kind::Dir } else { Kind::File };
-            self.edits.push((id.span.end, id.span.end, format!(": {}", self.path_value(kind))));
+            let kind = if id.name == "__dirname" {
+                Kind::Dir
+            } else {
+                Kind::File
+            };
+            self.edits.push((
+                id.span.end,
+                id.span.end,
+                format!(": {}", self.path_value(kind)),
+            ));
             self.keep.insert(id.span.start);
         }
         walk::walk_object_property(self, it);
     }
 
     fn visit_expression(&mut self, it: &Expression<'a>) {
-        for (property, kind) in [("dirname", Some(Kind::Dir)), ("filename", Some(Kind::File)), ("url", None)] {
+        for (property, kind) in [
+            ("dirname", Some(Kind::Dir)),
+            ("filename", Some(Kind::File)),
+            ("url", None),
+        ] {
             if !is_import_meta(it, property) {
                 continue;
             }
@@ -658,13 +767,15 @@ impl<'a> Visit<'a> for Rewrite<'_> {
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
         let name = it.name.as_str();
-        let free = (name == "__dirname" || name == "__filename") && !self.names.declared.contains(name);
+        let free =
+            (name == "__dirname" || name == "__filename") && !self.names.declared.contains(name);
         let alias = self.names.aliases.get(name).copied();
         if !free && alias.is_none() {
             return;
         }
         let followed = self.followed.contains(&it.span.start) || self.in_alias > 0;
-        let identity = free && name == "__filename" && self.identity(Some(Kind::File), it.span.start);
+        let identity =
+            free && name == "__filename" && self.identity(Some(Kind::File), it.span.start);
         if !followed && self.looked_at == 0 && !identity {
             self.warn(
                 it.span.start,
@@ -679,21 +790,31 @@ impl<'a> Visit<'a> for Rewrite<'_> {
         if !free || self.keep.contains(&it.span.start) {
             return;
         }
-        let kind = if name == "__dirname" { Kind::Dir } else { Kind::File };
+        let kind = if name == "__dirname" {
+            Kind::Dir
+        } else {
+            Kind::File
+        };
         if self.identity(Some(kind), it.span.start) {
             return;
         }
-        self.edits.push((it.span.start, it.span.end, self.path_value(kind)));
+        self.edits
+            .push((it.span.start, it.span.end, self.path_value(kind)));
     }
 }
 
 /// The edits to a module's source: what replaces each span. Empty when nothing in it asks where it
 /// is. Assets, workers and warnings are added to `state`.
 pub fn rewrite(state: &State, module: &Path, source: &str) -> Vec<(u32, u32, String)> {
-    if !(source.contains("__dirname") || source.contains("__filename") || source.contains("import.meta")) {
+    if !(source.contains("__dirname")
+        || source.contains("__filename")
+        || source.contains("import.meta"))
+    {
         return Vec::new();
     }
-    let Some(dir) = module.parent() else { return Vec::new() };
+    let Some(dir) = module.parent() else {
+        return Vec::new();
+    };
     let source_type = SourceType::from_path(module).unwrap_or_else(|_| SourceType::unambiguous());
     let allocator = Allocator::default();
     let parse = |source_type: SourceType, allow_return: bool| {
@@ -714,7 +835,11 @@ pub fn rewrite(state: &State, module: &Path, source: &str) -> Vec<(u32, u32, Str
     }
     let mut names = Names::default();
     Collect { names: &mut names }.visit_program(&parsed.program);
-    let is_entry = state.entries.lock().unwrap_or_else(|p| p.into_inner()).contains(module);
+    let is_entry = state
+        .entries
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(module);
     let mut rewrite = Rewrite {
         state,
         names,
@@ -736,7 +861,10 @@ pub fn rewrite(state: &State, module: &Path, source: &str) -> Vec<(u32, u32, Str
     // An edit inside another (a replaced `require.resolve` call holds its own) is the outer one's.
     let mut kept: Vec<(u32, u32, String)> = Vec::with_capacity(edits.len());
     for edit in edits {
-        if kept.last().is_some_and(|last| edit.0 < last.1 && edit.0 != edit.1) {
+        if kept
+            .last()
+            .is_some_and(|last| edit.0 < last.1 && edit.0 != edit.1)
+        {
             continue;
         }
         kept.push(edit);
@@ -756,7 +884,10 @@ pub fn helpers(code: &str, format: Format) -> Option<String> {
     }
     let (dir, here) = match format {
         Format::Esm => ("import.meta.dirname", "import.meta.url"),
-        Format::Cjs => ("__dirname", "require(\"node:url\").pathToFileURL(__filename).href"),
+        Format::Cjs => (
+            "__dirname",
+            "require(\"node:url\").pathToFileURL(__filename).href",
+        ),
     };
     let mut out = String::from("\n");
     if path {
@@ -771,7 +902,9 @@ pub fn helpers(code: &str, format: Format) -> Option<String> {
         ));
     }
     if chunk {
-        out.push_str(&format!("function __xmas_chunk_url(f) {{ return new URL(\"./\" + f, {here}).href; }}\n"));
+        out.push_str(&format!(
+            "function __xmas_chunk_url(f) {{ return new URL(\"./\" + f, {here}).href; }}\n"
+        ));
     }
     Some(out)
 }
@@ -782,7 +915,11 @@ pub fn copy_assets(state: &State, out: &Path, extra: &[PathBuf]) -> Result<Vec<P
     let mut written = Vec::new();
     let assets: Vec<PathBuf> = {
         let assets = state.assets.lock().unwrap_or_else(|p| p.into_inner());
-        assets.keys().cloned().chain(extra.iter().cloned()).collect()
+        assets
+            .keys()
+            .cloned()
+            .chain(extra.iter().cloned())
+            .collect()
     };
     let base = out.join(ASSETS);
     for source in assets {
@@ -816,7 +953,8 @@ fn copy(source: &Path, target: &Path, written: &mut Vec<PathBuf>) -> Result<(), 
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
     // std::fs::copy keeps the permissions, the executable bit among them.
-    std::fs::copy(source, target).map_err(|e| format!("copy {} to {}: {e}", source.display(), target.display()))?;
+    std::fs::copy(source, target)
+        .map_err(|e| format!("copy {} to {}: {e}", source.display(), target.display()))?;
     written.push(target.to_path_buf());
     Ok(())
 }
@@ -827,16 +965,27 @@ pub fn expand_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>, Str
     for pattern in patterns {
         let normal = pattern.replace('\\', "/");
         let (base, rest) = if Path::new(&normal).is_absolute() {
-            (PathBuf::from("/"), normal.trim_start_matches('/').to_owned())
+            (
+                PathBuf::from("/"),
+                normal.trim_start_matches('/').to_owned(),
+            )
         } else {
-            (cwd.to_path_buf(), normal.trim_start_matches("./").to_owned())
+            (
+                cwd.to_path_buf(),
+                normal.trim_start_matches("./").to_owned(),
+            )
         };
         #[cfg(windows)]
         let (base, rest) = match normal.get(..3) {
-            Some(drive) if drive.as_bytes()[1] == b':' => (PathBuf::from(&normal[..3]), normal[3..].to_owned()),
+            Some(drive) if drive.as_bytes()[1] == b':' => {
+                (PathBuf::from(&normal[..3]), normal[3..].to_owned())
+            }
             _ => (base, rest),
         };
-        let parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+        let parts: Vec<&str> = rest
+            .split('/')
+            .filter(|p| !p.is_empty() && *p != ".")
+            .collect();
         let before = out.len();
         walk_glob(&base, &parts, &mut out);
         if out.len() == before {
@@ -845,7 +994,10 @@ pub fn expand_globs(patterns: &[String], cwd: &Path) -> Result<Vec<PathBuf>, Str
     }
     out.sort();
     out.dedup();
-    Ok(out.into_iter().map(|p| crate::paths::canonicalize(&p).unwrap_or(p)).collect())
+    Ok(out
+        .into_iter()
+        .map(|p| crate::paths::canonicalize(&p).unwrap_or(p))
+        .collect())
 }
 
 fn walk_glob(dir: &Path, parts: &[&str], out: &mut Vec<PathBuf>) {
@@ -882,7 +1034,9 @@ fn walk_glob(dir: &Path, parts: &[&str], out: &mut Vec<PathBuf>) {
         }
         return;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -906,8 +1060,12 @@ fn glob_name(pattern: &[u8], text: &[u8]) -> bool {
     match pattern.split_first() {
         None => text.is_empty(),
         Some((b'*', rest)) => (0..=text.len()).any(|skip| glob_name(rest, &text[skip..])),
-        Some((b'?', rest)) => text.split_first().is_some_and(|(_, text)| glob_name(rest, text)),
-        Some((c, rest)) => text.split_first().is_some_and(|(t, text)| t == c && glob_name(rest, text)),
+        Some((b'?', rest)) => text
+            .split_first()
+            .is_some_and(|(_, text)| glob_name(rest, text)),
+        Some((c, rest)) => text
+            .split_first()
+            .is_some_and(|(t, text)| t == c && glob_name(rest, text)),
     }
 }
 
@@ -963,7 +1121,9 @@ impl rolldown::plugin::Plugin for ModulePaths {
         _ctx: &rolldown::plugin::PluginContext,
         args: &rolldown::plugin::HookRenderChunkArgs<'_>,
     ) -> rolldown::plugin::HookRenderChunkReturn {
-        let Some(extra) = helpers(&args.code, self.0.format) else { return Ok(None) };
+        let Some(extra) = helpers(&args.code, self.0.format) else {
+            return Ok(None);
+        };
         let mut magic = string_wizard::MagicString::new(args.code.as_str());
         magic.append(extra);
         let code = magic.to_string();

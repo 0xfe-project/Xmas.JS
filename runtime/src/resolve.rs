@@ -346,10 +346,10 @@ fn split_bare(specifier: &str) -> (&str, &str) {
 /// extensions above, including the TypeScript source of a `.js` specifier, which is how a project
 /// written in types spells its own imports.
 fn probe(candidate: &Path, mode: Mode) -> Option<String> {
-    if crate::vfs::is_file(&candidate) {
+    if crate::vfs::is_file(candidate) {
         return canonical(candidate);
     }
-    if crate::vfs::is_dir(&candidate) {
+    if crate::vfs::is_dir(candidate) {
         if let Some(target) = package_entry(candidate, mode)
             && let Some(found) = probe(&candidate.join(target), mode)
         {
@@ -568,7 +568,7 @@ fn package_imports(referrer: &str, specifier: &str, mode: Mode) -> Result<String
         let Some(dir) = current else {
             return Err(not_defined(None));
         };
-        if crate::vfs::is_file(&dir.join("package.json")) {
+        if crate::vfs::is_file(dir.join("package.json")) {
             break dir;
         }
         current = dir.parent().map(Path::to_path_buf);

@@ -56,7 +56,14 @@ fn stub() -> &'static Path {
             let dir = std::env::temp_dir().join(format!("xmas-embed-stub-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let stripped = dir.join("xmas");
-            if Command::new("strip").arg("-g").arg("-o").arg(&stripped).arg(&own).status().is_ok_and(|s| s.success()) {
+            if Command::new("strip")
+                .arg("-g")
+                .arg("-o")
+                .arg(&stripped)
+                .arg(&own)
+                .status()
+                .is_ok_and(|s| s.success())
+            {
                 return stripped;
             }
         }
@@ -65,24 +72,45 @@ fn stub() -> &'static Path {
 }
 
 fn exe_name(name: &str) -> String {
-    if cfg!(windows) { format!("{name}.exe") } else { name.to_owned() }
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    }
 }
 
 fn bundle(root: &Path, args: &[&str]) -> String {
-    let output = xmas().arg("bundle").args(args).current_dir(root).output().unwrap();
+    let output = xmas()
+        .arg("bundle")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
     let (stdout, stderr) = text(&output);
-    assert!(output.status.success(), "xmas bundle {args:?} failed:\n{stdout}\n{stderr}");
+    assert!(
+        output.status.success(),
+        "xmas bundle {args:?} failed:\n{stdout}\n{stderr}"
+    );
     format!("{stdout}{stderr}")
 }
 
 /// A cache directory of the test's own, for the compiled program.
 fn run_with_cache(exe: &Path, cwd: &Path, cache: &Path, args: &[&str]) -> Output {
-    Command::new(exe).current_dir(cwd).args(args).env("XMAS_CACHE_DIR", cache).output().unwrap()
+    Command::new(exe)
+        .current_dir(cwd)
+        .args(args)
+        .env("XMAS_CACHE_DIR", cache)
+        .output()
+        .unwrap()
 }
 
 fn ok(output: Output, what: &str) -> String {
     let (stdout, stderr) = text(&output);
-    assert!(output.status.success(), "{what} failed ({:?}):\n{stdout}\n{stderr}", output.status);
+    assert!(
+        output.status.success(),
+        "{what} failed ({:?}):\n{stdout}\n{stderr}",
+        output.status
+    );
     stdout
 }
 
@@ -106,7 +134,12 @@ fn tree(dir: &Path) -> Vec<String> {
             if path.is_dir() {
                 walk(root, &path, out);
             } else {
-                out.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
+                out.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
             }
         }
     }
@@ -148,11 +181,19 @@ import { greet } from "pkg";
 parentPort!.postMessage(String((workerData as number) * 2) + " " + greet());
 "#,
     );
-    write(root, "src/extra.ts", "export default (what: string) => console.log('extra=' + what);\n");
+    write(
+        root,
+        "src/extra.ts",
+        "export default (what: string) => console.log('extra=' + what);\n",
+    );
     write(root, "src/data.txt", "hello\n");
     write(root, "migrations/0001-a.sql", "create table a (x);\n");
     write(root, "migrations/0002-b.sql", "create table b (y);\n");
-    write(root, "node_modules/pkg/package.json", r#"{"name":"pkg","main":"lib/index.js"}"#);
+    write(
+        root,
+        "node_modules/pkg/package.json",
+        r#"{"name":"pkg","main":"lib/index.js"}"#,
+    );
     write(
         root,
         "node_modules/pkg/lib/index.js",
@@ -163,7 +204,10 @@ parentPort!.postMessage(String((workerData as number) * 2) + " " + greet());
 
 fn check_project_output(stdout: &str) {
     assert!(stdout.contains("data=hello\n"), "{stdout}");
-    assert!(stdout.contains("migrations=0001-a.sql,0002-b.sql\n"), "{stdout}");
+    assert!(
+        stdout.contains("migrations=0001-a.sql,0002-b.sql\n"),
+        "{stdout}"
+    );
     assert!(stdout.contains("pkg=hi from pkg\n"), "{stdout}");
     assert!(stdout.contains("worker=42 hi from pkg\n"), "{stdout}");
 }
@@ -176,11 +220,17 @@ fn a_worker_is_its_own_chunk_and_assets_are_copied_where_the_code_looks() {
         let printed = bundle(&root, &["src/main.ts", split, "-o", "dist"]);
         let files = tree(&root.join("dist"));
         // The worker, built from its TypeScript, never copied as it is.
-        let worker: Vec<&String> = files.iter().filter(|f| f.starts_with("worker-") && f.ends_with(".js")).collect();
+        let worker: Vec<&String> = files
+            .iter()
+            .filter(|f| f.starts_with("worker-") && f.ends_with(".js"))
+            .collect();
         assert_eq!(worker.len(), 1, "{split}: {files:?}\n{printed}");
         assert!(!files.iter().any(|f| f.ends_with(".ts")), "{files:?}");
         let worker_code = std::fs::read_to_string(root.join("dist").join(worker[0])).unwrap();
-        assert!(worker_code.contains("postMessage") && !worker_code.contains("as number"), "{worker_code}");
+        assert!(
+            worker_code.contains("postMessage") && !worker_code.contains("as number"),
+            "{worker_code}"
+        );
         // The file, the directory and the package's data, each at its place in the source tree.
         for asset in [
             "_assets/src/data.txt",
@@ -188,7 +238,10 @@ fn a_worker_is_its_own_chunk_and_assets_are_copied_where_the_code_looks() {
             "_assets/migrations/0002-b.sql",
             "_assets/node_modules/pkg/data/hi.txt",
         ] {
-            assert!(files.contains(&asset.to_string()), "{split}: no {asset} in {files:?}");
+            assert!(
+                files.contains(&asset.to_string()),
+                "{split}: no {asset} in {files:?}"
+            );
         }
         // Moved somewhere else and run from a third directory: every reference is relative to the
         // bundle.
@@ -196,7 +249,14 @@ fn a_worker_is_its_own_chunk_and_assets_are_copied_where_the_code_looks() {
         std::fs::rename(root.join("dist"), moved.join("out")).unwrap();
         std::fs::remove_dir_all(&root).unwrap();
         let elsewhere = scratch("cwd");
-        let stdout = ok(xmas().arg(moved.join("out").join("main.js")).current_dir(&elsewhere).output().unwrap(), "the bundle");
+        let stdout = ok(
+            xmas()
+                .arg(moved.join("out").join("main.js"))
+                .current_dir(&elsewhere)
+                .output()
+                .unwrap(),
+            "the bundle",
+        );
         check_project_output(&stdout);
         std::fs::remove_dir_all(moved).ok();
     }
@@ -223,8 +283,20 @@ fn the_entry_keeps_its_own_url_and_reports_what_it_cannot_follow() {
     let printed = bundle(&root, &["main.ts", "-o", "dist"]);
     assert!(printed.contains("warning: main.ts:8:22: import.meta.dirname is used in a way `xmas bundle` cannot follow"), "{printed}");
     assert!(root.join("dist/_assets/x.txt").is_file(), "{printed}");
-    let stdout = ok(xmas().arg(root.join("dist/main.js")).current_dir(&root).output().unwrap(), "the bundle");
-    assert!(stdout.contains("main=true\n") && stdout.contains("self=true\n") && stdout.contains("dir=true\n"), "{stdout}");
+    let stdout = ok(
+        xmas()
+            .arg(root.join("dist/main.js"))
+            .current_dir(&root)
+            .output()
+            .unwrap(),
+        "the bundle",
+    );
+    assert!(
+        stdout.contains("main=true\n")
+            && stdout.contains("self=true\n")
+            && stdout.contains("dir=true\n"),
+        "{stdout}"
+    );
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -243,13 +315,31 @@ fn asset_globs_carry_what_no_literal_names() {
     write(&root, "templates/a.html", "A");
     write(&root, "templates/b.html", "B");
     write(&root, "templates/notes.md", "not carried");
-    let printed = bundle(&root, &["src/main.ts", "-o", "dist", "--asset", "templates/*.html"]);
+    let printed = bundle(
+        &root,
+        &["src/main.ts", "-o", "dist", "--asset", "templates/*.html"],
+    );
     assert!(printed.contains("_assets/  2 files"), "{printed}");
-    let stdout = ok(xmas().arg(root.join("dist/main.js")).current_dir(&root).output().unwrap(), "the bundle");
+    let stdout = ok(
+        xmas()
+            .arg(root.join("dist/main.js"))
+            .current_dir(&root)
+            .output()
+            .unwrap(),
+        "the bundle",
+    );
     assert_eq!(stdout, "a.html,b.html:A,B\n");
     // A glob that matches nothing is an error, not a silent no-op.
-    let output = xmas().args(["bundle", "src/main.ts", "--asset", "nothing/**/*.x"]).current_dir(&root).output().unwrap();
-    assert!(!output.status.success() && text(&output).1.contains("matches no file"), "{:?}", text(&output));
+    let output = xmas()
+        .args(["bundle", "src/main.ts", "--asset", "nothing/**/*.x"])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(
+        !output.status.success() && text(&output).1.contains("matches no file"),
+        "{:?}",
+        text(&output)
+    );
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -310,8 +400,15 @@ fn compiled_the_program_reads_its_files_where_they_are_and_cannot_write_them() {
     let root = scratch("compile");
     project(&root);
     write(&root, "src/extra.ts", &format!("{PROBE}\n"));
-    write(&root, "plugins/plugin.js", "export default () => 'loaded from the embedded file system';\n");
-    let printed = compile(&root, &["src/main.ts", "-o", "app", "--asset", "plugins/*.js"]);
+    write(
+        &root,
+        "plugins/plugin.js",
+        "export default () => 'loaded from the embedded file system';\n",
+    );
+    let printed = compile(
+        &root,
+        &["src/main.ts", "-o", "app", "--asset", "plugins/*.js"],
+    );
     assert!(printed.contains("read in place"), "{printed}");
     let exe = root.join(exe_name("app"));
 
@@ -322,7 +419,10 @@ fn compiled_the_program_reads_its_files_where_they_are_and_cannot_write_them() {
     for gone in ["src", "migrations", "node_modules", "plugins"] {
         std::fs::remove_dir_all(root.join(gone)).unwrap();
     }
-    let stdout = ok(run_with_cache(&exe, &user, &cache, &["probe"]), "the executable");
+    let stdout = ok(
+        run_with_cache(&exe, &user, &cache, &["probe"]),
+        "the executable",
+    );
     check_project_output(&stdout);
     let embedded = PathBuf::from(format!("{}.xmasfs", exe.display()));
     let line = |key: &str| {
@@ -333,7 +433,12 @@ fn compiled_the_program_reads_its_files_where_they_are_and_cannot_write_them() {
             .to_owned()
     };
     assert_eq!(Path::new(&line("root")), embedded.join("main.js"));
-    assert!(line("readdir").contains("migrations/") && line("readdir").contains("node_modules/") && line("readdir").contains("src/"), "{stdout}");
+    assert!(
+        line("readdir").contains("migrations/")
+            && line("readdir").contains("node_modules/")
+            && line("readdir").contains("src/"),
+        "{stdout}"
+    );
     assert_eq!(line("readdirp"), "0001-a.sql,0002-b.sql");
     assert_eq!(line("stat"), "6,true,true,true");
     assert_eq!(line("exists"), "true,false,6");
@@ -342,7 +447,10 @@ fn compiled_the_program_reads_its_files_where_they_are_and_cannot_write_them() {
     assert_eq!(line("pread"), "ell,6");
     assert_eq!(line("handle"), "hello");
     assert_eq!(line("stream"), "hello");
-    assert_eq!(line("writes"), "EROFS,EROFS,EROFS,EROFS,EROFS,EROFS,EROFS,EROFS,EROFS");
+    assert_eq!(
+        line("writes"),
+        "EROFS,EROFS,EROFS,EROFS,EROFS,EROFS,EROFS,EROFS,EROFS"
+    );
     assert_eq!(line("copied"), "hello");
     assert_eq!(line("plugin"), "loaded from the embedded file system");
     // A program that only reads writes nothing to the cache, and nothing beside the executable.
@@ -356,17 +464,26 @@ fn an_embedded_executable_is_written_out_once_and_spawned() {
     let root = scratch("spawn");
     write(&root, "bun.lock", "");
     // A program to spawn, carried because a literal names it.
-    let tool = if cfg!(windows) { "bin/tool.exe" } else { "bin/tool.sh" };
+    let tool = if cfg!(windows) {
+        "bin/tool.exe"
+    } else {
+        "bin/tool.sh"
+    };
     if cfg!(windows) {
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         std::fs::create_dir_all(root.join("bin")).unwrap();
-        std::fs::copy(Path::new(&system).join("System32").join("hostname.exe"), root.join(tool)).unwrap();
+        std::fs::copy(
+            Path::new(&system).join("System32").join("hostname.exe"),
+            root.join(tool),
+        )
+        .unwrap();
     } else {
         write(&root, tool, "#!/bin/sh\necho \"tool-ok $1\"\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.join(tool), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(root.join(tool), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
         }
     }
     write(
@@ -406,12 +523,21 @@ fn an_embedded_executable_is_written_out_once_and_spawned() {
     let written = tree(&cache);
     assert_eq!(written.len(), 1, "{written:?}");
     let name = tool.rsplit('/').next().unwrap();
-    assert!(written[0].starts_with(&format!("embed/{}-", env!("CARGO_PKG_VERSION"))), "{written:?}");
-    assert!(written[0].ends_with(&format!("/{tool}")) || written[0].ends_with(name), "{written:?}");
+    assert!(
+        written[0].starts_with(&format!("embed/{}-", env!("CARGO_PKG_VERSION"))),
+        "{written:?}"
+    );
+    assert!(
+        written[0].ends_with(&format!("/{tool}")) || written[0].ends_with(name),
+        "{written:?}"
+    );
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(cache.join(&written[0])).unwrap().permissions().mode();
+        let mode = std::fs::metadata(cache.join(&written[0]))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_eq!(mode & 0o111, 0o111, "{mode:o}");
     }
     // The next run uses it as it is.
