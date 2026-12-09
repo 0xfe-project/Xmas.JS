@@ -1,36 +1,35 @@
-//! `import.meta`, for the parts of it that need only the module's own path.
+//! `import.meta`, answered by the engine from values the loader hands it.
 //!
-//! The engine parses `import.meta` and evaluates it to `undefined`: it has the syntax and no
-//! object behind it. Until it grows one, the uses this runtime can answer are rewritten from the
-//! source before the engine ever sees them.
+//! quickjs-oxide builds a module's `import.meta` from the properties the loader returns with the
+//! source (`ModuleSource::Source { import_meta, .. }`): a plain object with no prototype, made the
+//! first time the module reads it. This layer works out what goes on that object. Nothing is
+//! written into the source, so a plain JavaScript file reaches the engine byte for byte as it was
+//! read, and is never parsed by oxc on the way (see [`scan`]).
 //!
-//! What that costs, said plainly:
+//! The properties are the documented set. The path group (`url`, `path`/`filename`,
+//! `dir`/`dirname`, `file`) is answered from the file's own path, so a module read from disk says
+//! where it is on disk and a module defined in memory says so. `main` is a comparison against the
+//! entry, `env` is the environment snapshot the realm was built with -- one frozen object per
+//! realm, made when the realm starts rather than spelled out in every module's text -- and
+//! `resolve` is a host function that resolves against this module.
 //!
-//! - `import.meta.url` becomes a string literal, so `import.meta` on its own is still `undefined`,
-//!   and `const m = import.meta; m.url` does not work.
-//! - The rewrite is textual (by span, not by re-printing the tree), so a module that uses
-//!   `import.meta` pays one extra parse even when it is plain JavaScript.
-//!
-//! The properties are the documented set. The path group is answered from the file's own path,
-//! so a module read from disk says where it is on disk and a module defined in memory says so.
-//! `main` is a comparison against the entry, and `env` is the environment snapshot the realm was
-//! built with -- both of which the module table knows and a path does not.
+//! A property outside that set is still a load error rather than a silent `undefined`: the text
+//! scan names every `import.meta.<name>` it sees, and only when one of them is not in the set is
+//! the file parsed, to tell a real use from one inside a string or a comment.
 
 use std::collections::BTreeMap;
-
 use std::path::Path;
 
 use oxc::allocator::Allocator;
 use oxc::ast::ast::Expression;
 use oxc::ast_visit::{Visit, walk};
-use oxc::parser::{Parser, ParseOptions};
-use oxc::span::{GetSpan, SourceType};
+use oxc::parser::{ParseOptions, Parser};
+use oxc::span::SourceType;
 
 /// What a module's `import.meta` is answered from, besides its own path.
 ///
 /// The path group needs nothing more. `main` needs to know which module the process started at,
-/// and `env` needs the snapshot the realm was built with -- the compiler is a pure function of
-/// (path, source) otherwise, and this is the one thing it cannot work out for itself.
+/// and `env` needs the snapshot the realm was built with.
 #[derive(Clone, Default)]
 pub struct Context {
     /// The entry module, as the loader names it. A module is `main` when its name is this.
@@ -39,49 +38,161 @@ pub struct Context {
     pub env: Option<BTreeMap<String, String>>,
 }
 
-/// One replacement: the bytes to overwrite, and what to put there.
-struct Splice {
-    start: usize,
-    end: usize,
-    text: String,
+/// Every property `import.meta` has here.
+pub const PROPERTIES: [&str; 9] =
+    ["url", "path", "filename", "dir", "dirname", "file", "main", "env", "resolve"];
+
+/// One property of a module's `import.meta`, in terms that need no engine to hold.
+///
+/// The loader turns these into values: a string or a boolean as it stands, `Env` into the realm's
+/// one environment object, `Resolve` into a host function bound to this module's URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Meta {
+    Text(String),
+    Bool(bool),
+    /// The realm's environment object, or `undefined` for a realm that has none.
+    Env,
+    /// `import.meta.resolve`, resolving against this URL.
+    Resolve(String),
 }
 
-struct Scan<'a> {
-    /// The file this code came from, as a `file://` URL.
-    url: &'a str,
-    /// The name the loader knows this module by, for `main` to compare against.
-    name: &'a str,
-    context: &'a Context,
-    /// The source being rewritten, so a call's own arguments can be copied through as written.
-    source: &'a str,
-    found: Vec<Splice>,
-    /// A use this layer cannot answer, kept so the caller can say which one.
+/// What the text says about `import.meta`: whether it is used at all, and the property names read
+/// off it (`None` for a name the scan could not read, such as one after a comment).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Uses<'a> {
+    any: bool,
+    names: Vec<Option<&'a str>>,
+}
+
+fn is_ident(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80
+}
+
+fn skip_space(bytes: &[u8], mut at: usize) -> usize {
+    while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+        at += 1;
+    }
+    at
+}
+
+/// Every `import.meta` in the text, and the name after each. A scan of bytes, not a parse: it
+/// finds the ones in strings and comments too, which is why a name outside [`PROPERTIES`] is
+/// checked with a parse before it becomes an error.
+fn uses(source: &str) -> Uses<'_> {
+    let bytes = source.as_bytes();
+    let mut found = Uses::default();
+    let mut from = 0;
+    while let Some(offset) = source[from..].find("import") {
+        let start = from + offset;
+        from = start + "import".len();
+        if start > 0 && (is_ident(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            continue;
+        }
+        let mut at = skip_space(bytes, from);
+        if bytes.get(at) != Some(&b'.') {
+            continue;
+        }
+        at = skip_space(bytes, at + 1);
+        if !source[at..].starts_with("meta") || bytes.get(at + 4).is_some_and(|b| is_ident(*b)) {
+            continue;
+        }
+        found.any = true;
+        at = skip_space(bytes, at + 4);
+        // `import.meta?.x` reads the same property as `import.meta.x`.
+        if bytes.get(at) == Some(&b'?') && bytes.get(at + 1) == Some(&b'.') {
+            at += 1;
+        }
+        if bytes.get(at) != Some(&b'.') {
+            // `import.meta` on its own, or `import.meta[..]`: the object, and no name to check.
+            continue;
+        }
+        at = skip_space(bytes, at + 1);
+        let end = bytes[at..].iter().position(|b| !is_ident(*b)).map_or(bytes.len(), |n| at + n);
+        let name = &source[at..end];
+        found.names.push((!name.is_empty() && name.is_ascii()).then_some(name));
+    }
+    found
+}
+
+/// The properties of the `import.meta` of the module at `path`, known to the loader as `name`
+/// (which is what `main` compares against the entry).
+///
+/// Empty when the text never mentions `import.meta`: the engine only builds the object for a
+/// module that reads it, and a module that does not should not pay for a function it never sees.
+///
+/// An error names a property that nothing here answers, as a load error. The text is parsed only
+/// to decide that, and only when the scan found a name outside the set.
+pub fn properties(
+    source: &str,
+    path: &str,
+    name: &str,
+    context: &Context,
+) -> Result<Vec<(String, Meta)>, String> {
+    let found = uses(source);
+    if !found.any {
+        return Ok(Vec::new());
+    }
+    let url = url_of(Path::new(path).to_str().unwrap_or(path));
+    let mut out = Vec::with_capacity(PROPERTIES.len());
+    for property in PROPERTIES {
+        let value = match property {
+            // Whether this module is the one the process started at. A module with no entry
+            // recorded is not the main module: a realm built to run a test is nobody's entry.
+            "main" => Some(Meta::Bool(context.main.as_deref() == Some(name))),
+            "env" => Some(Meta::Env),
+            "resolve" => Some(Meta::Resolve(url.clone())),
+            _ => text(property, &url).map(Meta::Text),
+        };
+        match value {
+            Some(value) => out.push((property.to_owned(), value)),
+            // A module whose path gives no answer for the path group: a use of one of those is
+            // the same error as a name nobody implements, and an object without it otherwise.
+            None if found.names.contains(&Some(property)) => {
+                return Err(format!("{path}: {}", name_of(property)));
+            }
+            None => {}
+        }
+    }
+    let unknown = found
+        .names
+        .iter()
+        .any(|used| used.is_none_or(|used| !PROPERTIES.contains(&used)));
+    if unknown && let Some(property) = unanswered(source, path) {
+        return Err(format!("{path}: {}", name_of(&property)));
+    }
+    Ok(out)
+}
+
+/// The first `import.meta.<name>` the program really reads (not one in a string or a comment)
+/// whose name is outside [`PROPERTIES`].
+///
+/// A file that does not parse has none: the engine will say what is wrong with it, with a
+/// position, and that is a better message than this layer's.
+fn unanswered(source: &str, path: &str) -> Option<String> {
+    crate::compile::count_parse(path, "import.meta");
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type(path))
+        .with_options(ParseOptions {
+            parse_regular_expression: false,
+            allow_return_outside_function: true,
+            ..ParseOptions::default()
+        })
+        .parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return None;
+    }
+    let mut scan = Scan { unknown: None };
+    scan.visit_program(&parsed.program);
+    scan.unknown
+}
+
+struct Scan {
     unknown: Option<String>,
 }
 
-impl<'a> Visit<'a> for Scan<'a> {
+impl<'a> Visit<'a> for Scan {
     fn visit_expression(&mut self, expression: &Expression<'a>) {
-        // `import.meta.resolve(specifier, parent?)` is a call, not a value: the specifier may be a
-        // variable, so it cannot become a literal. What can be known at compile time is which
-        // module is asking, so that is what gets baked in -- the specifier is passed through.
-        if let Expression::CallExpression(call) = expression
-            && let Expression::StaticMemberExpression(member) = &call.callee
-            && let Expression::MetaProperty(meta) = &member.object
-            && meta.meta.name == "import"
-            && meta.property.name == "meta"
-            && member.property.name == "resolve"
-        {
-            let mut text = format!("globalThis.__xmas_resolve({}", quote(self.url));
-            for argument in &call.arguments {
-                text.push(',');
-                text.push_str(&self.source[argument.span().start as usize..argument.span().end as usize]);
-            }
-            text.push(')');
-            self.found.push(Splice {
-                start: meta.span.start as usize,
-                end: call.span.end as usize,
-                text,
-            });
+        if self.unknown.is_some() {
             return;
         }
         if let Expression::StaticMemberExpression(member) = expression
@@ -90,26 +201,20 @@ impl<'a> Visit<'a> for Scan<'a> {
             && meta.property.name == "meta"
         {
             let name = member.property.name.as_str();
-            match value_in(name, self.url, self.name, self.context) {
-                Some(text) => self.found.push(Splice {
-                    start: meta.span.start as usize,
-                    end: member.span.end as usize,
-                    text,
-                }),
-                None => self.unknown = Some(name_of(name)),
+            if !PROPERTIES.contains(&name) {
+                self.unknown = Some(name.to_owned());
             }
-            // `import.meta.url` holds no further expression, so nothing below needs looking at.
             return;
         }
         walk::walk_expression(self, expression);
     }
 }
 
-/// The properties this layer answers.
+/// The path group, as text.
 ///
 /// A remote module answers the same group from its URL: there is no path on disk for it, and the
 /// URL is the identity the program wrote and the one its relative imports resolve against.
-fn value(name: &str, url: &str) -> Option<String> {
+fn text(name: &str, url: &str) -> Option<String> {
     // 'dir' and 'dirname' are the same thing here; both are answered.
     if name != "url" && name != "path" && name != "filename" && name != "dir" && name != "dirname"
         && name != "file"
@@ -122,7 +227,7 @@ fn value(name: &str, url: &str) -> Option<String> {
             // A data URL has no path to take apart: its whole text is its name, and there is no
             // directory for a relative import to join against either.
             let text = if name == "url" { url } else { "" };
-            return Some(quote(text));
+            return Some(text.to_owned());
         }
         // The URL one level up, which is what a relative import joins against and therefore the
         // only useful meaning of a directory for a remote module.
@@ -156,33 +261,7 @@ fn value(name: &str, url: &str) -> Option<String> {
         "file" => file,
         _ => return None,
     };
-    Some(quote(&text))
-}
-
-/// The property, taking into account what the path group cannot know.
-fn value_in(name: &str, url: &str, module: &str, context: &Context) -> Option<String> {
-    match name {
-        // Whether this module is the one the process started at. A module with no entry recorded
-        // is not the main module: a realm built to run a test is nobody's process entry.
-        "main" => Some(
-            match &context.main {
-                Some(main) => main == module,
-                None => false,
-            }
-            .to_string(),
-        ),
-        // The environment as an object literal, so `import.meta.env.X` reads like a property of
-        // one. A property that is not there is `undefined`, which is what a JS object does on its
-        // own -- there is no Proxy here and none is needed.
-        "env" => Some(match &context.env {
-            Some(vars) => env_object(vars),
-            None => "undefined".to_owned(),
-        }),
-        // MODE / DEV / PROD are answered on the same object too. They are three names over one
-        // value, and reading NODE_ENV once is cheaper than three properties the program may never
-        // touch -- so they are hung on the object, not looked up separately here.
-        _ => value(name, url),
-    }
+    Some(text)
 }
 
 /// An object literal holding the whole environment.
@@ -193,7 +272,7 @@ fn value_in(name: &str, url: &str, module: &str, context: &Context) -> Option<St
 ///
 /// The three release flags are derived from NODE_ENV here rather than being separate reads:
 /// PROD when NODE_ENV is exactly "production", DEV when it is anything else, MODE its value.
-fn env_object(vars: &BTreeMap<String, String>) -> String {
+pub fn env_object(vars: &BTreeMap<String, String>) -> String {
     let mode = vars.get("NODE_ENV").map(String::as_str).unwrap_or("development");
     let production = mode == "production";
     let mut out = String::from("(() => { const e = Object.assign(Object.create(null), {");
@@ -226,6 +305,7 @@ fn env_object(vars: &BTreeMap<String, String>) -> String {
     out
 }
 
+
 fn name_of(name: &str) -> String {
     format!("import.meta.{name} is not implemented yet")
 }
@@ -256,12 +336,10 @@ pub fn url_of(path: &str) -> String {
     }
 }
 
-/// How to read a module's own source.
+/// How to read a module's own source when a name has to be checked.
 ///
 /// It must be a module and not a script: `import.meta` is module syntax, and top-level `await`
-/// -- which eta's scripts use everywhere -- is a syntax error in a script. Parsing as a script
-/// left the tree unusable, so the rewrite was skipped and `import.meta.url` stayed undefined in
-/// exactly the modules that awaited anything.
+/// -- which eta's scripts use everywhere -- is a syntax error in a script.
 fn source_type(path: &str) -> SourceType {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".tsx") {
@@ -275,55 +353,21 @@ fn source_type(path: &str) -> SourceType {
     }
 }
 
-/// Rewrite the `import.meta` uses in `source` that this layer can answer. `None` when there is
-/// nothing to do, which is every module that does not mention `import.meta` at all.
-pub fn rewrite(source: &str, path: &str, context: &Context) -> Result<Option<String>, String> {
-    if !source.contains("import.meta") && !source.contains("import\n.meta") {
-        return Ok(None);
-    }
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type(path))
-        .with_options(ParseOptions {
-            parse_regular_expression: false,
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
-        // Not this layer's diagnostic to give: the compile step or the engine will say what is
-        // wrong with the file, and it can say it with a position.
-        return Ok(None);
-    }
-    let url = url_of(Path::new(path).to_str().unwrap_or(path));
-    let mut scan = Scan {
-        url: &url,
-        name: path,
-        context,
-        source,
-        found: Vec::new(),
-        unknown: None,
-    };
-    scan.visit_program(&parsed.program);
-    if let Some(name) = scan.unknown {
-        return Err(format!("{path}: {name}"));
-    }
-    if scan.found.is_empty() {
-        return Ok(None);
-    }
-    // Back to front, so an earlier offset is still valid after a later one was replaced.
-    let mut out = source.to_owned();
-    for splice in scan.found.iter().rev() {
-        if splice.end > out.len() {
-            continue;
-        }
-        out.replace_range(splice.start..splice.end, &splice.text);
-    }
-    Ok(Some(out))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn of(source: &str, path: &str, context: &Context) -> BTreeMap<String, Meta> {
+        properties(source, path, path, context).unwrap().into_iter().collect()
+    }
+
+    fn text_of(source: &str, path: &str, name: &str) -> Meta {
+        of(source, path, &Context::default()).remove(name).unwrap()
+    }
+
+    fn t(text: &str) -> Meta {
+        Meta::Text(text.to_owned())
+    }
 
     #[test]
     fn url_of_a_windows_path() {
@@ -343,28 +387,18 @@ mod tests {
 
     #[test]
     fn url_is_the_file_itself() {
-        assert_eq!(
-            rewrite("export const u = import.meta.url;", "/a/b/c.js", &Context::default()).unwrap().as_deref(),
-            Some("export const u = \"file:///a/b/c.js\";")
-        );
+        assert_eq!(text_of("export const u = import.meta.url;", "/a/b/c.js", "url"), t("file:///a/b/c.js"));
     }
 
     #[test]
     fn the_path_group_is_answered() {
         let code = "const a = import.meta.dir, b = import.meta.file, c = import.meta.path;";
-        assert_eq!(
-            rewrite(code, "/a/b/c.js", &Context::default()).unwrap().as_deref(),
-            Some("const a = \"/a/b\", b = \"c.js\", c = \"/a/b/c.js\";")
-        );
-    }
-
-    #[test]
-    fn several_uses_keep_their_order() {
-        let code = "const x = [import.meta.url, import.meta.file];";
-        assert_eq!(
-            rewrite(code, "/a/c.js", &Context::default()).unwrap().as_deref(),
-            Some("const x = [\"file:///a/c.js\", \"c.js\"];")
-        );
+        let meta = of(code, "/a/b/c.js", &Context::default());
+        assert_eq!(meta["dir"], t("/a/b"));
+        assert_eq!(meta["dirname"], t("/a/b"));
+        assert_eq!(meta["file"], t("c.js"));
+        assert_eq!(meta["path"], t("/a/b/c.js"));
+        assert_eq!(meta["filename"], t("/a/b/c.js"));
     }
 
     #[test]
@@ -372,26 +406,24 @@ mod tests {
         // Same property names, a different basis: there is no file, so dir is one URL level up --
         // which is exactly what a relative import from that module joins against.
         let url = "https://unpkg.com/a/dist/es/x.js";
-        assert_eq!(value("url", url).unwrap(), quoted(url));
-        assert_eq!(value("dir", url).unwrap(), quoted("https://unpkg.com/a/dist/es"));
-        assert_eq!(value("dirname", url).unwrap(), quoted("https://unpkg.com/a/dist/es"));
-        assert_eq!(value("file", url).unwrap(), quoted("x.js"));
+        assert_eq!(text("url", url).unwrap(), url);
+        assert_eq!(text("dir", url).unwrap(), "https://unpkg.com/a/dist/es");
+        assert_eq!(text("dirname", url).unwrap(), "https://unpkg.com/a/dist/es");
+        assert_eq!(text("file", url).unwrap(), "x.js");
     }
 
     #[test]
     fn a_data_url_has_no_directory_to_report() {
         let url = "data:text/javascript,export const x = 1";
-        assert_eq!(value("url", url).unwrap(), quoted(url));
-        assert_eq!(value("dir", url).unwrap(), "\"\"");
-    }
-
-    fn quoted(text: &str) -> String {
-        serde_json::to_string(text).unwrap()
+        assert_eq!(text("url", url).unwrap(), url);
+        assert_eq!(text("dir", url).unwrap(), "");
     }
 
     #[test]
     fn a_module_that_never_mentions_it_is_left_alone() {
-        assert!(rewrite("export const x = 1;", "/a/b.js", &Context::default()).unwrap().is_none());
+        assert!(properties("export const x = 1;", "/a/b.js", "/a/b.js", &Context::default()).unwrap().is_empty());
+        // The word alone is not a use.
+        assert!(properties("const importer = 1; x.import.meta; metadata;", "/a/b.js", "/a/b.js", &Context::default()).unwrap().is_empty());
     }
 
     #[test]
@@ -400,40 +432,30 @@ mod tests {
             main: Some("/a/b.js".to_owned()),
             ..Context::default()
         };
-        assert_eq!(
-            rewrite("const m = import.meta.main;", "/a/b.js", &context).unwrap().as_deref(),
-            Some("const m = true;")
-        );
+        let source = "const m = import.meta.main;";
+        assert_eq!(of(source, "/a/b.js", &context)["main"], Meta::Bool(true));
         // A module the program did not start at is not main, however close to the entry it is.
-        assert_eq!(
-            rewrite("const m = import.meta.main;", "/a/c.js", &context).unwrap().as_deref(),
-            Some("const m = false;")
-        );
+        assert_eq!(of(source, "/a/c.js", &context)["main"], Meta::Bool(false));
         // A realm with no entry recorded -- a test, an embedded realm -- is nobody's main.
-        assert_eq!(
-            rewrite("const m = import.meta.main;", "/a/b.js", &Context::default())
-                .unwrap()
-                .as_deref(),
-            Some("const m = false;")
-        );
+        assert_eq!(of(source, "/a/b.js", &Context::default())["main"], Meta::Bool(false));
+    }
+
+    #[test]
+    fn env_and_resolve_are_the_realms_object_and_a_function_of_this_module() {
+        let meta = of("import.meta.env; import.meta.resolve('x');", "/a/b.js", &Context::default());
+        assert_eq!(meta["env"], Meta::Env);
+        assert_eq!(meta["resolve"], Meta::Resolve("file:///a/b.js".to_owned()));
     }
 
     #[test]
     fn the_environment_is_an_object_with_buns_release_flags() {
-        let context = Context {
-            env: Some(
-                [
-                    ("NODE_ENV".to_owned(), "production".to_owned()),
-                    ("A-B".to_owned(), "x\"y".to_owned()),
-                ]
-                .into_iter()
-                .collect(),
-            ),
-            ..Context::default()
-        };
-        let out = rewrite("export const e = import.meta.env;", "/a/b.js", &context)
-            .unwrap()
-            .unwrap();
+        let vars: BTreeMap<String, String> = [
+            ("NODE_ENV".to_owned(), "production".to_owned()),
+            ("A-B".to_owned(), "x\"y".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        let out = env_object(&vars);
         // Every key is quoted: an environment name is anything a shell allows, and A-B is not an
         // identifier in JavaScript.
         assert!(out.contains("\"A-B\":\"x\\\"y\""), "{out}");
@@ -443,21 +465,35 @@ mod tests {
     }
 
     #[test]
-    fn a_realm_with_no_environment_says_undefined() {
-        // Not an empty object: a runtime embedded in something without an environment has no
-        // answer, and an object would be a lie about having one.
-        assert_eq!(
-            rewrite("export const e = import.meta.env;", "/a/b.js", &Context::default())
-                .unwrap()
-                .as_deref(),
-            Some("export const e = undefined;")
-        );
+    fn a_property_this_layer_cannot_answer_is_named() {
+        let error = properties("const m = import.meta.require;", "/a/b.js", "/a/b.js", &Context::default())
+            .unwrap_err();
+        assert!(error.contains("import.meta.require"), "{error}");
+        // `resolve` is a function on the object now, so reading it without calling it is fine.
+        assert!(properties("const r = import.meta.resolve;", "/a/b.js", "/a/b.js", &Context::default()).is_ok());
     }
 
     #[test]
-    fn a_property_this_layer_cannot_answer_is_named() {
-        let error = rewrite("const m = import.meta.resolve;", "/a/b.js", &Context::default())
-            .unwrap_err();
-        assert!(error.contains("import.meta.resolve"), "{error}");
+    fn a_name_in_a_string_or_a_comment_is_not_a_use() {
+        let source = "// import.meta.require is not a thing\nconst s = 'import.meta.foo';\nexport const u = import.meta.url;";
+        assert_eq!(text_of(source, "/a/b.js", "url"), t("file:///a/b.js"));
+    }
+
+    #[test]
+    fn the_scan_reads_names_across_space_and_optional_chains() {
+        assert_eq!(uses("import . meta\n  .url").names, vec![Some("url")]);
+        assert_eq!(uses("import.meta?.env").names, vec![Some("env")]);
+        let bare = uses("const m = import.meta;");
+        assert!(bare.any && bare.names.is_empty());
+    }
+
+    #[test]
+    fn a_known_name_needs_no_parse() {
+        let before = crate::compile::oxc_parses();
+        let source = "export const all = [import.meta.url, import.meta.dir, import.meta.dirname, \
+                      import.meta.file, import.meta.path, import.meta.filename, import.meta.main, \
+                      import.meta.env, import.meta.resolve('./x')];";
+        properties(source, "/a/b.js", "/a/b.js", &Context::default()).unwrap();
+        assert_eq!(crate::compile::oxc_parses(), before);
     }
 }
