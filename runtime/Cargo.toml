@@ -76,6 +76,7 @@ unicode-segmentation = "1.13"
 trillium = "1.4"
 trillium-http = "1.8"
 trillium-client = "0.9.21"
+trillium-server-common = "0.7.16"
 trillium-tokio = "0.6.5"
 tokio-util = { version = "0.7", features = ["compat"] }
 trillium-rustls = { version = "0.11", default-features = false, features = ["client", "server", "custom-crypto-provider", "tls12"] }
@@ -139,6 +140,8 @@ libc = "0.2"
 
 # Directory links on windows: there is no symlink without a privilege, so a junction stands in.
 [target.'cfg(windows)'.dependencies]
+# socket2 AF_UNIX readiness: Tokio UnixStream is Unix-only.
+async-io = "2"
 junction = "1.3.0"
 # process.on('SIGINT' | 'SIGBREAK'): Ctrl+C and Ctrl+Break arrive through a console control
 # handler. The crate is already in the tree through the IO stack.

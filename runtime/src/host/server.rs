@@ -426,7 +426,7 @@ impl trillium::Handler for Forward {
         // Keep the actual transport here, so tearing down the realm mid-request
         // is an ordinary 503 rather than a lost connection or a panic.
         let mut conn = conn;
-        let body = match conn.request_body().read_bytes().await {
+        let body = match conn.request_body().with_max_len(128 * 1024 * 1024).read_bytes().await {
             Ok(body) => body,
             Err(err) => {
                 return conn
@@ -442,13 +442,12 @@ impl trillium::Handler for Forward {
         ));
         request.set_peer_ip(conn.peer_ip());
         *request.request_headers_mut() = conn.request_headers().clone();
-        if request
-            .request_headers_mut()
-            .remove("transfer-encoding")
-            .is_some()
-        {
-            // Trillium already decoded the chunks on the wire. Do not ask
-            // the in-memory reader to decode them again; JS sees wire headers.
+        // The wire reader has already sent 100 Continue and decoded chunk framing.
+        // Synthetic transports cannot write an interim response. Keep original
+        // headers for JS, but do not repeat these protocol steps on the realm.
+        let headers = request.request_headers_mut();
+        let continued = headers.remove("expect").is_some();
+        if headers.remove("transfer-encoding").is_some() || continued {
             request.insert_state(WireHeaders(conn.request_headers().clone()));
             request
                 .request_headers_mut()
@@ -508,6 +507,21 @@ fn server_name(transport: &dyn std::any::Any) -> Option<String> {
     let tls = transport.downcast_ref::<trillium_rustls::RustlsServerTransport<Wire>>()?;
     tls.as_ref().server_name().map(str::to_owned)
 }
+// Bound the TLS handshake without taking over Trillium's accept loop.
+#[derive(Clone)]
+struct TimedTls(trillium_rustls::RustlsAcceptor);
+
+impl<T: trillium::Transport> trillium_server_common::Acceptor<T> for TimedTls {
+    type Output = trillium_rustls::RustlsServerTransport<T>;
+    type Error = io::Error;
+
+    async fn accept(&self, input: T) -> io::Result<Self::Output> {
+        tokio::time::timeout(std::time::Duration::from_secs(10), self.0.accept(input))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out"))?
+    }
+}
+
 struct Shutdown(trillium_tokio::Swansong);
 impl Drop for Shutdown {
     fn drop(&mut self) {
@@ -529,7 +543,7 @@ pub(crate) async fn dispatch<T>(
         .with_http_config(HttpConfig::default().with_received_body_max_len(128 * 1024 * 1024));
     let handle = match tls {
         Some(tls) => config
-            .with_acceptor(trillium_rustls::RustlsAcceptor::from(tls))
+            .with_acceptor(TimedTls(tls.into()))
             .spawn(Forward(tx)),
         None => config.spawn(Forward(tx)),
     };

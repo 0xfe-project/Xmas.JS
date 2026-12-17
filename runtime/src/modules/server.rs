@@ -503,7 +503,7 @@ async fn answer(realm: Rc<RefCell<Driver>>, mut conn: Conn) -> Conn {
 
     // A body is read into memory before the handler sees it. Streaming it would hold the realm's
     // thread inside the handler, and a request body that big is the rare case.
-    let body = match conn.request_body().read_bytes().await {
+    let body = match conn.request_body().with_max_len(128 * 1024 * 1024).read_bytes().await {
         Ok(body) => body,
         Err(error) => {
             return conn
@@ -615,7 +615,7 @@ async fn answer_on(
     let url = conn.path_and_query().to_string();
     let headers = request_headers(&conn);
     let peer = conn.peer_ip().map(|ip| ip.to_string()).unwrap_or_default();
-    let body = match conn.request_body().read_bytes().await {
+    let body = match conn.request_body().with_max_len(128 * 1024 * 1024).read_bytes().await {
         Ok(body) => body,
         Err(error) => {
             return conn
