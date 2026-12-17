@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     CallableRef, Context, FromJs, JsString, RuntimeError, Scope, Value,
 };
 

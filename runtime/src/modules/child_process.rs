@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::exec::{self, Recipe, Running, Stdin, StdioConfig, StreamMode};
@@ -398,7 +398,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     if captured.stdout.len() > limit || captured.stderr.len() > limit {
                         return Ok(Value::String(
-                            quickjs_oxide::engine::api::core::JsString::try_from_utf8(
+                            tachyon::engine::api::core::JsString::try_from_utf8(
                                 "{\"overflow\":true}",
                             )
                             .expect("constant"),
@@ -411,7 +411,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         base64_encode(&captured.stderr),
                         captured.status
                     );
-                    let value = match quickjs_oxide::engine::api::core::JsString::try_from_utf8(&report)
+                    let value = match tachyon::engine::api::core::JsString::try_from_utf8(&report)
                     {
                         Ok(value) => value,
                         Err(_) => return Err(throw(scope, "the output could not be read")),

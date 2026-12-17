@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use futures_lite::{AsyncReadExt, AsyncWriteExt, future};
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Context, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
 

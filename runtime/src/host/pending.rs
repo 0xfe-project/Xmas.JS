@@ -1,7 +1,7 @@
 //! The return channel for host async work: things like fs, crypto where 'JS gets a promise and the work happens elsewhere'.
 //!
 //! The shape is fixed in three steps: the host function creates a capability, parks a settlement closure to get a Job, and hands the work off to
-//! smol::spawn; when it is done, Job::finish puts the result into the channel; each event-loop slice first
+//! crate::host::io_runtime().spawn; when it is done, Job::finish puts the result into the channel; each event-loop slice first
 //! drains the channel once, and runs the settlement closure on the thread holding the realm (resolve needs &mut Js).
 //!
 //! Job only holds a Sender (Send + Clone), not an Rc, so the future can be handed to the global executor.
@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use quickjs_oxide::engine::api::core::Context;
+use tachyon::engine::api::core::Context;
 
 /// The thing brought back by finished work.
 #[derive(Debug)]
@@ -47,15 +47,15 @@ struct Slot {
 struct Inner {
     next_id: Cell<u64>,
     slots: RefCell<BTreeMap<u64, Slot>>,
-    sender: smol::channel::Sender<(u64, Reply)>,
-    receiver: smol::channel::Receiver<(u64, Reply)>,
+    sender: tokio::sync::mpsc::UnboundedSender<(u64, Reply)>,
+    receiver: RefCell<tokio::sync::mpsc::UnboundedReceiver<(u64, Reply)>>,
     /// Woken whenever a job finishes, so the event loop waits for the next result instead of
     /// asking again every millisecond.
-    wake: smol::channel::Sender<()>,
-    woken: smol::channel::Receiver<()>,
+    wake: tokio::sync::mpsc::UnboundedSender<()>,
+    woken: RefCell<tokio::sync::mpsc::UnboundedReceiver<()>>,
     /// Letters posted to this realm's mailboxes, from any thread, in the order they were posted.
-    letters: smol::channel::Sender<(u64, Letter)>,
-    inbox: smol::channel::Receiver<(u64, Letter)>,
+    letters: tokio::sync::mpsc::UnboundedSender<(u64, Letter)>,
+    inbox: RefCell<tokio::sync::mpsc::UnboundedReceiver<(u64, Letter)>>,
     next_listener: Cell<u64>,
     listeners: RefCell<BTreeMap<u64, Listener>>,
 }
@@ -95,8 +95,8 @@ struct MailboxState {
 
 struct Target {
     id: u64,
-    letters: smol::channel::Sender<(u64, Letter)>,
-    wake: smol::channel::Sender<()>,
+    letters: tokio::sync::mpsc::UnboundedSender<(u64, Letter)>,
+    wake: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 impl Default for Mailbox {
@@ -123,8 +123,8 @@ impl Mailbox {
         }
         match &state.target {
             Some(target) => {
-                let _ = target.letters.try_send((target.id, letter));
-                let _ = target.wake.try_send(());
+                let _ = target.letters.send((target.id, letter));
+                let _ = target.wake.send(());
             }
             None => state.early.push_back(letter),
         }
@@ -138,7 +138,7 @@ impl Mailbox {
         state.closed = true;
         state.early.clear();
         if let Some(target) = &state.target {
-            let _ = target.wake.try_send(());
+            let _ = target.wake.send(());
         }
     }
 
@@ -155,19 +155,19 @@ impl Default for Pending {
 
 impl Pending {
     pub fn new() -> Self {
-        let (sender, receiver) = smol::channel::unbounded();
-        let (wake, woken) = smol::channel::unbounded();
-        let (letters, inbox) = smol::channel::unbounded();
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (wake, woken) = tokio::sync::mpsc::unbounded_channel();
+        let (letters, inbox) = tokio::sync::mpsc::unbounded_channel();
         Pending {
             inner: Rc::new(Inner {
                 next_id: Cell::new(0),
                 slots: RefCell::new(BTreeMap::new()),
                 sender,
-                receiver,
+                receiver: RefCell::new(receiver),
                 wake,
-                woken,
+                woken: RefCell::new(woken),
                 letters,
-                inbox,
+                inbox: RefCell::new(inbox),
                 next_listener: Cell::new(1),
                 listeners: RefCell::new(BTreeMap::new()),
             }),
@@ -201,7 +201,7 @@ impl Pending {
     /// Settle all results that have already come back, and return how many were settled.
     pub fn drain(&self, context: &mut Context) -> Result<usize, String> {
         let mut settled = 0;
-        while let Ok((id, reply)) = self.inner.receiver.try_recv() {
+        while let Ok((id, reply)) = self.inner.receiver.borrow_mut().try_recv() {
             let slot = self.inner.slots.borrow_mut().remove(&id);
             match slot {
                 Some(slot) => {
@@ -227,14 +227,14 @@ impl Pending {
         );
         let mut state = mailbox.state();
         for letter in state.early.drain(..) {
-            let _ = self.inner.letters.try_send((id, letter));
+            let _ = self.inner.letters.send((id, letter));
         }
         state.target = Some(Target {
             id,
             letters: self.inner.letters.clone(),
             wake: self.inner.wake.clone(),
         });
-        let _ = self.inner.wake.try_send(());
+        let _ = self.inner.wake.send(());
         id
     }
 
@@ -253,7 +253,7 @@ impl Pending {
     /// Delivers the letters that have arrived, and lets go of listeners whose mailbox closed.
     fn deliver(&self, context: &mut Context) -> usize {
         let mut delivered = 0;
-        while let Ok((id, letter)) = self.inner.inbox.try_recv() {
+        while let Ok((id, letter)) = self.inner.inbox.borrow_mut().try_recv() {
             let deliver = {
                 let mut listeners = self.inner.listeners.borrow_mut();
                 match listeners.get_mut(&id) {
@@ -288,23 +288,23 @@ impl Pending {
     /// Wake the loop without a result: a connection that just handed work to JS uses this, so the
     /// realm gets a slice to run the handler's microtasks even when no host job is in flight.
     pub fn notify(&self) {
-        let _ = self.inner.wake.try_send(());
+        let _ = self.inner.wake.send(());
     }
 
     /// The wake end on its own, for a thread that is not the realm's: a signal arriving uses it.
-    pub fn waker(&self) -> smol::channel::Sender<()> {
+    pub fn waker(&self) -> tokio::sync::mpsc::UnboundedSender<()> {
         self.inner.wake.clone()
     }
 
     /// Wait until any job finishes. Used by the event loop instead of polling on a timer.
     pub async fn wait(&self) {
-        let _ = self.inner.woken.recv().await;
+        let _ = std::future::poll_fn(|cx| self.inner.woken.borrow_mut().poll_recv(cx)).await;
     }
 
     /// The same, for the blocking loop. Waiting on a channel that has a message already
     /// queued returns immediately, so a result that landed during the last slice is not missed.
     pub fn wait_blocking(&self) {
-        let _ = self.inner.woken.recv_blocking();
+        let _ = futures_lite::future::block_on(self.wait());
     }
 
     /// How many things are still not done (started but the result has not come back, or it has come back but has not been settled).
@@ -325,15 +325,15 @@ impl Pending {
     }
 }
 
-/// Hand a Future to smol and give JS a promise for it.
+/// Hand a Future to Tokio and give JS a promise for it.
 ///
 /// Works are settled on the thread holding the realm, because resolving needs
 /// a mutable engine; the future itself only has to be Send.
 pub fn start<F>(
-    scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+    scope: &mut tachyon::engine::api::core::Scope<'_>,
     pending: &Pending,
     work: F,
-) -> Result<quickjs_oxide::engine::api::core::Value, quickjs_oxide::engine::api::core::RuntimeError>
+) -> Result<tachyon::engine::api::core::Value, tachyon::engine::api::core::RuntimeError>
 where
     F: std::future::Future<Output = Reply> + Send + 'static,
 {
@@ -343,18 +343,18 @@ where
 
 /// Like [`start`], returning `(job_id, promise)` so the caller can toggle `set_job_keep_alive`.
 pub fn start_handle<F>(
-    scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+    scope: &mut tachyon::engine::api::core::Scope<'_>,
     pending: &Pending,
     keep_alive: bool,
     work: F,
 ) -> Result<
-    (u64, quickjs_oxide::engine::api::core::Value),
-    quickjs_oxide::engine::api::core::RuntimeError,
+    (u64, tachyon::engine::api::core::Value),
+    tachyon::engine::api::core::RuntimeError,
 >
 where
     F: std::future::Future<Output = Reply> + Send + 'static,
 {
-    use quickjs_oxide::engine::api::core::{Js, JsString, NativeErrorKind, Value};
+    use tachyon::engine::api::core::{Js, JsString, NativeErrorKind, Value};
     let capability = scope.new_promise()?;
     let promise = capability.promise.clone();
     let job = pending.park_with_keep_alive(
@@ -377,24 +377,24 @@ where
         }),
     );
     let id = job.id;
-    smol::spawn(async move { job.finish(work.await) }).detach();
+    crate::host::io_runtime().spawn(async move { job.finish(work.await) });
     Ok((id, Value::Object(promise)))
 }
 
 /// A round-trip ticket for one piece of work. It cannot be cloned out, so one piece of work is settled only once.
 pub struct Job {
     id: u64,
-    sender: smol::channel::Sender<(u64, Reply)>,
-    wake: smol::channel::Sender<()>,
+    sender: tokio::sync::mpsc::UnboundedSender<(u64, Reply)>,
+    wake: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 impl Job {
     pub fn finish(self, reply: Reply) {
-        // channel is unbounded, so try_send only fails when 'the receiving end is gone';
+        // channel is unbounded, so send only fails when 'the receiving end is gone';
         // At that point the realm no longer wants this result; just drop it.
-        let _ = self.sender.try_send((self.id, reply));
+        let _ = self.sender.send((self.id, reply));
         // One wake-up per finished job. The channel is unbounded, so this never blocks and
         // never loses a wake-up; extra ones just make the next wait return at once.
-        let _ = self.wake.try_send(());
+        let _ = self.wake.send(());
     }
 }

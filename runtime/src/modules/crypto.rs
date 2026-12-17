@@ -16,7 +16,7 @@ use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
-use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::bytes;
@@ -135,7 +135,7 @@ impl State {
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
-    use quickjs_oxide::engine::api::core::Js;
+    use tachyon::engine::api::core::Js;
 
     let state = Rc::new(RefCell::new(State::default()));
     let global = driver
@@ -386,7 +386,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             // Zero-argument host closures must return Value，otherwise HostFunction's bound is not satisfied
             match JsString::try_from_utf8(&uuid) {
                 Ok(text) => Ok(Value::String(text)),
-                Err(_) => Err(quickjs_oxide::engine::api::core::RuntimeError::Invariant(
+                Err(_) => Err(tachyon::engine::api::core::RuntimeError::Invariant(
                     "uuid cannot be converted to a string",
                 )),
             }

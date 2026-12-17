@@ -1,14 +1,13 @@
-//! File system. All asynchronous, implemented on smol's blocking thread pool.
+//! File system. All asynchronous, implemented on Tokio's blocking thread pool.
 //!
 //! When moving fs in modules, this layer is the only thing it should touch.
 
 use std::io;
 use std::path::Path;
 
-use futures_lite::StreamExt;
 
-pub use smol::fs::File;
-pub use smol::fs::OpenOptions;
+pub use tokio::fs::File;
+pub use tokio::fs::OpenOptions;
 
 /// The small subset returned by stat is enough for node's fs.stat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,35 +29,35 @@ pub struct Fs;
 
 impl Fs {
     pub async fn read(&self, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
-        smol::fs::read(path).await
+        tokio::fs::read(path).await
     }
 
     pub async fn read_to_string(&self, path: impl AsRef<Path>) -> io::Result<String> {
-        smol::fs::read_to_string(path).await
+        tokio::fs::read_to_string(path).await
     }
 
     pub async fn write(&self, path: impl AsRef<Path>, data: &[u8]) -> io::Result<()> {
-        smol::fs::write(path, data).await
+        tokio::fs::write(path, data).await
     }
 
     pub async fn write_string(&self, path: impl AsRef<Path>, text: &str) -> io::Result<()> {
-        smol::fs::write(path, text.as_bytes()).await
+        tokio::fs::write(path, text.as_bytes()).await
     }
 
     pub async fn create_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        smol::fs::create_dir_all(path).await
+        tokio::fs::create_dir_all(path).await
     }
 
     pub async fn remove_file(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        smol::fs::remove_file(path).await
+        tokio::fs::remove_file(path).await
     }
 
     pub async fn remove_dir_all(&self, path: impl AsRef<Path>) -> io::Result<()> {
-        smol::fs::remove_dir_all(path).await
+        tokio::fs::remove_dir_all(path).await
     }
 
     pub async fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        smol::fs::rename(from, to).await
+        tokio::fs::rename(from, to).await
     }
 
     pub async fn canonicalize(&self, path: impl AsRef<Path>) -> io::Result<std::path::PathBuf> {
@@ -66,7 +65,7 @@ impl Fs {
     }
 
     pub async fn metadata(&self, path: impl AsRef<Path>) -> io::Result<Meta> {
-        let meta = smol::fs::metadata(path).await?;
+        let meta = tokio::fs::metadata(path).await?;
         Ok(Meta {
             is_file: meta.is_file(),
             is_dir: meta.is_dir(),
@@ -75,10 +74,9 @@ impl Fs {
     }
 
     pub async fn read_dir(&self, path: impl AsRef<Path>) -> io::Result<Vec<DirItem>> {
-        let mut dir = smol::fs::read_dir(path).await?;
+        let mut dir = tokio::fs::read_dir(path).await?;
         let mut items = Vec::new();
-        while let Some(entry) = dir.next().await {
-            let entry = entry?;
+        while let Some(entry) = dir.next_entry().await? {
             let meta = entry.metadata().await?;
             items.push(DirItem {
                 name: entry.file_name().to_string_lossy().into_owned(),

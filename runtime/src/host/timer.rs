@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use quickjs_oxide::engine::api::core::{Context, RuntimeError, Value};
+use tachyon::engine::api::core::{Context, RuntimeError, Value};
 
 /// What to do when due. The parameter is the realm held by the loop.
 pub type TimerCallback = Box<dyn FnOnce(&mut Context) -> Result<(), String>>;
@@ -182,11 +182,11 @@ impl Timers {
 
 /// The half-promise obtained outside the event loop can only be settled once.
 pub struct PromiseSlot {
-    capability: Option<quickjs_oxide::engine::api::core::PromiseCapability>,
+    capability: Option<tachyon::engine::api::core::PromiseCapability>,
 }
 
 impl PromiseSlot {
-    pub fn new(capability: quickjs_oxide::engine::api::core::PromiseCapability) -> Self {
+    pub fn new(capability: tachyon::engine::api::core::PromiseCapability) -> Self {
         PromiseSlot {
             capability: Some(capability),
         }
@@ -205,7 +205,7 @@ impl PromiseSlot {
 /// Convenience: given a number of milliseconds, create a promise from scope and attach a timer to it.
 pub fn sleep(
     timers: &Timers,
-    scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+    scope: &mut tachyon::engine::api::core::Scope<'_>,
     ms: f64,
 ) -> Result<Value, RuntimeError> {
     let capability = scope.new_promise()?;

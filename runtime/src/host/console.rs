@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::Stream;
+use tachyon::engine::api::core::Stream;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Level {

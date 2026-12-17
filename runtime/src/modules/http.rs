@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_lite::future;
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     CallableRef, Context, FromJs, IntoJs, PromiseCapability, RuntimeError, Scope, Value,
 };
 use trillium::{Conn, Transport};

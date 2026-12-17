@@ -1,14 +1,13 @@
-use async_lock::Semaphore;
 use color_eyre::{
-    eyre::{eyre, Result},
     Report,
+    eyre::{Result, eyre},
 };
 use compact_str::{CompactString, ToCompactString};
 use flate2::read::GzDecoder;
 use owo_colors::OwoColorize;
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
-use std::fs::{create_dir_all, exists, metadata, read_dir, remove_dir_all, File};
+use std::fs::{File, create_dir_all, exists, metadata, read_dir, remove_dir_all};
 use std::{
     io,
     io::ErrorKind,
@@ -16,18 +15,19 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use tar::Archive;
+use tokio::sync::Semaphore;
 
 use crate::package::{
     cache::Cache,
     clone,
     config::read_config,
+    metadata::PackageMetadata,
     net,
     npm::{Dependency, DependencyTree},
-    metadata::PackageMetadata,
     pool::Pool,
     progress::{begin, end, inc_progress, log_verbose, log_warning},
     scoped_path::scoped_join,
-    util::{retry_async, VersionSpecifier},
+    util::{VersionSpecifier, retry_async},
 };
 
 #[derive(Serialize, Deserialize, Debug, PartialEq, Eq, Clone)]
@@ -68,7 +68,10 @@ pub fn tree_size(trees: &FxHashMap<CompactString, DependencyTree>) -> usize {
 
 /// How many distinct packages the trees hold: a package that sits in several places is downloaded once.
 pub fn unique_count(trees: &FxHashMap<CompactString, DependencyTree>) -> usize {
-    fn walk(trees: &FxHashMap<CompactString, DependencyTree>, seen: &mut std::collections::HashSet<String>) {
+    fn walk(
+        trees: &FxHashMap<CompactString, DependencyTree>,
+        seen: &mut std::collections::HashSet<String>,
+    ) {
         for tree in trees.values() {
             seen.insert(tree.root.id());
             walk(&tree.children, seen);
@@ -127,7 +130,10 @@ async fn download_package(dep: Dependency) -> Result<()> {
     // Decompressing and writing out a package is a core and a disk, so it goes to a blocking
     // thread instead of standing on the one that drives the sockets.
     let unpacked = target_path.clone();
-    let _permit = LOCAL_PERMITS.acquire().await;
+    let _permit = LOCAL_PERMITS
+        .acquire()
+        .await
+        .expect("static semaphore stays open");
     smol::unblock(move || -> Result<()> {
         let mut archive = Archive::new(GzDecoder::new(&tarball[..]));
         archive
@@ -213,8 +219,13 @@ fn hardlink_dir(src: PathBuf, dst: PathBuf) -> Result<()> {
         if ty.is_dir() {
             hardlink_dir(entry.path(), target)?;
         } else {
-            std::fs::hard_link(entry.path(), &target)
-                .map_err(|e| eyre!("linking {} to {}: {e}", entry.path().display(), target.display()))?;
+            std::fs::hard_link(entry.path(), &target).map_err(|e| {
+                eyre!(
+                    "linking {} to {}: {e}",
+                    entry.path().display(),
+                    target.display()
+                )
+            })?;
         }
     }
     Ok(())
@@ -269,11 +280,13 @@ pub async fn install_package(prefix: &[CompactString], dep: &Dependency) -> Resu
 
     // Placing a package is a syscall per file at worst: thousands of them, on a blocking thread.
     let dst = target_path.clone();
-    let _permit = LOCAL_PERMITS.acquire().await;
+    let _permit = LOCAL_PERMITS
+        .acquire()
+        .await
+        .expect("static semaphore stays open");
     smol::unblock(move || -> Result<()> {
         place_dir(&src, &dst)?;
-        File::create(dst.join(&marker))
-            .map_err(|e| eyre!("marking {}: {e}", dst.display()))?;
+        File::create(dst.join(&marker)).map_err(|e| eyre!("marking {}: {e}", dst.display()))?;
         Ok(())
     })
     .await?;
@@ -402,9 +415,10 @@ pub fn setup_bins(plan: &Plan) -> Result<()> {
                 }
 
                 if read_config()?.disallow_install_scripts {
-                    log_warning(
-                        &format!("Package {} may require install scripts; consider disabling `disallow_install_scripts`", dep.id())
-                    );
+                    log_warning(&format!(
+                        "Package {} may require install scripts; consider disabling `disallow_install_scripts`",
+                        dep.id()
+                    ));
                 }
             }
         }

@@ -1411,13 +1411,13 @@ fn assert_is_a_module_too() {
 
 // ---------- string_decoder ----------
 
-fn is_true(value: &quickjs_oxide::engine::api::core::Value) -> bool {
-    matches!(value, quickjs_oxide::engine::api::core::Value::Bool(true))
+fn is_true(value: &tachyon::engine::api::core::Value) -> bool {
+    matches!(value, tachyon::engine::api::core::Value::Bool(true))
 }
 
 fn text_at(
     harness: &mut Harness,
-    namespace: &quickjs_oxide::engine::api::core::Value,
+    namespace: &tachyon::engine::api::core::Value,
     name: &str,
 ) -> String {
     let value = harness.property(namespace, name).unwrap();

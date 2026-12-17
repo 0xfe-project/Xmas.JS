@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{CallableRef, Context, RuntimeError, Value};
+use tachyon::engine::api::core::{CallableRef, Context, RuntimeError, Value};
 use smol::LocalExecutor;
 
 use crate::host::Pending;
@@ -58,7 +58,7 @@ pub struct Request {
 impl Request {
     /// The arguments `__http_dispatch` (and `__serve_dispatch_on`) is called with, built where the engine can be reached.
     fn arguments(self, context: &mut Context) -> Result<Vec<Value>, RuntimeError> {
-        use quickjs_oxide::engine::api::core::IntoJs;
+        use tachyon::engine::api::core::IntoJs;
         Ok(vec![
             (self.server as f64).into_js(context)?,
             (self.request as f64).into_js(context)?,

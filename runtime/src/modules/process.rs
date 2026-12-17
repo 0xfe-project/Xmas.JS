@@ -11,7 +11,7 @@ use std::io::{ErrorKind, Read};
 use std::rc::Rc;
 
 use futures_lite::future;
-use quickjs_oxide::engine::api::core::{Js, JsString, RuntimeError, Scope, Stream, Value};
+use tachyon::engine::api::core::{Js, JsString, RuntimeError, Scope, Stream, Value};
 
 use crate::driver::Driver;
 use crate::host::env::Env;

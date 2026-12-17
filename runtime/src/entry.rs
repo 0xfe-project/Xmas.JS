@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::Value;
+use tachyon::engine::api::core::Value;
 
 use crate::driver::Driver;
 use crate::host::{Host, Loader};
@@ -275,12 +275,12 @@ fn install_resolve(driver: &mut Driver) -> Result<(), String> {
             &global,
             "__xmas_resolve",
             2,
-            |_scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+            |_scope: &mut tachyon::engine::api::core::Scope<'_>,
              referrer: String,
              specifier: String|
-             -> Result<String, quickjs_oxide::engine::api::core::RuntimeError> {
+             -> Result<String, tachyon::engine::api::core::RuntimeError> {
                 resolve_meta(&referrer, &specifier)
-                    .map_err(quickjs_oxide::engine::api::core::RuntimeError::Internal)
+                    .map_err(tachyon::engine::api::core::RuntimeError::Internal)
             },
         )
         .map_err(|error| format!("install import.meta.resolve: {error}"))?;

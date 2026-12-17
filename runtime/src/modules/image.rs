@@ -14,7 +14,7 @@ use std::io::Cursor;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::{DynamicImage, ImageFormat, ImageReader, imageops::FilterType};
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Context, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
 

@@ -4,7 +4,7 @@
 //! and assembled %s / %d formatting by hand in utils/console.rs. Here it is reversed: formatting is written in JS,
 //! readable at a glance, and the Rust side has only one function, __console_write.
 
-use quickjs_oxide::engine::api::core::{Js, RuntimeError, Value};
+use tachyon::engine::api::core::{Js, RuntimeError, Value};
 
 use crate::driver::Driver;
 use crate::host::Level;
@@ -24,7 +24,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             &global,
             "__console_write",
             2,
-            move |_scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+            move |_scope: &mut tachyon::engine::api::core::Scope<'_>,
                   level: String,
                   line: String|
                   -> Result<Value, RuntimeError> {
@@ -55,8 +55,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "log", "info", "debug", "warn", "error", "trace", "dir", "assert", "clear", "time",
         "timeEnd",
     ] {
-        let key = quickjs_oxide::engine::api::core::PropertyKey::from_js_string(
-            quickjs_oxide::engine::api::core::JsString::try_from_utf8(field).expect("field name"),
+        let key = tachyon::engine::api::core::PropertyKey::from_js_string(
+            tachyon::engine::api::core::JsString::try_from_utf8(field).expect("field name"),
         );
         let value = driver
             .context()

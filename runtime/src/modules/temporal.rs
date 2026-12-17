@@ -18,7 +18,7 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Js, JsString, NativeErrorKind, ObjectRef, PropertyKey, RuntimeError, Scope, Value,
 };
 use temporal_rs::options::{

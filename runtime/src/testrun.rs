@@ -502,7 +502,7 @@ fn entry_loaded(driver: &mut crate::driver::Driver) -> Result<bool, String> {
         return Err(format!("the file threw while it was evaluated: {}", rejections.remove(0)));
     }
     let value = driver.eval("globalThis.__xmas_entry !== undefined")?;
-    Ok(matches!(value, quickjs_oxide::engine::api::core::Value::Bool(true)))
+    Ok(matches!(value, tachyon::engine::api::core::Value::Bool(true)))
 }
 
 /// Turn the realm until `done` says so, answering true; false once there is nothing left that

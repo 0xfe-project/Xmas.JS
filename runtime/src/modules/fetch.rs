@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flate2::{Decompress, FlushDecompress, Status};
 use futures_lite::AsyncReadExt;
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Context, FromJs, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
 

@@ -1,16 +1,17 @@
 //! A cache whose misses are filled by one task and awaited by the rest.
 
-use async_lock::OnceCell;
-use dashmap::DashMap;
+use cached::{Cached, UnboundCache};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Mutex;
 use std::{fmt::Debug, hash::Hash, sync::Arc};
+use tokio::sync::OnceCell;
 
 type Loader<K, V> = Box<dyn Fn(K) -> Pin<Box<dyn Future<Output = V> + Send>> + Send + Sync>;
 
 pub struct Cache<K: Eq + Hash + Clone + Send + Debug + 'static, V: Clone + Send + 'static> {
     loader: Loader<K, V>,
-    map: DashMap<K, Arc<OnceCell<V>>>,
+    map: Mutex<UnboundCache<K, Arc<OnceCell<V>>>>,
 }
 
 impl<K: Eq + Hash + Clone + Send + Debug + 'static, V: Clone + Send + 'static> Cache<K, V> {
@@ -19,7 +20,7 @@ impl<K: Eq + Hash + Clone + Send + Debug + 'static, V: Clone + Send + 'static> C
     ) -> Self {
         Self {
             loader: Box::new(loader),
-            map: DashMap::new(),
+            map: Mutex::new(UnboundCache::new()),
         }
     }
 
@@ -28,8 +29,9 @@ impl<K: Eq + Hash + Clone + Send + Debug + 'static, V: Clone + Send + 'static> C
     pub async fn get(&self, key: K) -> V {
         let cell = self
             .map
-            .entry(key.clone())
-            .or_insert_with(|| Arc::new(OnceCell::new()))
+            .lock()
+            .unwrap()
+            .cache_get_or_set_with(key.clone(), || Arc::new(OnceCell::new()))
             .clone();
 
         let loader = &self.loader;
@@ -41,8 +43,8 @@ impl<K: Eq + Hash + Clone + Send + Debug + 'static, V: Clone + Send + 'static> C
 #[cfg(test)]
 mod tests {
     use super::Cache;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     /// Twenty tasks ask for the same key at the same time: one loader call, twenty answers.
@@ -62,7 +64,9 @@ mod tests {
             let mut tasks = vec![];
             for _ in 0..20 {
                 let cache = Arc::clone(&cache);
-                tasks.push(smol::spawn(async move { cache.get("key".to_string()).await }));
+                tasks.push(smol::spawn(
+                    async move { cache.get("key".to_string()).await },
+                ));
             }
             for task in tasks {
                 assert_eq!(task.await, 7);

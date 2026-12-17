@@ -8,7 +8,7 @@
 //! by a third and needs a codec on both sides. A 4 KiB string chunk used to
 //! spend ~360 us in the JS base64 decoder; the ArrayBuffer path is a memcpy.
 
-use quickjs_oxide::engine::api::core::{JsString, NativeErrorKind, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{JsString, NativeErrorKind, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::bytes;

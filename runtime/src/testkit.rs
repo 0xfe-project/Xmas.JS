@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     FunctionOptions, Js, JsString, ObjectRef, PromiseSnapshot, PromiseState, PropertyKey, Scope,
     Value,
 };
@@ -150,7 +150,7 @@ impl Harness {
         &mut self,
         name: &str,
         length: u32,
-        body: impl quickjs_oxide::engine::api::core::HostFunction<Args>,
+        body: impl tachyon::engine::api::core::HostFunction<Args>,
     ) -> Value {
         let options = FunctionOptions::new(name).length(length);
         let callable = self
@@ -291,8 +291,8 @@ impl Harness {
 
     // ---------- small utilities ----------
 
-    fn describe(&mut self, error: quickjs_oxide::engine::api::core::RuntimeError) -> Thrown {
-        use quickjs_oxide::engine::api::core::RuntimeError;
+    fn describe(&mut self, error: tachyon::engine::api::core::RuntimeError) -> Thrown {
+        use tachyon::engine::api::core::RuntimeError;
         let RuntimeError::Exception(value) = error else {
             let text = format!("{error}");
             return Thrown {
@@ -364,6 +364,6 @@ pub fn given_file(content: &str) -> PathBuf {
 /// A minimal Rust module function, used as a fixture for define_module.
 pub fn constant(
     _scope: &mut Scope<'_>,
-) -> Result<Value, quickjs_oxide::engine::api::core::RuntimeError> {
+) -> Result<Value, tachyon::engine::api::core::RuntimeError> {
     Ok(Value::Int(42))
 }

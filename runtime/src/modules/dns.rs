@@ -9,7 +9,7 @@
 
 use std::net::{IpAddr, ToSocketAddrs};
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Context, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
 
@@ -178,10 +178,10 @@ fn settle(context: &mut Context, capability: PromiseCapability, reply: Reply) {
 /// Sets .code on an error object, so a caller can tell ENOTFOUND from EAI_AGAIN.
 fn with_code(
     context: &mut Context,
-    object: quickjs_oxide::engine::api::core::ObjectRef,
+    object: tachyon::engine::api::core::ObjectRef,
     code: &str,
 ) -> Value {
-    use quickjs_oxide::engine::api::core::{Js, JsString, PropertyKey};
+    use tachyon::engine::api::core::{Js, JsString, PropertyKey};
     let key = PropertyKey::from_js_string(JsString::try_from_utf8("code").expect("key"));
     if let Ok(text) = JsString::try_from_utf8(code) {
         let _ = context.set_property(&object, &key, Value::String(text));

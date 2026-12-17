@@ -61,7 +61,7 @@ pub mod worker;
 pub mod readline_promises;
 
 use crate::driver::Driver;
-use quickjs_oxide::engine::api::core::Value;
+use tachyon::engine::api::core::Value;
 
 pub(crate) use buffer::buffer_hex;
 
@@ -144,10 +144,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 /// Build a TypeError to throw at JS. Host functions report bad user input this
 /// way: `Invariant` means the embedder broke its own contract, not the script.
 pub(crate) fn throw(
-    scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+    scope: &mut tachyon::engine::api::core::Scope<'_>,
     message: &str,
-) -> quickjs_oxide::engine::api::core::RuntimeError {
-    use quickjs_oxide::engine::api::core::{NativeErrorKind, RuntimeError};
+) -> tachyon::engine::api::core::RuntimeError {
+    use tachyon::engine::api::core::{NativeErrorKind, RuntimeError};
     match scope.new_native_error(NativeErrorKind::Type, message) {
         Ok(value) => RuntimeError::Exception(value),
         Err(error) => error,
@@ -160,7 +160,7 @@ fn collect(
     object: &Value,
     names: &[&str],
 ) -> Result<Vec<(String, Value)>, String> {
-    use quickjs_oxide::engine::api::core::{Js, JsString, PropertyKey};
+    use tachyon::engine::api::core::{Js, JsString, PropertyKey};
     let Value::Object(source) = object else {
         return Err("expected an object of exports".into());
     };

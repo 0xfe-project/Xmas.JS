@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use futures_lite::future;
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Context, HeapLimits, ObjectRef, PromiseCapability, PromiseSnapshot, Runtime, RuntimeError,
     RuntimeOptions, Scope, Value,
 };
@@ -236,7 +236,7 @@ impl Driver {
     }
 
     fn render_exception_chain(&mut self, value: &Value, depth: usize) -> String {
-        use quickjs_oxide::engine::api::core::{JsString, PropertyKey};
+        use tachyon::engine::api::core::{JsString, PropertyKey};
         let Value::Object(object) = value else {
             return match value {
                 Value::String(text) => text.to_utf8_lossy(),

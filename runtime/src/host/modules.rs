@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     FunctionOptions, JsString, ModuleImportAttributes, ModuleLoader, ModuleScope, ModuleSource,
     NativeErrorKind, RuntimeError, Scope, Value,
 };

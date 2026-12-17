@@ -16,7 +16,7 @@
 //! regional-indicator pairs, the emoji ZWJ sequences, the MidLetter and MidNum rules) never look
 //! back across a boundary they themselves allowed.
 
-use quickjs_oxide::engine::api::core::JsString;
+use tachyon::engine::api::core::JsString;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

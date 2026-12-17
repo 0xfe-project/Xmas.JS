@@ -117,7 +117,7 @@ pub struct State {
     waiting: RefCell<BTreeMap<u64, smol::channel::Sender<Result<Answer, String>>>>,
     /// The realm's request dispatcher, installed with the server module. Looked up once so a
     /// request never pays for a property lookup.
-    pub dispatch: RefCell<Option<quickjs_oxide::engine::api::core::CallableRef>>,
+    pub dispatch: RefCell<Option<tachyon::engine::api::core::CallableRef>>,
     /// Streaming answers in flight: the end the realm writes chunks into, by request id.
     streams: RefCell<BTreeMap<u64, smol::channel::Sender<Vec<u8>>>>,
     /// WebSocket sockets, by the id the realm named them.

@@ -7,12 +7,12 @@
 //! A call is an ordinary task on smol's executor and costs no thread while it waits, so how much
 //! of an install runs at once is decided by the permit count below rather than by the core count.
 
-use async_lock::Semaphore;
+use color_eyre::eyre::{Result, eyre};
 use smol::io::AsyncReadExt;
-use color_eyre::eyre::{eyre, Result};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+use tokio::sync::Semaphore;
 use trillium_client::{Client, Method};
 use trillium_rustls::RustlsConfig;
 use trillium_smol::ClientConfig as TcpClient;
@@ -140,7 +140,10 @@ pub async fn get(url: &str, auth: Option<&RegistryAuth>) -> Result<Vec<u8>> {
 
     // Held until the body is in: the connection is what the permit is protecting, and a request
     // that dropped it after the headers would still be a socket in flight.
-    let _permit = PERMITS.acquire().await;
+    let _permit = PERMITS
+        .acquire()
+        .await
+        .expect("static semaphore stays open");
     let _trace = trace_request();
 
     let mut conn = client().build_conn(Method::Get, parsed);
@@ -171,7 +174,9 @@ pub async fn get(url: &str, auth: Option<&RegistryAuth>) -> Result<Vec<u8>> {
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let read = bounded(url, "no data", IDLE_TIMEOUT, async {
-            body.read(&mut chunk).await.map_err(|error| eyre!("{url}: {error}"))
+            body.read(&mut chunk)
+                .await
+                .map_err(|error| eyre!("{url}: {error}"))
         })
         .await?;
 
@@ -240,7 +245,9 @@ pub async fn download(url: &str) -> Result<Vec<u8>> {
                 .get_str("location")
                 .ok_or_else(|| eyre!("{shown} answered {status} without a location"))?
                 .to_owned();
-            url = url.join(&location).map_err(|error| eyre!("{shown}: bad location {location}: {error}"))?;
+            url = url
+                .join(&location)
+                .map_err(|error| eyre!("{shown}: bad location {location}: {error}"))?;
             continue;
         }
         if !(200..300).contains(&status) {
@@ -254,7 +261,9 @@ pub async fn download(url: &str) -> Result<Vec<u8>> {
         let mut chunk = vec![0u8; 64 * 1024];
         loop {
             let read = bounded(&shown, "no data", IDLE_TIMEOUT, async {
-                body.read(&mut chunk).await.map_err(|error| eyre!("{shown}: {error}"))
+                body.read(&mut chunk)
+                    .await
+                    .map_err(|error| eyre!("{shown}: {error}"))
             })
             .await?;
             if read == 0 {

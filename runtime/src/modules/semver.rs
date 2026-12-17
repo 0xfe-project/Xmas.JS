@@ -3,7 +3,7 @@
 //! Wraps the node-semver crate to expose version comparison. The JS layer mirrors Bun.semver.order,
 //! which returns -1 | 0 | 1 for version ordering.
 
-use quickjs_oxide::engine::api::core::{Scope, Value};
+use tachyon::engine::api::core::{Scope, Value};
 use node_semver::Version;
 
 use crate::driver::Driver;

@@ -19,7 +19,7 @@ use flate2::Compression;
 use flate2::read::{
     DeflateDecoder, DeflateEncoder, GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder,
 };
-use quickjs_oxide::engine::api::core::{Scope, Value};
+use tachyon::engine::api::core::{Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::pending::{self, Pending};

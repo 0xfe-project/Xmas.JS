@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::bytes;
@@ -321,7 +321,7 @@ impl State {
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
-    use quickjs_oxide::engine::api::core::Js;
+    use tachyon::engine::api::core::Js;
 
     let state = Rc::new(RefCell::new(State::default()));
     let global = driver

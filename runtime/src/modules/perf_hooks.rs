@@ -9,7 +9,7 @@
 //! f64: about 150 ns, against roughly 30 ns for Node's v8 clock. Everything
 //! else (entry lists, lookups, observers) is a plain JS array.
 
-use quickjs_oxide::engine::api::core::{RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 

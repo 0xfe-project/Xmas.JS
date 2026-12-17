@@ -21,7 +21,7 @@ mod segment;
 // where a crate names alloc itself, is `no_std`, or uses edition 2018 (this is 2024).
 extern crate alloc;
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     JsString, ObjectRef, PropertyKey, RuntimeError, Scope, Value,
 };
 use temporal_rs::{Instant, TimeZone, ZonedDateTime};
@@ -117,7 +117,7 @@ fn resolve_time_zone(id: &str) -> Option<String> {
 }
 
 fn range_error(scope: &mut Scope<'_>, message: &str) -> RuntimeError {
-    use quickjs_oxide::engine::api::core::NativeErrorKind;
+    use tachyon::engine::api::core::NativeErrorKind;
     match scope.new_native_error(NativeErrorKind::Range, message) {
         Ok(value) => RuntimeError::Exception(value),
         Err(error) => error,
