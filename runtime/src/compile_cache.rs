@@ -1,4 +1,4 @@
-//! The on-disk cache of what oxc made of a TypeScript / TSX / JSX file.
+//! The on-disk cache of what the frontend made of a TypeScript / TSX / JSX file.
 //!
 //! What is cached is the transpiler's output and nothing after it: `import.meta` (crate::meta)
 //! writes `import.meta.main` and the whole environment snapshot into the code, and the CommonJS
@@ -10,7 +10,7 @@
 //! loose `/tmp/a.ts` leaves nothing behind, and nothing is ever written under the home directory.
 //! `xmas install` leaves `.xmas` alone; `xmas clean` removes `node_modules` and the cache with it.
 //!
-//! The key is a SHA-256 over the cache format, the runtime's version, the oxc line it was built
+//! The key is a SHA-256 over the cache format, the runtime's version, the frontend line it was built
 //! against, the identity of the running executable (its size and modification time, so a rebuild is
 //! a different compiler), the file's kind, the JSX settings its tsconfig resolved to, the file's
 //! path and the file's content. The file is named after the key; its header repeats the key and
@@ -34,9 +34,9 @@ use sha2::{Digest, Sha256};
 /// then simply never matches again.
 pub const FORMAT_VERSION: u32 = 1;
 
-/// The oxc release line this runtime transpiles with (runtime/Cargo.toml). The executable's identity
+/// The frontend release line this runtime transpiles with (runtime/Cargo.toml). The executable's identity
 /// already changes with every build, so this is the readable half of the same promise.
-const OXC_LINE: &str = "oxc-0.103";
+const FRONTENDS: &str = "tachyon-d396e45c+oxc-0.103";
 
 const MAGIC: &[u8; 8] = b"XMASCC\0\0";
 /// magic, format version, key, code length, code hash.
@@ -55,7 +55,7 @@ const STALE_TEMP: Duration = Duration::from_secs(10 * 60);
 /// What a cache lookup came to, for the trace and for tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Read from disk; oxc did not run.
+    /// Read from disk; the frontend did not run.
     Hit,
     /// Compiled, and the result written for next time.
     Stored,
@@ -85,7 +85,7 @@ fn disabled_by_env() -> bool {
     })
 }
 
-/// The identity of the compiler: this runtime, this oxc, this very executable.
+/// The identity of the compiler: this runtime, its frontends, this very executable.
 fn build_id() -> Option<&'static [u8; 32]> {
     static ID: OnceLock<Option<[u8; 32]>> = OnceLock::new();
     ID.get_or_init(|| {
@@ -100,7 +100,7 @@ fn build_id() -> Option<&'static [u8; 32]> {
         field(&mut hasher, b"xmas-compile-cache");
         field(&mut hasher, &FORMAT_VERSION.to_le_bytes());
         field(&mut hasher, env!("CARGO_PKG_VERSION").as_bytes());
-        field(&mut hasher, OXC_LINE.as_bytes());
+        field(&mut hasher, FRONTENDS.as_bytes());
         field(&mut hasher, &meta.len().to_le_bytes());
         field(&mut hasher, &modified.as_nanos().to_le_bytes());
         Some(hasher.finalize().into())

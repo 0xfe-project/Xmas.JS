@@ -3,13 +3,12 @@
 //! The numbers come from docs/event-loop.md: the poll overhead for a 200µs slice is about 0.17%,
 //! Check the clock once every 32 jobs; pushing it lower only costs more poll and saves no time.
 //!
-//! When idle, wait for timers with smol::Timer, so the reactor is also running and the host's IO futures don't starve.
+//! When idle, wait for timers with Tokio Sleep, so the reactor is also running and the host's IO futures don't starve.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use futures_lite::future;
 use tachyon::engine::api::core::{
     Context, HeapLimits, ObjectRef, PromiseCapability, PromiseSnapshot, Runtime, RuntimeError,
     RuntimeOptions, Scope, Value,
@@ -100,6 +99,13 @@ pub struct Driver {
     heap_used: Rc<Cell<usize>>,
     runtime: Runtime,
     context: Context,
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        self.host.bridge.shutdown();
+        self.host.timers.shutdown();
+    }
 }
 
 impl Driver {
@@ -211,7 +217,11 @@ impl Driver {
             Some(when) => when.saturating_duration_since(Instant::now()).min(ceiling),
             None => ceiling,
         };
-        smol::Timer::after(wait).await;
+        let delay = {
+            let _runtime = crate::host::io_runtime().enter();
+            tokio::time::sleep(wait)
+        };
+        delay.await;
         Ok(())
     }
 
@@ -308,10 +318,11 @@ impl Driver {
         let mut dispatched = false;
         for (promise, reason) in rejections {
             let handled = if let Some(callable) = &callable {
-                match self
-                    .context
-                    .call(callable, Value::Undefined, &[reason.clone(), Value::Object(promise)])
-                {
+                match self.context.call(
+                    callable,
+                    Value::Undefined,
+                    &[reason.clone(), Value::Object(promise)],
+                ) {
                     Ok(Value::Bool(true)) => {
                         dispatched = true;
                         true
@@ -469,67 +480,30 @@ impl Driver {
                 .runtime
                 .is_job_pending()
                 .map_err(|error| format!("{error}"))?;
-            if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
+            if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0
+            {
                 continue;
             }
-            // Only a ref'd timer keeps the loop alive; an unref'd one still fires on time while
-            // something else does, so every wait below also ends at the next deadline.
-            let deadline = self.host.timers.next_deadline();
-            if self.host.bridge.has_work() {
-                // A listed socket or WS client is not idle: wait for its next event, a timer, or host work.
-                future::or(self.host.bridge.wait(&self.host.pending), until(deadline)).await;
-            } else if self.host.timers.has_ref() {
-                // A signal or a finished host job is not kept waiting for the timer.
-                future::or(until(deadline), self.host.pending.wait()).await;
-            } else if self.host.pending.outstanding() > 0 {
-                // No timers, no sockets, but host work is still in flight: wait for it to report back.
-                future::or(self.host.pending.wait(), until(deadline)).await;
-            } else {
+            if !self.wait_for_work().await {
                 return Ok(());
             }
         }
     }
 
-    /// The non-async version; waiting for timers relies on thread sleep. Only used in scenarios without IO futures.
-    pub fn run_until_idle_blocking(&mut self) -> Result<(), String> {
-        loop {
-            let slice = self.slice()?;
-            let pending = self
-                .runtime
-                .is_job_pending()
-                .map_err(|error| format!("{error}"))?;
-            if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
-                continue;
-            }
-            let deadline = self.host.timers.next_deadline();
-            if self.host.bridge.has_work() {
-                smol::block_on(future::or(
-                    self.host.bridge.wait(&self.host.pending),
-                    until(deadline),
-                ));
-            } else if self.host.timers.has_ref() {
-                if let Some(when) = deadline {
-                    let wait = when.saturating_duration_since(Instant::now());
-                    if wait > Duration::ZERO {
-                        // A signal or a finished host job is not kept waiting for the timer.
-                        let pending = self.host.pending.clone();
-                        smol::block_on(future::or(
-                            async move {
-                                smol::Timer::after(wait).await;
-                            },
-                            async move { pending.wait().await },
-                        ));
-                    }
-                }
-            } else if self.host.pending.outstanding() > 0 {
-                match deadline {
-                    None => self.host.pending.wait_blocking(),
-                    Some(_) => smol::block_on(future::or(self.host.pending.wait(), until(deadline))),
-                }
-            } else {
-                return Ok(());
-            }
+    /// An unref'd timer can wake an active loop but cannot keep it alive alone.
+    pub(crate) async fn wait_for_work(&self) -> bool {
+        if !self.host.bridge.has_work()
+            && !self.host.timers.has_ref()
+            && self.host.pending.outstanding() == 0
+        {
+            return false;
         }
+        wait(&self.host.timers, &self.host.pending, &self.host.bridge).await;
+        true
+    }
+
+    pub fn run_until_idle_blocking(&mut self) -> Result<(), String> {
+        crate::host::block_on(self.run_until_idle())
     }
 
     /// How many host async jobs have not landed yet.
@@ -565,20 +539,15 @@ impl Driver {
                 continue;
             }
 
-            let (deadline, pending, bridge, has_bridge) = {
+            let (timers, pending, bridge) = {
                 let driver = realm.borrow();
                 (
-                    driver.host.timers.next_deadline(),
+                    driver.host.timers.clone(),
                     driver.host.pending.clone(),
                     driver.host.bridge.clone(),
-                    driver.host.bridge.has_work(),
                 )
             };
-            if has_bridge {
-                future::or(bridge.wait(&pending), until(deadline)).await;
-            } else {
-                future::or(until(deadline), async move { pending.wait().await }).await;
-            }
+            wait(&timers, &pending, &bridge).await;
         }
     }
 
@@ -589,15 +558,72 @@ impl Driver {
     }
 }
 
-/// Sleep until `deadline`, or forever when there is none: the timer half of an idle wait.
-async fn until(deadline: Option<Instant>) {
-    match deadline {
-        Some(when) => {
-            let wait = when.saturating_duration_since(Instant::now());
-            if wait > Duration::ZERO {
-                smol::Timer::after(wait).await;
-            }
+/// No JS values cross threads. A caller may poll us from an executor other
+/// than Tokio; enter the shared reactor only for the duration of each poll.
+async fn wait(
+    timers: &crate::host::Timers,
+    pending: &crate::host::Pending,
+    bridge: &crate::host::Bridge,
+) {
+    let mut wake = std::pin::pin!(async {
+        tokio::select! {
+            _ = timers.wait() => {},
+            _ = bridge.wait(pending) => {},
         }
-        None => future::pending::<()>().await,
+    });
+    std::future::poll_fn(|cx| {
+        let _runtime = crate::host::io_runtime().enter();
+        wake.as_mut().poll(cx)
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_realm_releases_local_tasks_even_when_they_hold_the_bridge() {
+        let driver = Driver::new(Host::capture()).unwrap();
+        let bridge = driver.host.bridge.clone();
+        let keep = bridge.clone();
+        let marker = Rc::new(());
+        let weak = Rc::downgrade(&marker);
+        bridge.spawn(async move {
+            std::future::pending::<()>().await;
+            drop((keep, marker));
+        });
+        assert!(bridge.has_work());
+        drop(driver);
+        assert!(!bridge.has_work());
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn equal_deadlines_preserve_order_and_allow_same_batch_cancellation() {
+        let mut driver = Driver::new(Host::capture()).unwrap();
+        let timers = driver.host.timers.clone();
+        let when = Instant::now();
+        let target = Rc::new(Cell::new(None));
+        let trace = Rc::new(RefCell::new(Vec::new()));
+        for index in 0..3 {
+            let seen = trace.clone();
+            let table = timers.clone();
+            let cancel = target.clone();
+            let id = timers.at(
+                when,
+                Box::new(move |_| {
+                    seen.borrow_mut().push(index);
+                    if index == 0 {
+                        table.cancel(cancel.get().unwrap());
+                    }
+                    Ok(())
+                }),
+            );
+            target.set(Some(id));
+        }
+        driver.run_until_idle_blocking().unwrap();
+        assert_eq!(*trace.borrow(), [0, 1]);
+        assert!(!timers.has_ref());
     }
 }

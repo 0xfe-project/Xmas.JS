@@ -9,14 +9,14 @@ break it.
 
 | need | crate | why |
 | --- | --- | --- |
-| async, fs, net | smol, futures-lite | small, no tokio |
+| async, fs, net | Tokio, futures-lite | shared I/O workers, realm-local tasks |
 | real sockets, SO_REUSEPORT | socket2 | needs the socket options |
 | hashing | sha1, sha2, md-5, hmac | RustCrypto, pure Rust |
 | randomness | getrandom | talks to the OS directly |
 | URL parsing | url | idna included, pure Rust |
 | TS/TSX compile | oxc | pure Rust, already in the tree |
 
-The engine is quickjs-oxide, which is also pure Rust.
+The engine is Tachyon, which is also pure Rust.
 
 ## What to pick when fetch and the rest of crypto land
 

@@ -4,7 +4,7 @@
 use xmas_runtime::testkit::Harness;
 
 fn idle(h: &mut Harness) {
-    smol::block_on(async { h.driver().run_until_idle().await }).unwrap();
+    xmas_runtime::host::block_on(async { h.driver().run_until_idle().await }).unwrap();
 }
 
 /// Runs `body` inside an async function and stores its result (or the error's `name: message`)

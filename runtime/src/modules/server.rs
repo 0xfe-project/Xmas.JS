@@ -1,31 +1,26 @@
 //! HTTP server: the bridge between a connection and the realm.
 //!
-//! The sockets and the HTTP/1.1 parsing are trillium's, on this same thread (host/server.rs). This
-//! file hands a request to the realm's JS dispatcher and turns the answer back into a Conn.
-//!
-//! Nothing on this path is Send. A request is a direct call into the realm, and a handler that
-//! answers later calls __serve_respond, which is what the waiting connection wakes on.
+//! Trillium forwards parsed requests to realm-local JS dispatchers.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io;
+
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
+
 use std::time::Duration;
 
-use futures_lite::future;
 use tachyon::engine::api::core::{
     CallableRef, Context, FromJs, IntoJs, RuntimeError, Scope, Value,
 };
+use tokio::sync::mpsc;
 use trillium::Conn;
-use trillium_http::{Body, HttpConfig, HttpContext};
-use trillium_smol::SmolTransport;
+use trillium_http::Body;
 
 use crate::driver::Driver;
 use crate::host::bridge::{Bridge, Event, Request as Incoming};
-use crate::host::net::{Net, TcpListener, TcpStream};
+use crate::host::net::{Net, TcpListener};
 use crate::host::pending::{Job, Payload, Pending};
 use crate::host::server::{self, Answer, AnswerBody, Server};
 use crate::modules::bytes;
@@ -53,7 +48,7 @@ thread_local! {
 /// them: how to stop each accept loop, and who is waiting for it to have stopped.
 #[derive(Default)]
 struct Listening {
-    stops: RefCell<BTreeMap<u64, smol::channel::Sender<()>>>,
+    stops: RefCell<BTreeMap<u64, mpsc::Sender<()>>>,
     waiters: RefCell<BTreeMap<u64, Vec<Job>>>,
 }
 
@@ -137,7 +132,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__serve_chunk",
                 2,
-                move |scope: &mut Scope<'_>, id: f64, chunk: Value| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      chunk: Value|
+                      -> Result<Value, RuntimeError> {
                     let id = id as u64;
                     let bytes = bytes::take(scope, &chunk)?;
                     let Some(sender) = state.stream(id) else {
@@ -145,14 +143,16 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match sender.try_send(bytes) {
                         Ok(()) => resolved(scope, true),
-                        Err(smol::channel::TrySendError::Full(bytes)) => {
+                        Err(mpsc::error::TrySendError::Full(bytes)) => {
                             // JS holds its next read until this resolves, so one send is in
                             // flight per answer and the chunks keep their order.
-                            parked(scope, &pending, async move {
-                                sender.send(bytes).await.is_ok()
-                            })
+                            parked(
+                                scope,
+                                &pending,
+                                async move { sender.send(bytes).await.is_ok() },
+                            )
                         }
-                        Err(smol::channel::TrySendError::Closed(_)) => {
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
                             state.end_stream(id);
                             resolved(scope, false)
                         }
@@ -230,7 +230,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__serve_fail",
                 2,
-                move |_scope: &mut Scope<'_>, id: f64, message: String| -> Result<Value, RuntimeError> {
+                move |_scope: &mut Scope<'_>,
+                      id: f64,
+                      message: String|
+                      -> Result<Value, RuntimeError> {
                     eprintln!("request failed: {message}");
                     state.settle(id as u64, Err(message));
                     Ok(Value::Undefined)
@@ -278,20 +281,18 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         hostname
                     };
                     let address = format!("{host}:{}", port as u16);
-                    let listener = Net.listen(&address)
-                        .map_err(|error| super::throw(scope, &format!("listen {address}: {error}")))?;
+                    let listener = Net.listen(&address).map_err(|error| {
+                        super::throw(scope, &format!("listen {address}: {error}"))
+                    })?;
                     let bound = listener
                         .local_addr()
                         .map(|address| address.port())
                         .unwrap_or(port as u16);
-                    let (stop, stopped) = smol::channel::bounded(1);
+                    let (stop, stopped) = mpsc::channel(1);
                     listening.stops.borrow_mut().insert(id, stop);
                     bridge.spawn(accept(
                         listener,
                         id,
-                        Arc::new(HttpContext::new().with_config(
-                            HttpConfig::default().with_received_body_max_len(128 * 1024 * 1024),
-                        )),
                         bridge.clone(),
                         Rc::clone(&realm_slots),
                         stopped,
@@ -321,20 +322,32 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let stop = listening.stops.borrow_mut().remove(&id);
                     match stop {
                         Some(stop) => {
-                            let job = pending.park(Box::new(move |context: &mut Context, _reply| {
-                                let _ = capability.resolve(context, Value::Undefined);
-                            }));
-                            listening.waiters.borrow_mut().entry(id).or_default().push(job);
+                            let job =
+                                pending.park(Box::new(move |context: &mut Context, _reply| {
+                                    let _ = capability.resolve(context, Value::Undefined);
+                                }));
+                            listening
+                                .waiters
+                                .borrow_mut()
+                                .entry(id)
+                                .or_default()
+                                .push(job);
                             let _ = stop.try_send(());
                         }
                         None => {
                             // Already closed, or closing: whoever asked first is told when it is.
                             let closing = listening.waiters.borrow().contains_key(&id);
                             if closing {
-                                let job = pending.park(Box::new(move |context: &mut Context, _reply| {
-                                    let _ = capability.resolve(context, Value::Undefined);
-                                }));
-                                listening.waiters.borrow_mut().entry(id).or_default().push(job);
+                                let job =
+                                    pending.park(Box::new(move |context: &mut Context, _reply| {
+                                        let _ = capability.resolve(context, Value::Undefined);
+                                    }));
+                                listening
+                                    .waiters
+                                    .borrow_mut()
+                                    .entry(id)
+                                    .or_default()
+                                    .push(job);
                             } else {
                                 let _ = capability.resolve(scope, Value::Undefined);
                             }
@@ -388,9 +401,9 @@ where
     let count = workers.max(1);
     // Every worker says whether it got its realm. Without this a server whose workers all failed
     // would bind, answer 500 to everything and look healthy in a terminal.
-    let (report, reports) = smol::channel::bounded::<Result<(), String>>(count);
+    let (report, reports) = std::sync::mpsc::sync_channel::<Result<(), String>>(count);
 
-    let server = server::serve(addr, count, move |index, executor, stop| {
+    let server = server::serve(addr, count, move |index, stop| {
         // Every realm built on this thread is served by this listener.
         HOSTED.with(|hosted| hosted.set(true));
         // A panic while booting must not leave the caller waiting for a report that never comes.
@@ -399,12 +412,12 @@ where
         let realm = match booted {
             Ok(realm) => {
                 realm.borrow().server.set_stop_signal(stop);
-                let _ = report.send_blocking(Ok(()));
+                let _ = report.send(Ok(()));
                 realm
             }
             Err(error) => {
                 eprintln!("worker {index} could not start its realm: {error}");
-                let _ = report.send_blocking(Err(error.clone()));
+                let _ = report.send(Err(error.clone()));
                 // Never reached: serve refuses to start unless every worker booted, and the server
                 // is dropped before a connection could arrive. The signature still wants a handler.
                 let handle: Handler = Box::new(move |conn: Conn| {
@@ -416,7 +429,7 @@ where
         };
 
         // Keep the realm turning between requests: jobs, timers and host results.
-        executor.spawn(Driver::pump(Rc::clone(&realm))).detach();
+        tokio::task::spawn_local(Driver::pump(Rc::clone(&realm)));
 
         let socket_realm = Rc::clone(&realm);
         let handle: Handler = Box::new(move |conn: Conn| {
@@ -427,9 +440,9 @@ where
         // A connection that stopped being HTTP belongs to a socket the realm is holding. The
         // client's key is what ties this upgrade to that socket: it was registered when the
         // handler asked for the upgrade, before the answer went out.
-        let upgraded: server::Upgraded = Box::new(move |upgrade: server::Upgrade<server::Transport>| {
+        let upgraded: server::Upgraded = Box::new(move |upgrade: server::Upgrade| {
             let key = upgrade
-                .received_headers()
+                .request_headers()
                 .get("sec-websocket-key")
                 .and_then(|value| value.as_str())
                 .map(|value| value.to_string());
@@ -445,9 +458,7 @@ where
                 eprintln!("an upgrade arrived that no handler asked for");
                 return;
             };
-            executor
-                .spawn(crate::host::websocket::serve(ws, pipes, upgrade))
-                .detach();
+            tokio::task::spawn_local(crate::host::websocket::serve(ws, pipes, upgrade));
         });
 
         (handle, upgraded)
@@ -457,7 +468,7 @@ where
     let mut started = 0usize;
     let mut first: Option<String> = None;
     for _ in 0..count {
-        match reports.recv_blocking() {
+        match reports.recv() {
             Ok(Ok(())) => started += 1,
             Ok(Err(error)) => {
                 if first.is_none() {
@@ -474,7 +485,10 @@ where
         // degraded one, and a start that fails says why.
         drop(server);
         let why = first.unwrap_or_else(|| String::from("a worker went away before it booted"));
-        return Err(format!("{} of {count} workers could not start: {why}", count - started));
+        return Err(format!(
+            "{} of {count} workers could not start: {why}",
+            count - started
+        ));
     }
 
     Ok(server)
@@ -498,7 +512,7 @@ async fn answer(realm: Rc<RefCell<Driver>>, mut conn: Conn) -> Conn {
         }
     };
 
-    let (state, id, receiver) = {
+    let (state, id, mut receiver) = {
         let driver = realm.borrow();
         let state = Rc::clone(&driver.server);
         let (id, receiver) = state.open();
@@ -513,7 +527,16 @@ async fn answer(realm: Rc<RefCell<Driver>>, mut conn: Conn) -> Conn {
 
     let thrown = {
         let mut driver = realm.borrow_mut();
-        hand_over(&mut driver, &state, id, &method, &target, &headers, &body, &peer_ip)
+        hand_over(
+            &mut driver,
+            &state,
+            id,
+            &method,
+            &target,
+            &headers,
+            &body,
+            &peer_ip,
+        )
     };
     if let Some(message) = thrown {
         state.close(id);
@@ -527,23 +550,18 @@ async fn answer(realm: Rc<RefCell<Driver>>, mut conn: Conn) -> Conn {
     }
     realm.borrow().host.pending.notify();
 
-    let outcome = future::or(
-        async { Some(receiver.recv().await) },
-        async {
-            smol::Timer::after(ANSWER_WITHIN).await;
-            None
-        },
-    )
-    .await;
+    let outcome = tokio::time::timeout(ANSWER_WITHIN, receiver.recv())
+        .await
+        .ok();
 
     drop(slot);
     match outcome {
-        Some(Ok(ready)) => settle(conn, ready),
+        Some(Some(ready)) => settle(conn, ready),
         None => conn.with_status(504).with_body(format!(
             "the handler did not answer within {}s",
             ANSWER_WITHIN.as_secs()
         )),
-        Some(Err(error)) => server_error(conn, &format!("the answer was lost: {error}")),
+        Some(None) => server_error(conn, "the answer was lost"),
     }
 }
 
@@ -552,111 +570,36 @@ async fn answer(realm: Rc<RefCell<Driver>>, mut conn: Conn) -> Conn {
 async fn accept(
     listener: TcpListener,
     server: u64,
-    context: Arc<HttpContext>,
+
     bridge: Bridge,
     realm_slots: Rc<server::State>,
-    stopped: smol::channel::Receiver<()>,
+    stopped: mpsc::Receiver<()>,
     listening: Rc<Listening>,
 ) {
-    loop {
-        let accepted = future::or(
-            async { Some(listener.accept().await) },
-            async {
-                stopped.recv().await.ok();
-                None
-            },
-        )
-        .await;
-        let Some(accepted) = accepted else {
-            break;
-        };
-        match accepted {
-            Ok((stream, peer)) => {
-                let _ = stream.set_nodelay(true);
-                let context = Arc::clone(&context);
-                let connection_bridge = bridge.clone();
-                let realm_slots = Rc::clone(&realm_slots);
-                bridge.spawn(async move {
-                    connection(stream, peer.ip(), context, connection_bridge, realm_slots, server)
-                        .await
-                });
-            }
-            // A connection that dies during the handshake is the peer's business.
-            Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
-            Err(error) => {
-                // One that keeps repeating would spin, so give up on this server.
-                eprintln!("serve accept failed: {error}");
-                break;
+    server::dispatch(listener, None, stopped, |event| match event {
+        server::Incoming::Request(conn, tx) => bridge.spawn(server::reply(
+            answer_on(conn, bridge.clone(), realm_slots.clone(), server),
+            tx,
+        )),
+        server::Incoming::Upgrade(upgrade) => {
+            let key = upgrade
+                .request_headers()
+                .get("sec-websocket-key")
+                .and_then(|value| value.as_str());
+            if let Some((ws, pipes)) = key.and_then(|key| realm_slots.take_ws(key)) {
+                bridge.spawn(crate::host::websocket::serve(ws, pipes, upgrade));
             }
         }
-    }
-    // The port is free once the listener is gone, and only then is stop() done.
-    drop(listener);
+    })
+    .await;
     listening.stops.borrow_mut().remove(&server);
-    let waiters = listening.waiters.borrow_mut().remove(&server).unwrap_or_default();
+    let waiters = listening
+        .waiters
+        .borrow_mut()
+        .remove(&server)
+        .unwrap_or_default();
     for job in waiters {
         job.finish(Ok(Payload::Text(String::new())));
-    }
-}
-
-/// One connection of a server serve() bound on its own: every request on it, then the websocket
-/// loop if a handler upgraded it.
-async fn connection(
-    stream: TcpStream,
-    peer_ip: std::net::IpAddr,
-    context: Arc<HttpContext>,
-    bridge: Bridge,
-    realm_slots: Rc<server::State>,
-    server: u64,
-) {
-    let transport = SmolTransport::from(stream);
-    let request_bridge = bridge.clone();
-    let request_slots = Rc::clone(&realm_slots);
-    let served = context
-        .run(transport, move |http| {
-            let mut conn = Conn::from(http);
-            conn.set_peer_ip(Some(peer_ip));
-            let bridge = request_bridge.clone();
-            let realm_slots = Rc::clone(&request_slots);
-            async move { answer_on(conn, bridge, realm_slots, server).await.into_inner() }
-        })
-        .await;
-    let error = match served {
-        Ok(Some(upgrade)) => {
-            let key = upgrade
-                .received_headers()
-                .get("sec-websocket-key")
-                .and_then(|value| value.as_str())
-                .map(|value| value.to_string());
-            let Some(key) = key else {
-                eprintln!("an upgrade arrived with no sec-websocket-key");
-                return;
-            };
-            let Some((ws, pipes)) = realm_slots.take_ws(&key) else {
-                eprintln!("an upgrade arrived that no handler asked for");
-                return;
-            };
-            bridge.spawn(crate::host::websocket::serve(ws, pipes, upgrade));
-            return;
-        }
-        Ok(None) => return,
-        Err(error) => error,
-    };
-    // A peer that vanished mid-request is ordinary and does not deserve a log line.
-    let quiet = match &error {
-        trillium_http::Error::Io(io) => matches!(
-            io.kind(),
-            io::ErrorKind::BrokenPipe
-                | io::ErrorKind::ConnectionReset
-                | io::ErrorKind::ConnectionAborted
-                | io::ErrorKind::UnexpectedEof
-                | io::ErrorKind::WouldBlock
-        ),
-        trillium_http::Error::Closed => true,
-        _ => false,
-    };
-    if !quiet {
-        eprintln!("http error: {error:?}");
     }
 }
 
@@ -681,7 +624,7 @@ async fn answer_on(
         }
     };
 
-    let (id, receiver) = realm_slots.open();
+    let (id, mut receiver) = realm_slots.open();
     let slot = Slot {
         state: Rc::clone(&realm_slots),
         id,
@@ -697,17 +640,12 @@ async fn answer_on(
         servername: None,
     }));
 
-    let outcome = future::or(
-        async { Some(receiver.recv().await) },
-        async {
-            smol::Timer::after(ANSWER_WITHIN).await;
-            None
-        },
-    )
-    .await;
+    let outcome = tokio::time::timeout(ANSWER_WITHIN, receiver.recv())
+        .await
+        .ok();
     drop(slot);
     match outcome {
-        Some(Ok(ready)) => settle(conn, ready),
+        Some(Some(ready)) => settle(conn, ready),
         None => {
             realm_slots.close(id);
             conn.with_status(504).with_body(format!(
@@ -715,7 +653,7 @@ async fn answer_on(
                 ANSWER_WITHIN.as_secs()
             ))
         }
-        Some(Err(error)) => server_error(conn, &format!("the answer was lost: {error}")),
+        Some(None) => server_error(conn, "the answer was lost"),
     }
 }
 
@@ -822,11 +760,10 @@ where
         };
         let _ = capability.resolve(context, Value::Bool(answer));
     }));
-    smol::spawn(async move {
+    crate::host::io_runtime().spawn(async move {
         let answer = if work.await { "yes" } else { "no" };
         job.finish(Ok(Payload::Text(answer.to_string())));
-    })
-    .detach();
+    });
     Ok(Value::Object(promise))
 }
 
@@ -839,7 +776,7 @@ fn server_error(conn: Conn, message: &str) -> Conn {
 /// The request head as a NUL-joined name/value list, the same shape every other boundary uses.
 fn request_headers(conn: &Conn) -> String {
     let mut out = String::new();
-    for (name, value) in conn.request_headers().iter() {
+    for (name, value) in crate::host::server::wire_headers(conn).iter() {
         out.push_str(name.as_ref());
         out.push('\0');
         // A header repeated by the client arrives as several values; join them the way a single

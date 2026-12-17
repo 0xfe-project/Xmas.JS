@@ -84,7 +84,7 @@ pub async fn canonicalize_async(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     if let Some(answer) = crate::vfs::canonicalize(path.as_ref()) {
         return answer;
     }
-    smol::fs::canonicalize(path).await.map(plain)
+    tokio::fs::canonicalize(path).await.map(plain)
 }
 
 fn plain(path: PathBuf) -> PathBuf {

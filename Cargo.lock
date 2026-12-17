@@ -204,60 +204,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-executor"
-version = "1.14.1"
+name = "async-compat"
+version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f426a31126c735126297bc5ea7a521263c9faff4f63ca415267ee625651c4f37"
+checksum = "3293517e7da05b02ea72ba703bf2acc2906a53b2addf2c08fb65de7a90530891"
 dependencies = [
- "async-task",
- "concurrent-queue",
- "fastrand",
- "futures-lite",
- "pin-project-lite",
- "slab",
-]
-
-[[package]]
-name = "async-fs"
-version = "2.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f319ad0f5af5f8636ef319f7402fabb05ebb7aedcefe74dc62364280c24a7a6"
-dependencies = [
- "async-lock",
- "blocking",
- "futures-lite",
-]
-
-[[package]]
-name = "async-global-executor"
-version = "3.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13f937e26114b93193065fd44f507aa2e9169ad0cdabbb996920b1fe1ddea7ba"
-dependencies = [
- "async-channel",
- "async-executor",
- "async-io",
- "async-lock",
- "blocking",
- "futures-lite",
-]
-
-[[package]]
-name = "async-io"
-version = "2.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "456b8a8feb6f42d237746d4b3e9a178494627745c3c56c6ea55d92ba50d026fc"
-dependencies = [
- "autocfg",
- "cfg-if",
- "concurrent-queue",
+ "futures-core",
  "futures-io",
- "futures-lite",
- "parking",
- "polling",
- "rustix",
- "slab",
- "windows-sys 0.61.2",
+ "once_cell",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -272,35 +228,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "async-net"
-version = "2.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b948000fad4873c1c9339d60f2623323a0cfd3816e5181033c6a5cb68b2accf7"
-dependencies = [
- "async-io",
- "blocking",
- "futures-lite",
-]
-
-[[package]]
-name = "async-process"
-version = "2.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d70bec07044e0c42fcd4189783da1f378c3664e63145570fe43599b76a7dfba"
-dependencies = [
- "async-channel",
- "async-io",
- "async-lock",
- "async-signal",
- "async-task",
- "blocking",
- "cfg-if",
- "event-listener",
- "futures-lite",
- "rustix",
-]
-
-[[package]]
 name = "async-scoped"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -310,30 +237,6 @@ dependencies = [
  "pin-project",
  "tokio",
 ]
-
-[[package]]
-name = "async-signal"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "779776577c3b472c39320a898d999b19e3d31f416bfb5818df71c2f50dc5b17b"
-dependencies = [
- "async-io",
- "async-lock",
- "atomic-waker",
- "cfg-if",
- "futures-core",
- "futures-io",
- "rustix",
- "signal-hook-registry",
- "slab",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "async-task"
-version = "4.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
 
 [[package]]
 name = "async_cell"
@@ -450,19 +353,6 @@ checksum = "b0f73270c90b44a606fe795a9343b4dcdde2ba004e100a2657480afc6c70dfd7"
 dependencies = [
  "hybrid-array",
  "zeroize",
-]
-
-[[package]]
-name = "blocking"
-version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a70e4329df6cb94385eed412ec92375c3cdd8a6e502493d1229b6414e4036dfa"
-dependencies = [
- "async-channel",
- "async-task",
- "futures-io",
- "futures-lite",
- "piper",
 ]
 
 [[package]]
@@ -1672,12 +1562,6 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
-
-[[package]]
-name = "hermit-abi"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hkdf"
@@ -3600,17 +3484,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "piper"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c835479a4443ded371d6c535cbfd8d31ad92c5d23ae9770a61bc155e4992a3c1"
-dependencies = [
- "atomic-waker",
- "fastrand",
- "futures-io",
-]
-
-[[package]]
 name = "pkcs1"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3667,20 +3540,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "polling"
-version = "3.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ef68681b8567f8908e84dbaf3e0ca8d6200671d9c4b6b791b6ced20341465bb"
-dependencies = [
- "cfg-if",
- "concurrent-queue",
- "hermit-abi",
- "pin-project-lite",
- "rustix",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4794,6 +4653,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-hook-tokio"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e513e435a8898a0002270f29d0a708b7879708fb5c4d00e46983ca2d2d378cf0"
+dependencies = [
+ "futures-core",
+ "libc",
+ "signal-hook",
+ "tokio",
+]
+
+[[package]]
 name = "signature"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4859,23 +4730,6 @@ name = "smawk"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
-
-[[package]]
-name = "smol"
-version = "2.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a33bd3e260892199c3ccfc487c88b2da2265080acb316cd920da72fdfd7c599f"
-dependencies = [
- "async-channel",
- "async-executor",
- "async-fs",
- "async-io",
- "async-lock",
- "async-net",
- "async-process",
- "blocking",
- "futures-lite",
-]
 
 [[package]]
 name = "socket2"
@@ -5026,7 +4880,7 @@ dependencies = [
 [[package]]
 name = "tachyon"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=03dc06b7f371b2816b2433167750fb5329a0ea05#03dc06b7f371b2816b2433167750fb5329a0ea05"
+source = "git+https://github.com/0xfe-project/tachyon?rev=d396e45cbb91a8430be3948dff66971b32bd8467#d396e45cbb91a8430be3948dff66971b32bd8467"
 dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
@@ -5038,7 +4892,7 @@ dependencies = [
 [[package]]
 name = "tachyon-core"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=03dc06b7f371b2816b2433167750fb5329a0ea05#03dc06b7f371b2816b2433167750fb5329a0ea05"
+source = "git+https://github.com/0xfe-project/tachyon?rev=d396e45cbb91a8430be3948dff66971b32bd8467#d396e45cbb91a8430be3948dff66971b32bd8467"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -5048,7 +4902,7 @@ dependencies = [
 [[package]]
 name = "tachyon-frontend"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=03dc06b7f371b2816b2433167750fb5329a0ea05#03dc06b7f371b2816b2433167750fb5329a0ea05"
+source = "git+https://github.com/0xfe-project/tachyon?rev=d396e45cbb91a8430be3948dff66971b32bd8467#d396e45cbb91a8430be3948dff66971b32bd8467"
 dependencies = [
  "rustc-hash",
  "tsrs_ast",
@@ -5061,7 +4915,7 @@ dependencies = [
 [[package]]
 name = "tachyon-regexp"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=03dc06b7f371b2816b2433167750fb5329a0ea05#03dc06b7f371b2816b2433167750fb5329a0ea05"
+source = "git+https://github.com/0xfe-project/tachyon?rev=d396e45cbb91a8430be3948dff66971b32bd8467#d396e45cbb91a8430be3948dff66971b32bd8467"
 
 [[package]]
 name = "tar"
@@ -5192,8 +5046,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "bytes",
+ "libc",
+ "mio",
  "pin-project-lite",
+ "socket2",
  "tokio-macros",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5205,6 +5063,31 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-util"
+version = "0.7.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-io",
+ "futures-sink",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -5443,21 +5326,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "trillium-smol"
-version = "0.7.1"
+name = "trillium-tokio"
+version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b68621dab7e98a786b0e595f8d4e3939843821961a893963e88e03ab4fbf1d95"
+checksum = "acb2ddeb93242a1af6f9f52dadaa9276e9992a1aad5685ed89648b48f74d3743"
 dependencies = [
- "async-executor",
- "async-global-executor",
- "async-io",
- "async-net",
- "async-signal",
- "async-task",
- "futures-lite",
+ "async-compat",
  "log",
  "signal-hook",
+ "signal-hook-tokio",
  "socket2",
+ "tokio",
+ "tokio-stream",
  "trillium",
  "trillium-http",
  "trillium-macros",
@@ -6340,21 +6220,22 @@ dependencies = [
  "serde_path_to_error",
  "sha1",
  "sha2 0.10.9",
- "smol",
  "socket2",
  "string_wizard",
  "tachyon",
+ "tachyon-frontend",
  "tar",
  "temporal_rs",
  "timezone_provider",
  "tokio",
+ "tokio-util",
  "toml",
  "tracing",
  "trillium",
  "trillium-client",
  "trillium-http",
  "trillium-rustls",
- "trillium-smol",
+ "trillium-tokio",
  "unicode-segmentation",
  "url",
  "webpki-roots",

@@ -20,7 +20,7 @@
 
 One binary that runs TypeScript, serves HTTP, installs packages, and executes WebAssembly.
 
-- **TypeScript and TSX run as they are.** oxc strips the types in-process. There is no build step. The result is cached in `node_modules/.xmas/compile`, so the next start skips it: see [runtime/docs/compile-cache.md](runtime/docs/compile-cache.md).
+- **TypeScript and TSX run as they are.** Tachyon strips types in-process. Custom JSX settings use OXC. There is no build step. The result is cached in `node_modules/.xmas/compile`, so the next start skips it: see [runtime/docs/compile-cache.md](runtime/docs/compile-cache.md).
 - **A real server.** `export default { fetch }` and `xmas serve`. Trillium speaks HTTP/1.1, one realm per worker thread, with SSE and WebSocket upgrade.
 - **WebAssembly.** The standard JS API (Module, Instance, Memory, Table, Global, streaming compile), backed by WNJR. `memory.buffer` is the wasm memory itself, not a copy.
 - **Sockets.** WinterTC `connect()` for TCP, plus a `UDPSocket`.
@@ -209,10 +209,10 @@ unpacked, and only a program it spawns or a library it loads is written out, one
 
 ## How it stays small
 
-- **No JS JIT.** The engine is [quickjs-oxide](https://github.com/0xfe-project/quickjs-oxide), a Rust QuickJS working cooperated with pocketjs team.
+- **No JS JIT.** The embedded [Tachyon](https://github.com/0xfe-project/tachyon) interpreter runs JavaScript.
 - **Zero C at build time.** TLS is rustls with a pure-Rust crypto provider. No OpenSSL, no libz, no system certificate store.
 - **Tested for system libraries.** A test fails the build if openssl, native-tls or libz-sys show up in the runtime's dependency tree.
-- **smol, not tokio.** The async runtime is smol everywhere, and tokio is not in the runtime's dependency tree today.
+- **Tokio.** Shared workers drive I/O. Each realm runs its JS callbacks on its own thread.
 
 ---
 
@@ -233,11 +233,11 @@ Dual-licensed under **Apache-2.0 OR GPL-3.0**. Choose Apache-2.0 for almost ever
 ## Thanks
 
 - [QuickJS](https://bellard.org/quickjs/) by Fabrice Bellard
-- [quickjs-oxide](https://github.com/0xfe-project/quickjs-oxide) PocketJS TEAM
+- [Tachyon](https://github.com/0xfe-project/tachyon)
 
 - [WNJR](https://github.com/0xfe-project/wnjr) WASM runtime.
 - [Trillium](https://trillium.rs/) the web engine.
-- [oxc](https://oxc-project.github.io/) the TS transpiler.
+- [oxc](https://oxc-project.github.io/) CommonJS analysis and configurable JSX transforms.
 
 and [txiki.js](https://github.com/saghul/txiki.js) for the idea that a small runtime is worth having.
 

@@ -1,4 +1,4 @@
-//! A work queue that runs jobs as tasks on smol's executor.
+//! A work queue that runs jobs as tasks on Tokio's executor.
 //!
 //! Resolving a dependency graph and installing its packages are the same shape: a job that
 //! discovers more jobs. So there is one queue, one task per job, and a job may queue more work
@@ -18,18 +18,26 @@ use std::sync::{Arc, Mutex};
 pub struct Pool {
     pending: Arc<AtomicUsize>,
     error: Arc<Mutex<Option<Report>>>,
-    done_tx: smol::channel::Sender<()>,
-    done_rx: Arc<smol::channel::Receiver<()>>,
+    done: Arc<tokio::sync::Notify>,
+}
+
+// A cancelled or panicking task must still release its pending count.
+struct Completion(Option<Pool>);
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        if let Some(pool) = self.0.take() {
+            pool.finish(Err(color_eyre::eyre::eyre!("package job did not finish")));
+        }
+    }
 }
 
 impl Pool {
     pub fn new() -> Self {
-        let (done_tx, done_rx) = smol::channel::bounded(1);
         Self {
             pending: Arc::new(AtomicUsize::new(0)),
             error: Arc::new(Mutex::new(None)),
-            done_tx,
-            done_rx: Arc::new(done_rx),
+            done: Arc::new(tokio::sync::Notify::new()),
         }
     }
 
@@ -51,12 +59,11 @@ impl Pool {
 
         self.pending.fetch_add(1, Ordering::SeqCst);
 
-        let pool = self.clone();
-        smol::spawn(async move {
-            let result = job(pool.clone()).await;
-            pool.finish(result);
-        })
-        .detach();
+        let mut guard = Completion(Some(self.clone()));
+        crate::host::io_runtime().spawn(async move {
+            let result = job(guard.0.as_ref().unwrap().clone()).await;
+            guard.0.take().unwrap().finish(result);
+        });
     }
 
     fn finish(&self, result: Result<()>) {
@@ -69,16 +76,14 @@ impl Pool {
 
         // The last job out is the one that wakes the driver; a wakeup already queued is enough.
         if self.pending.fetch_sub(1, Ordering::SeqCst) == 1 {
-            let _ = self.done_tx.try_send(());
+            self.done.notify_one();
         }
     }
 
     /// Wait until the queue is empty, then report the first failure.
     pub async fn run(self) -> Result<()> {
         while self.pending.load(Ordering::SeqCst) > 0 {
-            if self.done_rx.recv().await.is_err() {
-                break;
-            }
+            self.done.notified().await;
         }
 
         match self
@@ -128,7 +133,7 @@ mod tests {
             });
         }
 
-        smol::block_on(pool.run()).expect("the pool finishes");
+        crate::host::block_on(pool.run()).expect("the pool finishes");
         assert_eq!(ran.load(Ordering::SeqCst), 30);
     }
 
@@ -137,12 +142,12 @@ mod tests {
     fn the_first_failure_is_reported() {
         let pool = Pool::new();
         pool.spawn(|_| async move { Err(eyre!("the registry said no")) });
-        let error = smol::block_on(pool.run()).expect_err("the pool fails");
+        let error = crate::host::block_on(pool.run()).expect_err("the pool fails");
         assert!(error.to_string().contains("the registry said no"));
 
         let later: Result<()> = Ok(());
         let pool = Pool::new();
         pool.spawn(|_| async { later });
-        smol::block_on(pool.run()).expect("a pool with no failures is fine");
+        crate::host::block_on(pool.run()).expect("a pool with no failures is fine");
     }
 }

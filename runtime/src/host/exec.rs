@@ -15,6 +15,51 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::host::Env;
+use tokio::sync::mpsc;
+
+/// Multiple JS reads compete for one stream, rather than receiving copies.
+/// Only the reader holding the FIFO turn can register an mpsc waker. Dropping
+/// its future releases the turn; a cancelled read never consumes a chunk.
+pub struct PipeReader<T>(Arc<Pipe<T>>);
+
+struct Pipe<T> {
+    turn: tokio::sync::Mutex<()>,
+    // Held for a single poll only. PTY close must synchronously wake a writer
+    // blocked on a full queue, even while another task is waiting for input.
+    receiver: Mutex<mpsc::Receiver<T>>,
+}
+
+impl<T> Clone for PipeReader<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+pub(crate) fn pipe_channel<T>(capacity: usize) -> (mpsc::Sender<T>, PipeReader<T>) {
+    let (tx, rx) = mpsc::channel(capacity);
+    let reader = PipeReader(Arc::new(Pipe {
+        turn: tokio::sync::Mutex::new(()),
+        receiver: Mutex::new(rx),
+    }));
+    (tx, reader)
+}
+
+impl<T> PipeReader<T> {
+    pub async fn recv(&self) -> Result<T, ()> {
+        let _turn = self.0.turn.lock().await;
+        std::future::poll_fn(|cx| self.0.receiver.lock().unwrap().poll_recv(cx))
+            .await
+            .ok_or(())
+    }
+
+    pub fn close(&self) {
+        self.0.receiver.lock().unwrap().close();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.0.receiver.lock().unwrap().is_closed()
+    }
+}
 
 /// How long the watcher sleeps between checks. `Child::wait` would hold the child for as long as
 /// it runs, and holding it is exactly what would keep `kill` from taking the lock; so it polls a
@@ -96,13 +141,13 @@ pub struct Running {
     /// The child leads a process group of its own (on windows: is a shell whose tree `kill` ends),
     /// so `kill` can reach what it started.
     group: bool,
-    pub stdout: smol::channel::Receiver<Vec<u8>>,
-    pub stderr: smol::channel::Receiver<Vec<u8>>,
+    pub stdout: PipeReader<Vec<u8>>,
+    pub stderr: PipeReader<Vec<u8>>,
     /// Where to write the command's input. Dropping it closes the pipe, which is how a command
     /// that reads until end-of-file is told there is no more.
-    pub stdin: Option<smol::channel::Sender<Vec<u8>>>,
+    pub stdin: Option<mpsc::Sender<Vec<u8>>>,
     /// One JSON message: `{"code":0,"signal":null}`, sent once the child is gone.
-    pub status: smol::channel::Receiver<String>,
+    pub status: PipeReader<String>,
     /// The signal [`Running::signal`] ended the child with, 0 for none. Windows has no signals to
     /// read back off the exit status, so the status reports this one instead, as libuv does.
     #[cfg_attr(unix, allow(dead_code))]
@@ -303,9 +348,9 @@ fn launch(
     let mut child = start(recipe, cwd, env, stdio, group, options)?;
     let pid = child.id();
 
-    let (stdout_tx, stdout) = smol::channel::bounded(BACKLOG);
-    let (stderr_tx, stderr) = smol::channel::bounded(BACKLOG);
-    let (status_tx, status) = smol::channel::bounded(1);
+    let (stdout_tx, stdout) = pipe_channel(BACKLOG);
+    let (stderr_tx, stderr) = pipe_channel(BACKLOG);
+    let (status_tx, status) = pipe_channel(1);
 
     if stdio.stdout == StreamMode::Pipe {
         if let Some(pipe) = child.stdout.take() {
@@ -715,7 +760,7 @@ fn shell(command: &str, custom: Option<&std::path::Path>) -> Command {
 
 /// Read a pipe to its end on a thread of its own. Dropping the sender at the end is what tells JS
 /// the pipe closed, so there is no separate end-of-file message to send.
-fn pump(mut pipe: impl Read + Send + 'static, into: smol::channel::Sender<Vec<u8>>) {
+fn pump(mut pipe: impl Read + Send + 'static, into: mpsc::Sender<Vec<u8>>) {
     std::thread::spawn(move || {
         let mut buffer = vec![0u8; CHUNK];
         loop {
@@ -724,7 +769,7 @@ fn pump(mut pipe: impl Read + Send + 'static, into: smol::channel::Sender<Vec<u8
                 Ok(read) => {
                     // A full channel means JS is behind: waiting here is the backpressure the
                     // child feels, and it costs nothing on this thread.
-                    if smol::block_on(into.send(buffer[..read].to_vec())).is_err() {
+                    if into.blocking_send(buffer[..read].to_vec()).is_err() {
                         return;
                     }
                 }
@@ -736,10 +781,10 @@ fn pump(mut pipe: impl Read + Send + 'static, into: smol::channel::Sender<Vec<u8
 }
 
 /// Take what JS writes and put it in the command's input.
-fn feed(mut pipe: std::process::ChildStdin) -> smol::channel::Sender<Vec<u8>> {
-    let (into, from) = smol::channel::bounded::<Vec<u8>>(BACKLOG);
+fn feed(mut pipe: std::process::ChildStdin) -> mpsc::Sender<Vec<u8>> {
+    let (into, mut from) = mpsc::channel::<Vec<u8>>(BACKLOG);
     std::thread::spawn(move || {
-        while let Ok(bytes) = smol::block_on(from.recv()) {
+        while let Some(bytes) = from.blocking_recv() {
             if pipe.write_all(&bytes).is_err() {
                 return;
             }
@@ -751,7 +796,7 @@ fn feed(mut pipe: std::process::ChildStdin) -> smol::channel::Sender<Vec<u8>> {
 }
 
 /// Poll the child until it is gone, then say how it went.
-fn watch(child: Arc<Mutex<Child>>, signaled: Arc<AtomicI32>, into: smol::channel::Sender<String>) {
+fn watch(child: Arc<Mutex<Child>>, signaled: Arc<AtomicI32>, into: mpsc::Sender<String>) {
     std::thread::spawn(move || loop {
         let status = {
             let mut child = match child.lock() {
@@ -768,7 +813,7 @@ fn watch(child: Arc<Mutex<Child>>, signaled: Arc<AtomicI32>, into: smol::channel
                 Err(_) => return,
             }
         };
-        let _ = into.send_blocking(describe(status, signaled.load(Ordering::SeqCst)));
+        let _ = into.blocking_send(describe(status, signaled.load(Ordering::SeqCst)));
         return;
     });
 }
@@ -825,5 +870,34 @@ pub fn clear_stdio_inheritance() {
                 SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pipe_tests {
+    use super::pipe_channel;
+    use futures_lite::future::{block_on, poll_once};
+
+    #[test]
+    fn cancelled_read_releases_next_reader_and_close_releases_writer() {
+        block_on(async {
+            let (tx, first) = pipe_channel(1);
+            let second = first.clone();
+            let mut waiting = Box::pin(first.recv());
+            let mut next = Box::pin(second.recv());
+            assert!(poll_once(&mut waiting).await.is_none());
+            assert!(poll_once(&mut next).await.is_none());
+            drop(waiting);
+            tx.send(1).await.unwrap();
+            assert_eq!(next.await, Ok(1));
+
+            tx.send(2).await.unwrap();
+            let mut blocked = Box::pin(tx.send(3));
+            assert!(poll_once(&mut blocked).await.is_none());
+            first.close();
+            assert_eq!(blocked.await.unwrap_err().0, 3);
+            assert_eq!(second.recv().await, Ok(2));
+            assert_eq!(second.recv().await, Err(()));
+        });
     }
 }

@@ -1,7 +1,7 @@
 //! xmas:image – Bun.Image-compatible API: decode, resize, encode JPEG/WebP/PNG.
 //!
 //! Host functions pass binary bytes directly through ArrayBuffer/TypedArray (zero base64) and run
-//! decode/resize/encode on `smol::unblock` so large images neither stall the realm nor inflate the
+//! decode/resize/encode on `crate::host::unblock` so large images neither stall the realm nor inflate the
 //! JS heap:
 //!   __image_metadata(bytes) → JSON "{width:N,height:N}" (header-only dimension read)
 //!   __image_encode(bytes, resizes, format, quality) → Promise<ArrayBuffer>
@@ -152,14 +152,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 let job = pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                     settle(context, capability, reply);
                 }));
-                smol::spawn(async move {
-                    let reply = smol::unblock(move || {
+                crate::host::io_runtime().spawn(async move {
+                    let reply = crate::host::unblock(move || {
                         process_image(&source, &resizes, &format, quality).map(Payload::Bytes)
                     })
                     .await;
                     job.finish(reply);
-                })
-                .detach();
+                });
                 Ok(Value::Object(promise))
             },
         )

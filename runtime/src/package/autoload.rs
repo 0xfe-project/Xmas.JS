@@ -42,7 +42,7 @@ pub fn install_package(root: &Path, name: &str) -> Result<()> {
 
 fn install_here(name: &str) -> Result<()> {
     init_storage()?;
-    let response = smol::block_on(fetch_package(name))?;
+    let response = crate::host::block_on(fetch_package(name))?;
     let latest = response
         .dist_tags
         .get("latest")
@@ -56,7 +56,7 @@ fn install_here(name: &str) -> Result<()> {
     };
 
     let mut graph = load_graph_from_lockfile();
-    smol::block_on(graph.append(std::iter::once(spec.clone()), true))?;
+    crate::host::block_on(graph.append(std::iter::once(spec.clone()), true))?;
     let trees = graph.build_trees(std::slice::from_ref(&spec))?;
     let plan = Plan::new(
         trees
@@ -65,7 +65,7 @@ fn install_here(name: &str) -> Result<()> {
             .collect(),
     );
 
-    smol::block_on(execute_plan(plan.clone()))?;
+    crate::host::block_on(execute_plan(plan.clone()))?;
     // A package of the workspace is not in the registry, so an import of one never reaches here;
     // the links are re-checked anyway, because the install that just ran into a project whose
     // node_modules was missing is the moment they are missing too.

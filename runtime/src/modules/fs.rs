@@ -113,7 +113,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String, recursive: bool, mode: f64| {
                     start(scope, &pending, async move {
                         let target = path.clone();
-                        smol::unblock(move || mkdir_checked(&target, recursive, mode))
+                        crate::host::unblock(move || mkdir_checked(&target, recursive, mode))
                             .await
                             .map(|()| Payload::Bytes(Vec::new()))
                             .map_err(|error| describe_path(&error, "mkdir", &path))
@@ -331,7 +331,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             .await
                             .map_err(|error| describe_path(&error, "stat", &path))?;
                         #[cfg(windows)]
-                        let id = smol::unblock(move || windows_path_id(&path, true)).await;
+                        let id = crate::host::unblock(move || windows_path_id(&path, true)).await;
                         #[cfg(not(windows))]
                         let id = None;
                         Ok(Payload::Text(stat_json_with_id(&meta, id)))
@@ -358,7 +358,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             .await
                             .map_err(|error| describe_path(&error, "lstat", &path))?;
                         #[cfg(windows)]
-                        let id = smol::unblock(move || windows_path_id(&path, false)).await;
+                        let id = crate::host::unblock(move || windows_path_id(&path, false)).await;
                         #[cfg(not(windows))]
                         let id = None;
                         Ok(Payload::Text(stat_json_with_id(&meta, id)))
@@ -378,7 +378,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 2,
                 move |scope: &mut Scope<'_>, path: String, mode: u32| {
                     start(scope, &pending, async move {
-                        smol::unblock(move || access_check(&path, mode))
+                        crate::host::unblock(move || access_check(&path, mode))
                             .await
                             .map(|()| Payload::Bytes(Vec::new()))
                     })

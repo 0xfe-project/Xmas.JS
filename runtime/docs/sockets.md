@@ -83,7 +83,7 @@ whatever it still sends stays readable. socket.close() shuts both directions dow
 and resolves closed. Reaching the end of the readable side resolves closed as
 well, so a script waiting on closed hears about a peer that hung up.
 
-Name resolution is smol's, on a blocking thread, and every address the name
+Name resolution is Tokio's, on a blocking thread, and every address the name
 resolves to is tried in turn until one connects (or, for listen(), binds). That
 is why there is no dns module underneath: one call to connect is the whole story.
 

@@ -134,7 +134,7 @@ async fn download_package(dep: Dependency) -> Result<()> {
         .acquire()
         .await
         .expect("static semaphore stays open");
-    smol::unblock(move || -> Result<()> {
+    crate::host::unblock(move || -> Result<()> {
         let mut archive = Archive::new(GzDecoder::new(&tarball[..]));
         archive
             .unpack(&unpacked)
@@ -284,7 +284,7 @@ pub async fn install_package(prefix: &[CompactString], dep: &Dependency) -> Resu
         .acquire()
         .await
         .expect("static semaphore stays open");
-    smol::unblock(move || -> Result<()> {
+    crate::host::unblock(move || -> Result<()> {
         place_dir(&src, &dst)?;
         File::create(dst.join(&marker)).map_err(|e| eyre!("marking {}: {e}", dst.display()))?;
         Ok(())

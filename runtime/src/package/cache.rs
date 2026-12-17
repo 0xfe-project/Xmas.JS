@@ -47,6 +47,31 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    #[test]
+    fn a_cancelled_loader_can_be_retried_without_evicting_other_keys() {
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        let cache = Cache::new(|key: u8| {
+            Box::pin(async move {
+                let attempt = ATTEMPTS.fetch_add(1, Ordering::SeqCst);
+                if attempt == 0 {
+                    std::future::pending::<()>().await;
+                }
+                key
+            })
+        });
+        crate::host::block_on(async {
+            tokio::select! {
+                biased;
+                _ = cache.get(1) => panic!("the first loader should not complete"),
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(cache.get(2).await, 2);
+            assert_eq!(cache.get(1).await, 1);
+            assert_eq!(cache.get(2).await, 2);
+            assert_eq!(ATTEMPTS.load(Ordering::SeqCst), 3);
+        });
+    }
+
     /// Twenty tasks ask for the same key at the same time: one loader call, twenty answers.
     #[test]
     fn a_miss_is_filled_once_for_everyone_waiting() {
@@ -55,21 +80,21 @@ mod tests {
         let cache = Arc::new(Cache::new(|_key: String| {
             Box::pin(async move {
                 CALLS.fetch_add(1, Ordering::SeqCst);
-                smol::Timer::after(Duration::from_millis(50)).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
                 7usize
             })
         }));
 
-        smol::block_on(async {
+        crate::host::block_on(async {
             let mut tasks = vec![];
             for _ in 0..20 {
                 let cache = Arc::clone(&cache);
-                tasks.push(smol::spawn(
+                tasks.push(crate::host::io_runtime().spawn(
                     async move { cache.get("key".to_string()).await },
                 ));
             }
             for task in tasks {
-                assert_eq!(task.await, 7);
+                assert_eq!(task.await.unwrap(), 7);
             }
         });
 

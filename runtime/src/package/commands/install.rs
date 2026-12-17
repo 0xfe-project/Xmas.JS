@@ -55,7 +55,7 @@ pub fn prepare_plan(args: &Options, package: &PackageMetadata) -> Result<Plan> {
     }
 
     if !args.immutable {
-        smol::block_on(graph.append(all.clone().into_iter(), true))?;
+        crate::host::block_on(graph.append(all.clone().into_iter(), true))?;
         write_json("xmas.lock", Lockfile::new(graph.clone()))?;
     }
 
@@ -248,7 +248,7 @@ pub fn install(args: &Options) -> Result<()> {
     if workspaces.is_empty() && matches!(verify_installation(&package, &plan), Ok(true)) {
         log_verbose("Packages already installed")
     } else {
-        smol::block_on(execute_plan(plan.clone()))?;
+        crate::host::block_on(execute_plan(plan.clone()))?;
 
         finish_progress();
         PROGRESS_BAR.suspend(|| {

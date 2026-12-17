@@ -43,8 +43,8 @@ mod imp {
         pub pid: u32,
         shared: Arc<SharedFds>,
         child: Arc<Mutex<Child>>,
-        pub output: smol::channel::Receiver<Vec<u8>>,
-        pub exited: smol::channel::Receiver<PtyExit>,
+        pub output: crate::host::exec::PipeReader<Vec<u8>>,
+        pub exited: crate::host::exec::PipeReader<PtyExit>,
     }
 
     impl Pty {
@@ -219,8 +219,8 @@ mod imp {
                 master: Mutex::new(Some(master_fd)),
                 wake_write: Mutex::new(Some(wake[1])),
             });
-            let (out_tx, output) = smol::channel::bounded(BACKLOG);
-            let (exit_tx, exited) = smol::channel::bounded(1);
+            let (out_tx, output) = crate::host::exec::pipe_channel(BACKLOG);
+            let (exit_tx, exited) = crate::host::exec::pipe_channel(1);
 
             let drained = Arc::new((Mutex::new(false), Condvar::new()));
             let closed_flag = Arc::new(AtomicBool::new(false));
@@ -260,7 +260,7 @@ mod imp {
                                 libc::read(master_fd, buf.as_mut_ptr().cast(), buf.len())
                             };
                             if n > 0 {
-                                if smol::block_on(out_tx.send(buf[..n as usize].to_vec())).is_err() {
+                                if out_tx.blocking_send(buf[..n as usize].to_vec()).is_err() {
                                     break;
                                 }
                             } else if n == 0 {
@@ -346,7 +346,7 @@ mod imp {
                         }
                     }
 
-                    let _ = exit_tx.send_blocking(PtyExit {
+                    let _ = exit_tx.blocking_send(PtyExit {
                         code: status.code(),
                         signal: status.signal(),
                     });
@@ -723,8 +723,8 @@ mod imp {
     pub struct Pty {
         pub pid: u32,
         shared: Arc<SharedHandles>,
-        pub output: smol::channel::Receiver<Vec<u8>>,
-        pub exited: smol::channel::Receiver<PtyExit>,
+        pub output: crate::host::exec::PipeReader<Vec<u8>>,
+        pub exited: crate::host::exec::PipeReader<PtyExit>,
     }
 
     fn to_wide_null(text: &str) -> Vec<u16> {
@@ -977,8 +977,8 @@ mod imp {
                 closed: AtomicBool::new(false),
             });
 
-            let (out_tx, output) = smol::channel::bounded(BACKLOG);
-            let (exit_tx, exited) = smol::channel::bounded(1);
+            let (out_tx, output) = crate::host::exec::pipe_channel(BACKLOG);
+            let (exit_tx, exited) = crate::host::exec::pipe_channel(1);
             let drained = Arc::new((Mutex::new(false), Condvar::new()));
 
             {
@@ -995,7 +995,7 @@ mod imp {
                                 let drop_tx = if shared.closed.load(Ordering::Acquire) {
                                     true
                                 } else if let Some(tx) = out_tx.as_ref() {
-                                    smol::block_on(tx.send(buf[..n].to_vec())).is_err()
+                                    tx.blocking_send(buf[..n].to_vec()).is_err()
                                 } else {
                                     false
                                 };
@@ -1053,7 +1053,7 @@ mod imp {
                     let job = shared.job.lock().ok().and_then(|mut g| g.take());
                     drop(job);
 
-                    let _ = exit_tx.send_blocking(PtyExit {
+                    let _ = exit_tx.blocking_send(PtyExit {
                         code: has_code.then_some(exit_code as i32),
                         signal: None,
                     });
@@ -1138,8 +1138,8 @@ mod imp {
 
     pub struct Pty {
         pub pid: u32,
-        pub output: smol::channel::Receiver<Vec<u8>>,
-        pub exited: smol::channel::Receiver<PtyExit>,
+        pub output: crate::host::exec::PipeReader<Vec<u8>>,
+        pub exited: crate::host::exec::PipeReader<PtyExit>,
     }
 
     impl Pty {

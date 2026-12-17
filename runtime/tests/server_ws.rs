@@ -312,7 +312,7 @@ fn run_client_script(script: &str) -> String {
     let promise = harness
         .eval(script)
         .unwrap_or_else(|e| panic!("eval failed: {e}"));
-    smol::block_on(harness.settle(promise)).expect("script settled");
+    futures_lite::future::block_on(harness.settle(promise)).expect("script settled");
     harness.expect_text("globalThis.__result")
 }
 

@@ -1,24 +1,9 @@
 # The HTTP server
 
-Trillium parses the bytes and the worker owns the thread. A worker is one listener, one
-single-threaded executor, one realm, and every connection it accepts is served on the thread the
-realm lives on.
-
-## Why not trillium_smol::config().run()
-
-That path works, and it is what the probe used for its first numbers, but it hands each accepted
-connection to "the runtime's spawn". Outside a Linux reuseport worker that is the multi-threaded
-global executor, and a connection future there can migrate between threads. A realm cannot follow
-it: the engine is an Rc with a single-threaded core behind it, and a handler that runs on the wrong
-thread is a crash or a corrupt heap, not an error you can catch.
-
-So the accept loop is ours: one SO_REUSEPORT listener per worker, every connection carried by that
-worker's `LocalExecutor`, and `HttpContext::run` (whose handler future has no Send bound) called
-on the same thread. The realm and the connections it serves never leave the thread they were
-created on, and no request pays for a thread hop.
-
-What trillium still gives us, unchanged: the request head parser, chunked request bodies, keep-alive,
-pipelining, trailers, 100-continue, graceful close, and the 400 it sends for a head that is not HTTP.
+Trillium's Tokio adapter accepts connections on a prebound listener. Its handler
+forwards a connection over a bounded queue and awaits a oneshot response. Upgrades
+use the same queue. A realm polls requests on its own LocalSet; JS objects and
+callbacks never move to the I/O workers. Dropping the dispatcher signals shutdown.
 
 ## Serving a module
 
@@ -274,8 +259,6 @@ there, but the kernel does not distribute connections the way Linux does.
 - Backpressure is one chunk deep at a time: the JS side waits for each chunk to be taken before it
   reads the next one. A handler that produces faster than the wire can take it is slowed down, but
   the chunk it already handed over is not split.
-- No TLS listener. The acceptor slot is there (`smol::net::TcpStream` in, `SmolTransport` out),
-  but a certificate story is not.
 - No HTTP/2: trillium-http has it, the accept loop speaks h1 only.
 - No graceful drain. Stopping the server drops the connections in flight instead of finishing them.
 - One address per hosted server (a `xmas serve` entry cannot open a second listener with

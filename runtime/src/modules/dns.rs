@@ -1,6 +1,6 @@
 //! node:dns: names to addresses, over the platform resolver.
 //!
-//! getaddrinfo blocks and std has no async form of it, so the call runs on smol's pool and the answer
+//! getaddrinfo blocks and std has no async form of it, so the call runs on Tokio's pool and the answer
 //! comes back through the pending channel like every other host call in this runtime.
 //!
 //! One host function, not five: it returns every address the resolver found, with its family, and
@@ -38,7 +38,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             2,
             move |scope: &mut Scope<'_>, hostname: String, family: i32| {
                 start(scope, &pending, async move {
-                    let answer = smol::unblock(move || resolve(&hostname, family.clamp(0, 6) as u8)).await?;
+                    let answer = crate::host::unblock(move || resolve(&hostname, family.clamp(0, 6) as u8)).await?;
                     Ok(Payload::Text(answer))
                 })
             },
@@ -123,7 +123,7 @@ enum AddressFamily {
 }
 
 /// The promise plumbing every host call in this runtime uses: park the settlement closure, run the
-/// work on smol's pool, settle where the realm lives.
+/// work on Tokio's pool, settle where the realm lives.
 fn start<F>(scope: &mut Scope<'_>, pending: &Pending, job: F) -> Result<Value, RuntimeError>
 where
     F: Future<Output = Reply> + Send + 'static,
@@ -131,7 +131,7 @@ where
     let capability = scope.new_promise()?;
     let promise = capability.promise.clone();
     let parked = park(pending, capability);
-    smol::spawn(async move { parked.finish(job.await) }).detach();
+    crate::host::io_runtime().spawn(async move { parked.finish(job.await) });
     Ok(Value::Object(promise))
 }
 

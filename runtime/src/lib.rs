@@ -21,3 +21,15 @@ pub mod resolve;
 pub mod stubs;
 pub mod testkit;
 pub mod testrun;
+
+/// Rolldown owns its runtime. Keep its synchronous entry off an embedding runtime.
+#[cfg(feature = "compile")]
+pub fn run_bundle(options: &bundle::Options) -> Result<bundle::Output, String> {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return bundle::bundle(options);
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| bundle::bundle(options)).join()
+            .map_err(|_| "bundle worker panicked".to_owned())?
+    })
+}

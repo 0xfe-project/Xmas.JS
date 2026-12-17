@@ -127,3 +127,18 @@ pub(crate) fn io_runtime() -> &'static tokio::runtime::Runtime {
     });
     &IO
 }
+
+/// Poll a local future while shared workers drive I/O. Unlike Runtime::block_on,
+/// this does not start a nested runtime inside an embedding application's runtime.
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    let _entered = io_runtime().enter();
+    futures_lite::future::block_on(future)
+}
+
+pub(crate) async fn unblock<F, T>(work: F) -> T
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    io_runtime().spawn_blocking(work).await.expect("blocking host task failed")
+}
