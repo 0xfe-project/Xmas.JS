@@ -45,11 +45,11 @@ pub(crate) fn pipe_channel<T>(capacity: usize) -> (mpsc::Sender<T>, PipeReader<T
 }
 
 impl<T> PipeReader<T> {
-    pub async fn recv(&self) -> Result<T, ()> {
+    pub async fn recv(&self) -> Result<T, std::sync::mpsc::RecvError> {
         let _turn = self.0.turn.lock().await;
         std::future::poll_fn(|cx| self.0.receiver.lock().unwrap().poll_recv(cx))
             .await
-            .ok_or(())
+            .ok_or(std::sync::mpsc::RecvError)
     }
 
     pub fn close(&self) {
@@ -897,7 +897,7 @@ mod pipe_tests {
             first.close();
             assert_eq!(blocked.await.unwrap_err().0, 3);
             assert_eq!(second.recv().await, Ok(2));
-            assert_eq!(second.recv().await, Err(()));
+            assert_eq!(second.recv().await, Err(std::sync::mpsc::RecvError));
         });
     }
 }

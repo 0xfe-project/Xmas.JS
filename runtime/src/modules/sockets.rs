@@ -1587,7 +1587,6 @@ async fn open_datagram(
     let address = tokio::net::lookup_host((remote_host, remote_port))
         .await
         .map_err(|error| format!("{remote_host}: {error}"))?
-        .into_iter()
         .next()
         .ok_or_else(|| format!("{remote_host}: did not resolve to anything"))?;
 

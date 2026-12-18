@@ -304,7 +304,7 @@ impl Pending {
     /// The same, for the blocking loop. Waiting on a channel that has a message already
     /// queued returns immediately, so a result that landed during the last slice is not missed.
     pub fn wait_blocking(&self) {
-        let _ = futures_lite::future::block_on(self.wait());
+        futures_lite::future::block_on(self.wait());
     }
 
     /// How many things are still not done (started but the result has not come back, or it has come back but has not been settled).
