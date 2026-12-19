@@ -10,7 +10,7 @@
 
 use std::io::ErrorKind;
 
-use quickjs_oxide::engine::api::core::{JsString, Scope, Value};
+use tachyon::engine::api::core::{JsString, Scope, Value};
 
 use crate::driver::Driver;
 

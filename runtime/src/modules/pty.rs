@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::exec::environment;

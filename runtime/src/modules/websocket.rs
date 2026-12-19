@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Context, FromJs, JsString, NativeErrorKind, PropertyKey, RuntimeError, Scope, Value,
 };
 

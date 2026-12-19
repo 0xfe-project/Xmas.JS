@@ -1,6 +1,6 @@
 //! `import.meta`, answered by the engine from values the loader hands it.
 //!
-//! quickjs-oxide builds a module's `import.meta` from the properties the loader returns with the
+//! tachyon builds a module's `import.meta` from the properties the loader returns with the
 //! source (`ModuleSource::Source { import_meta, .. }`): a plain object with no prototype, made the
 //! first time the module reads it. This layer works out what goes on that object. Nothing is
 //! written into the source, so a plain JavaScript file reaches the engine byte for byte as it was

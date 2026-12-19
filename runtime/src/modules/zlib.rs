@@ -10,7 +10,7 @@
 //! - LLRT's define_sync_function and define_cb_function macros became two host
 //!   functions: __zlib_run returns the buffer, __zlib_start returns a promise
 //!   that settles through host::pending, and the callback style is JS.
-//! - Compression runs on smol's blocking pool, so a large gzip does not stall
+//! - Compression runs on Tokio's blocking pool, so a large gzip does not stall
 //!   the realm; LLRT ran it inline on the JS thread.
 
 use std::io::{Cursor, Read};
@@ -19,7 +19,7 @@ use flate2::Compression;
 use flate2::read::{
     DeflateDecoder, DeflateEncoder, GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder,
 };
-use quickjs_oxide::engine::api::core::{Scope, Value};
+use tachyon::engine::api::core::{Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::pending::{self, Pending};
@@ -231,7 +231,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let source = bytes::take(scope, &data)?;
                     pending::start(scope, &pending, async move {
                         // The blocking pool, so a slow gzip does not hold the realm.
-                        let outcome = smol::unblock(move || run(parsed, &source, level, max)).await;
+                        let outcome = crate::host::unblock(move || run(parsed, &source, level, max)).await;
                         outcome.map(crate::host::Payload::Bytes)
                     })
                 },

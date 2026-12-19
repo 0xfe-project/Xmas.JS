@@ -16,7 +16,7 @@ use std::{
     path::{Component, MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf},
 };
 
-use quickjs_oxide::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::quote;

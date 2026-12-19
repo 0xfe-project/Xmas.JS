@@ -23,13 +23,13 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use quickjs_oxide::engine::api::core::{CallableRef, Context, JsString, Value};
+use tachyon::engine::api::core::{CallableRef, Context, JsString, Value};
 
 /// One realm's end: the signals that arrived and have not been emitted yet, and how to wake its loop.
 struct Inbox {
     id: u64,
     queue: Mutex<Vec<i32>>,
-    wake: smol::channel::Sender<()>,
+    wake: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 impl Inbox {
@@ -37,7 +37,7 @@ impl Inbox {
         if let Ok(mut queue) = self.queue.lock() {
             queue.push(signal);
         }
-        let _ = self.wake.try_send(());
+        let _ = self.wake.send(());
     }
 }
 
@@ -93,7 +93,7 @@ struct Inner {
 }
 
 impl Signals {
-    pub fn new(wake: smol::channel::Sender<()>) -> Self {
+    pub fn new(wake: tokio::sync::mpsc::UnboundedSender<()>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Signals(Rc::new(Inner {
             inbox: Arc::new(Inbox {

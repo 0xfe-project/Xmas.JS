@@ -4,7 +4,7 @@
 use xmas_runtime::testkit::{Harness, number_of, text_of};
 
 fn idle(h: &mut Harness) {
-    smol::block_on(async { h.driver().run_until_idle().await }).unwrap();
+    xmas_runtime::host::block_on(async { h.driver().run_until_idle().await }).unwrap();
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn timers_module_by_name() {
         )
         .unwrap();
     let value = h.call(&namespace, "test", &[]).unwrap();
-    let settled = smol::block_on(h.settle(value)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
     assert_eq!(text_of(&settled), Some("timeout".to_string()));
 }
 
@@ -146,7 +146,7 @@ fn timers_promises_module_by_name() {
         )
         .unwrap();
     let value = h.call(&namespace, "test", &[]).unwrap();
-    let settled = smol::block_on(h.settle(value)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
     assert_eq!(text_of(&settled), Some("later".to_string()));
 }
 
@@ -1268,7 +1268,7 @@ fn promisify_and_callbackify_turn_callbacks_around() {
     h.eval("globalThis.readishAsync = util.promisify(readish)")
         .unwrap();
     let value = h.eval("readishAsync(21)").unwrap();
-    let settled = smol::block_on(h.settle(value)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
     assert_eq!(number_of(&settled), Some(42.0));
 
     h.eval("globalThis.writeish = async (value) => value + 1")
@@ -1278,13 +1278,13 @@ fn promisify_and_callbackify_turn_callbacks_around() {
     let value = h
         .eval("new Promise((resolve) => writeishCb(41, (error, value) => resolve(error ? 'error' : value)))")
         .unwrap();
-    let settled = smol::block_on(h.settle(value)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
     assert_eq!(number_of(&settled), Some(42.0));
 
     h.eval("globalThis.failing = (callback) => callback(new Error('nope'))")
         .unwrap();
     let value = h.eval("util.promisify(failing)()").unwrap();
-    assert!(smol::block_on(h.settle(value)).is_err());
+    assert!(xmas_runtime::host::block_on(h.settle(value)).is_err());
 }
 
 #[test]
@@ -1382,13 +1382,13 @@ fn assert_throws_and_rejects() {
     let value = h
         .eval("assert.rejects(Promise.reject(new Error('no')), /no/)")
         .unwrap();
-    assert!(smol::block_on(h.settle(value)).is_ok());
+    assert!(xmas_runtime::host::block_on(h.settle(value)).is_ok());
     let value = h.eval("assert.rejects(Promise.resolve())").unwrap();
-    assert!(smol::block_on(h.settle(value)).is_err());
+    assert!(xmas_runtime::host::block_on(h.settle(value)).is_err());
     let value = h
         .eval("assert.rejects(Promise.reject(new Error('no')), TypeError)")
         .unwrap();
-    assert!(smol::block_on(h.settle(value)).is_err());
+    assert!(xmas_runtime::host::block_on(h.settle(value)).is_err());
     assert_eq!(
         h.expect_text("new assert.AssertionError({ message: 'm' }).name"),
         "AssertionError"
@@ -1411,13 +1411,13 @@ fn assert_is_a_module_too() {
 
 // ---------- string_decoder ----------
 
-fn is_true(value: &quickjs_oxide::engine::api::core::Value) -> bool {
-    matches!(value, quickjs_oxide::engine::api::core::Value::Bool(true))
+fn is_true(value: &tachyon::engine::api::core::Value) -> bool {
+    matches!(value, tachyon::engine::api::core::Value::Bool(true))
 }
 
 fn text_at(
     harness: &mut Harness,
-    namespace: &quickjs_oxide::engine::api::core::Value,
+    namespace: &tachyon::engine::api::core::Value,
     name: &str,
 ) -> String {
     let value = harness.property(namespace, name).unwrap();
@@ -1641,7 +1641,7 @@ fn zlib_callback_form_runs_off_the_realm_thread() {
         )
         .unwrap();
     let promise = h.call(&ns, "same", &[]).unwrap();
-    let settled = smol::block_on(h.settle(promise)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&settled).as_deref(), Some("async payload"));
 }
 
@@ -1715,7 +1715,7 @@ fn perf_hooks_observer_sees_buffered_marks() {
         )
         .unwrap();
     let promise = h.call(&ns, "watch", &[]).unwrap();
-    let settled = smol::block_on(h.settle(promise)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&settled).as_deref(), Some("early"));
 }
 

@@ -27,7 +27,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 

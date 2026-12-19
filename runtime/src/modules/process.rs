@@ -10,8 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::io::{ErrorKind, Read};
 use std::rc::Rc;
 
-use futures_lite::future;
-use quickjs_oxide::engine::api::core::{Js, JsString, RuntimeError, Scope, Stream, Value};
+use tachyon::engine::api::core::{Js, JsString, RuntimeError, Scope, Stream, Value};
 
 use crate::driver::Driver;
 use crate::host::env::Env;
@@ -26,16 +25,16 @@ const STDIN_BACKLOG: usize = 8;
 /// Lazily spawned OS stdin reader and cancellation handle for the current parked read.
 #[derive(Default)]
 struct StdinState {
-    rx: RefCell<Option<smol::channel::Receiver<Vec<u8>>>>,
-    cancel: RefCell<Option<smol::channel::Sender<()>>>,
+    rx: RefCell<Option<crate::host::exec::PipeReader<Vec<u8>>>>,
+    cancel: RefCell<Option<tokio::sync::mpsc::Sender<()>>>,
 }
 
 impl StdinState {
-    fn receiver(&self) -> smol::channel::Receiver<Vec<u8>> {
+    fn receiver(&self) -> crate::host::exec::PipeReader<Vec<u8>> {
         if let Some(rx) = self.rx.borrow().as_ref() {
             return rx.clone();
         }
-        let (tx, rx) = smol::channel::bounded::<Vec<u8>>(STDIN_BACKLOG);
+        let (tx, rx) = crate::host::exec::pipe_channel::<Vec<u8>>(STDIN_BACKLOG);
         std::thread::spawn(move || {
             let mut stdin = std::io::stdin();
             let mut buf = vec![0u8; STDIN_CHUNK];
@@ -43,7 +42,7 @@ impl StdinState {
                 match stdin.read(&mut buf) {
                     Ok(0) => return,
                     Ok(n) => {
-                        if smol::block_on(tx.send(buf[..n].to_vec())).is_err() {
+                        if tx.blocking_send(buf[..n].to_vec()).is_err() {
                             return;
                         }
                     }
@@ -223,24 +222,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 0,
                 move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
                     let rx = stdin_state.receiver();
-                    let (cancel_tx, cancel_rx) = smol::channel::bounded::<()>(1);
+                    let (cancel_tx, mut cancel_rx) = tokio::sync::mpsc::channel::<()>(1);
                     if let Some(prev) = stdin_state.cancel.borrow_mut().replace(cancel_tx) {
                         let _ = prev.try_send(());
                     }
                     pending::start(scope, &pending, async move {
-                        future::or(
-                            async move {
-                                match rx.recv().await {
-                                    Ok(bytes) => Ok(Payload::Bytes(bytes)),
-                                    Err(_) => Ok(Payload::Text("eof".to_string())),
-                                }
+                        tokio::select! {
+                            biased;
+                            _ = cancel_rx.recv() => Ok(Payload::Text("paused".to_string())),
+                            result = rx.recv() => match result {
+                                Ok(bytes) => Ok(Payload::Bytes(bytes)),
+                                Err(_) => Ok(Payload::Text("eof".to_string())),
                             },
-                            async move {
-                                let _ = cancel_rx.recv().await;
-                                Ok(Payload::Text("paused".to_string()))
-                            },
-                        )
-                        .await
+                        }
                     })
                 },
             )

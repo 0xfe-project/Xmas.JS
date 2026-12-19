@@ -22,7 +22,7 @@ use rusqlite::{
     Connection, OpenFlags, params_from_iter,
     types::{Value as Sql, ValueRef},
 };
-use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{JsString, RuntimeError, Scope, Value};
 use serde_json::{Map, Number, Value as Json};
 
 use crate::driver::Driver;

@@ -635,7 +635,7 @@ fn cmd_bundle(args: BundleArgs) -> anyhow::Result<()> {
         assets: args.asset,
     };
     let started = std::time::Instant::now();
-    let output = match bundle::bundle(&options) {
+    let output = match xmas_runtime::run_bundle(&options) {
         Ok(output) => output,
         Err(message) => {
             eprintln!("{message}");

@@ -12,11 +12,11 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::Value;
+use tachyon::engine::api::core::Value;
 
 use crate::driver::Driver;
-use crate::host::{Host, Loader};
 use crate::host::Server;
+use crate::host::{Host, Loader};
 use crate::modules::server::serve;
 
 /// Serve the module at path on addr, with one realm per worker.
@@ -60,12 +60,18 @@ pub fn run_file_with_preloads_exit(
     script_args: Option<&[String]>,
 ) -> Result<i32, String> {
     // The compile cache lives by the entry, not by whichever preload happens to load first.
-    crate::compile_cache::set_entry(&crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+    crate::compile_cache::set_entry(
+        &crate::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+    );
     let host = Host::new();
     if let Some(args) = script_args {
         let exe = std::env::current_exe()
             .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| std::env::args().next().unwrap_or_else(|| "xmas".to_string()));
+            .unwrap_or_else(|_| {
+                std::env::args()
+                    .next()
+                    .unwrap_or_else(|| "xmas".to_string())
+            });
         let mut argv = Vec::with_capacity(1 + args.len());
         argv.push(exe);
         argv.extend_from_slice(args);
@@ -77,7 +83,8 @@ pub fn run_file_with_preloads_exit(
             .map_err(|error| format!("--preload {}: {error}", preload.display()))?;
         evaluate_file(&mut driver, &preload_path)?;
     }
-    let path = crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let path =
+        crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     evaluate_file(&mut driver, &path)?;
     finish_driver(&mut driver)
 }
@@ -106,7 +113,11 @@ pub fn run_eval_with_preloads_exit(
     let host = Host::new();
     let exe = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| std::env::args().next().unwrap_or_else(|| "xmas".to_string()));
+        .unwrap_or_else(|_| {
+            std::env::args()
+                .next()
+                .unwrap_or_else(|| "xmas".to_string())
+        });
     let mut argv = Vec::with_capacity(1 + script_args.len());
     argv.push(exe);
     argv.extend_from_slice(script_args);
@@ -138,7 +149,11 @@ pub fn run_source_exit(path: &Path, source: &str, script_args: &[String]) -> Res
     let host = Host::new();
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| std::env::args().next().unwrap_or_else(|| "xmas".to_string()));
+        .unwrap_or_else(|_| {
+            std::env::args()
+                .next()
+                .unwrap_or_else(|| "xmas".to_string())
+        });
     let mut argv = Vec::with_capacity(1 + script_args.len());
     argv.push(exe);
     argv.extend_from_slice(script_args);
@@ -149,7 +164,6 @@ pub fn run_source_exit(path: &Path, source: &str, script_args: &[String]) -> Res
 }
 
 fn finish_driver(driver: &mut Driver) -> Result<i32, String> {
-    use std::time::Instant;
     loop {
         let slice = driver.slice()?;
         let pending = driver
@@ -166,50 +180,7 @@ fn finish_driver(driver: &mut Driver) -> Result<i32, String> {
         if dispatched {
             continue;
         }
-        let deadline = driver.host.timers.next_deadline();
-        let until = |when: Option<Instant>| async move {
-            match when {
-                Some(when) => {
-                    let wait = when.saturating_duration_since(Instant::now());
-                    if !wait.is_zero() {
-                        smol::Timer::after(wait).await;
-                    }
-                }
-                None => std::future::pending::<()>().await,
-            }
-        };
-        if driver.host.bridge.has_work() {
-            let bridge = &driver.host.bridge;
-            let host_pending = &driver.host.pending;
-            smol::block_on(futures_lite::future::or(
-                bridge.wait(host_pending),
-                until(deadline),
-            ));
-        } else if driver.host.timers.has_ref() {
-            if let Some(when) = deadline {
-                let wait = when.saturating_duration_since(Instant::now());
-                if !wait.is_zero() {
-                    let host_pending = driver.host.pending.clone();
-                    smol::block_on(futures_lite::future::or(
-                        async move {
-                            smol::Timer::after(wait).await;
-                        },
-                        async move { host_pending.wait().await },
-                    ));
-                }
-            }
-        } else if driver.host.pending.outstanding() > 0 {
-            match deadline {
-                None => driver.host.pending.wait_blocking(),
-                Some(_) => {
-                    let host_pending = driver.host.pending.clone();
-                    smol::block_on(futures_lite::future::or(
-                        async move { host_pending.wait().await },
-                        until(deadline),
-                    ));
-                }
-            }
-        } else {
+        if !crate::host::block_on(driver.wait_for_work()) {
             break;
         }
     }
@@ -275,12 +246,12 @@ fn install_resolve(driver: &mut Driver) -> Result<(), String> {
             &global,
             "__xmas_resolve",
             2,
-            |_scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+            |_scope: &mut tachyon::engine::api::core::Scope<'_>,
              referrer: String,
              specifier: String|
-             -> Result<String, quickjs_oxide::engine::api::core::RuntimeError> {
+             -> Result<String, tachyon::engine::api::core::RuntimeError> {
                 resolve_meta(&referrer, &specifier)
-                    .map_err(quickjs_oxide::engine::api::core::RuntimeError::Internal)
+                    .map_err(tachyon::engine::api::core::RuntimeError::Internal)
             },
         )
         .map_err(|error| format!("install import.meta.resolve: {error}"))?;
@@ -311,8 +282,8 @@ pub fn resolve_meta(referrer: &str, specifier: &str) -> Result<String, String> {
 /// bare specifier nobody installed asks the package manager for the package. Exported so that a test
 /// (and a future `xmas <file>`) runs a module the way the server runs its entry.
 pub fn evaluate_file(driver: &mut Driver, path: &Path) -> Result<Value, String> {
-    let source =
-        crate::vfs::fs_read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let source = crate::vfs::fs_read_to_string(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
     evaluate(driver, path, &source)
 }
 
@@ -381,7 +352,9 @@ pub fn resolve_handler(driver: &mut Driver, namespace: Value) -> Result<(), Stri
         .as_callable(object)
         .map_err(|error| format!("__serve_entry: {error}"))?
         .ok_or("__serve_entry is not a function")?;
-    let called = driver.context().call(&callable, Value::Undefined, &[namespace]);
+    let called = driver
+        .context()
+        .call(&callable, Value::Undefined, &[namespace]);
     match called {
         Ok(_) => Ok(()),
         // What a handler-less entry says is the useful part, so keep the engine's rendering of it.
@@ -392,8 +365,8 @@ pub fn resolve_handler(driver: &mut Driver, namespace: Value) -> Result<(), Stri
 /// The entry's own path, as the module specifier it is registered under. Forward slashes only: a
 /// specifier is a string in JS, and a backslash there is an escape.
 pub(crate) fn specifier(path: &Path) -> Result<String, String> {
-    let absolute = crate::paths::canonicalize(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let absolute =
+        crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let text = crate::paths::specifier(&absolute);
     if text.contains('\'') {
         return Err(format!("the entry path must not contain a quote: {text}"));

@@ -239,7 +239,7 @@ fn a_worker_is_its_own_chunk_and_assets_are_copied_where_the_code_looks() {
             "_assets/node_modules/pkg/data/hi.txt",
         ] {
             assert!(
-                files.contains(&asset.to_string()),
+                files.iter().any(|file| file == asset),
                 "{split}: no {asset} in {files:?}"
             );
         }

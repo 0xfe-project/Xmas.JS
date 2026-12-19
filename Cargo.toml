@@ -3,7 +3,7 @@ name = "xmas"
 version = "0.10.0"
 authors = ["LemonHX <lemonhx@lemonhx.moe>"]
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.100"
 license = "MIT"
 readme = "README.md"
 description = "WinterTC compatible ECMAScript/TypeScript runtime"
@@ -61,8 +61,7 @@ libc = ["xmas-runtime/libc"]
 # xmas:sqlite and xmas:image.
 standalone = ["libc", "compile", "sqlite", "image-module"]
 # full-embed, `xmas-full-embed-<tag>-<target>` (and, for now, `xmas-libc-<tag>-<target>`): what a
-# program packed into one executable runs on. All of the runtime, none of the tools: no rolldown,
-# no tokio.
+# program packed into one executable runs on. All of the runtime, none of the tools: no rolldown.
 full-embed = ["libc", "sqlite", "image-module"]
 # small-embed, `xmas-small-embed-<tag>-<target>`: the smallest runtime. No FFI, no bundler, no
 # xmas:sqlite, no xmas:image.
@@ -70,9 +69,9 @@ small-embed = []
 
 # Two speeds in one binary.
 #
-# The engine -- quickjs-oxide and wnjr-core -- is judged by how fast a request is answered, so it
+# The engine -- tachyon and wnjr-core -- is judged by how fast a request is answered, so it
 # gets the fullest optimisation there is. Everything around it is judged by how much of it there is:
-# smol, trillium, the TLS stack, the ICU data, the package manager. Those are IO that spends its
+# Tokio, trillium, the TLS stack, the ICU data, the package manager. Those are IO that spends its
 # life waiting, and `-Oz` makes them visibly smaller for a cost no request notices.
 #
 # Fat LTO over the whole thing is what lets the two cooperate: no `-Oz` crate boundary stops the
@@ -97,11 +96,11 @@ opt-level = "z"
 # what is set here is what the measuring loop actually runs.
 [profile.release.package.wnjr-core]
 opt-level = 3
-[profile.release.package.quickjs-oxide]
+[profile.release.package.tachyon]
 opt-level = 3
-[profile.release.package.quickjs-oxide-core]
+[profile.release.package.tachyon-core]
 opt-level = 3
-[profile.release.package.quickjs-oxide-regexp]
+[profile.release.package.tachyon-regexp]
 opt-level = 3
 
 # TypeScript is compiled on a cold start (and on every start without a node_modules to cache in;

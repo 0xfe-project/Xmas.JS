@@ -38,7 +38,7 @@ fn metadata_returns_width_and_height() {
     );
     let ns = h.module("app", &src).unwrap();
     let promise = h.call(&ns, "test", &[]).unwrap();
-    let value = smol::block_on(h.settle(promise)).unwrap();
+    let value = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&value).unwrap(), "1:1");
 }
 
@@ -55,7 +55,7 @@ fn png_encode_returns_bytes() {
     );
     let ns = h.module("app", &src).unwrap();
     let promise = h.call(&ns, "test", &[]).unwrap();
-    let value = smol::block_on(h.settle(promise)).unwrap();
+    let value = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&value).unwrap(), "true:true");
 }
 
@@ -72,7 +72,7 @@ fn jpeg_encode_returns_bytes() {
     );
     let ns = h.module("app", &src).unwrap();
     let promise = h.call(&ns, "test", &[]).unwrap();
-    let value = smol::block_on(h.settle(promise)).unwrap();
+    let value = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&value).unwrap(), "true:true");
 }
 
@@ -89,7 +89,7 @@ fn resize_then_encode_works() {
     );
     let ns = h.module("app", &src).unwrap();
     let promise = h.call(&ns, "test", &[]).unwrap();
-    let value = smol::block_on(h.settle(promise)).unwrap();
+    let value = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&value).unwrap(), "true:true");
 }
 
@@ -106,7 +106,7 @@ fn webp_encode_returns_bytes() {
     );
     let ns = h.module("app", &src).unwrap();
     let promise = h.call(&ns, "test", &[]).unwrap();
-    let value = smol::block_on(h.settle(promise)).unwrap();
+    let value = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&value).unwrap(), "true:true");
 }
 
@@ -148,7 +148,7 @@ fn run_with_edge_image(body: &str) -> String {
     );
     let ns = h.module("app", &src).unwrap();
     let promise = h.call(&ns, "test", &[]).unwrap();
-    let value = smol::block_on(h.settle(promise)).unwrap();
+    let value = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     text_of(&value).unwrap()
 }
 
@@ -245,7 +245,7 @@ fn large_png_resize_and_encode_completes_quickly_and_rejects_bad_bytes() {
     let started = std::time::Instant::now();
     let ns = h.module("app", &src).unwrap();
     let promise = h.call(&ns, "test", &[]).unwrap();
-    let value = smol::block_on(h.settle(promise)).unwrap();
+    let value = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
     let elapsed = started.elapsed();
     let out: serde_json::Value = serde_json::from_str(&text_of(&value).unwrap()).unwrap();
     assert_eq!(out["meta"]["width"], 1450);

@@ -1,7 +1,7 @@
 //! fs: asynchronous file operations, shaped after Node's fs.promises.
 //!
-//! Every operation is: create a promise, park the settlement closure, hand the work off to smol::spawn, return the promise.
-//! The work runs on smol's thread pool (smol::fs internally just uses unblock); the result goes through host::pending's
+//! Every operation is: create a promise, park the settlement closure, hand the work off to crate::host::io_runtime().spawn, return the promise.
+//! The work runs on Tokio's thread pool (tokio::fs internally just uses unblock); the result goes through host::pending's
 //! channel back to the thread that owns the realm and settles there, so the JS side sees a normal promise.
 //!
 //! All byte input/output goes through ArrayBuffer (modules::bytes), no longer detouring through base64:
@@ -11,8 +11,8 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
-use futures_lite::{AsyncReadExt, AsyncWriteExt, StreamExt};
-use quickjs_oxide::engine::api::core::{
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tachyon::engine::api::core::{
     Context, Js, JsString, NativeErrorKind, ObjectRef, PromiseCapability, RuntimeError, Scope,
     Value,
 };
@@ -27,7 +27,7 @@ use crate::modules::throw;
 const PRELUDE: &str = include_str!("../../js/fs.js");
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
-    use quickjs_oxide::engine::api::core::Js;
+    use tachyon::engine::api::core::Js;
 
     let global = driver
         .context()
@@ -48,7 +48,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         if let Some(read) = crate::vfs::read(&path) {
                             return read.map(Payload::Bytes).map_err(|error| describe_path(&error, "open", &path));
                         }
-                        smol::fs::read(&path)
+                        tokio::fs::read(&path)
                             .await
                             .map(Payload::Bytes)
                             .map_err(|error| describe_path(&error, "open", &path))
@@ -77,7 +77,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             return Err(describe_path(&error, "open", &path));
                         }
                         if append {
-                            let mut file = smol::fs::OpenOptions::new()
+                            let mut file = tokio::fs::OpenOptions::new()
                                 .create(true)
                                 .write(true)
                                 .append(true)
@@ -91,7 +91,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                                 .await
                                 .map_err(|error| describe_path(&error, "write", &path))?;
                         } else {
-                            smol::fs::write(&path, bytes)
+                            tokio::fs::write(&path, bytes)
                                 .await
                                 .map_err(|error| describe_path(&error, "open", &path))?;
                         }
@@ -113,7 +113,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String, recursive: bool, mode: f64| {
                     start(scope, &pending, async move {
                         let target = path.clone();
-                        smol::unblock(move || mkdir_checked(&target, recursive, mode))
+                        crate::host::unblock(move || mkdir_checked(&target, recursive, mode))
                             .await
                             .map(|()| Payload::Bytes(Vec::new()))
                             .map_err(|error| describe_path(&error, "mkdir", &path))
@@ -137,19 +137,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         if let Some(error) = crate::vfs::deny_write(&target) {
                             return Err(describe_path(&error, "rm", &path));
                         }
-                        match smol::fs::metadata(&target).await {
+                        match tokio::fs::metadata(&target).await {
                             Err(_) if force => Ok(Payload::Bytes(Vec::new())),
                             Err(error) => Err(describe_path(&error, "stat", &path)),
                             Ok(meta) if meta.is_dir() => {
                                 if !recursive {
                                     return Err(format!("EISDIR: target is a directory, rm '{path}'"));
                                 }
-                                smol::fs::remove_dir_all(&target)
+                                tokio::fs::remove_dir_all(&target)
                                     .await
                                     .map(|()| Payload::Bytes(Vec::new()))
                                     .map_err(|error| describe_path(&error, "rm", &path))
                             }
-                            Ok(_) => smol::fs::remove_file(&target)
+                            Ok(_) => tokio::fs::remove_file(&target)
                                 .await
                                 .map(|()| Payload::Bytes(Vec::new()))
                                 .map_err(|error| describe_path(&error, "rm", &path)),
@@ -175,9 +175,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             return Err(describe_path(&error, "rmdir", &path));
                         }
                         let outcome = if recursive {
-                            smol::fs::remove_dir_all(&target).await
+                            tokio::fs::remove_dir_all(&target).await
                         } else {
-                            smol::fs::remove_dir(&target).await
+                            tokio::fs::remove_dir(&target).await
                         };
                         outcome
                             .map(|()| Payload::Bytes(Vec::new()))
@@ -201,7 +201,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         if let Some(error) = crate::vfs::deny_write(&from).or_else(|| crate::vfs::deny_write(&to)) {
                             return Err(describe_path(&error, "rename", &from));
                         }
-                        smol::fs::rename(&from, &to)
+                        tokio::fs::rename(&from, &to)
                             .await
                             .map(|()| Payload::Bytes(Vec::new()))
                             .map_err(|error| describe_path(&error, "rename", &from))
@@ -227,12 +227,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         // Out of the embedded file system is a copy like any other.
                         if let Some(read) = crate::vfs::read(&from) {
                             let bytes = read.map_err(|error| describe_path(&error, "copyfile", &from))?;
-                            smol::fs::write(&to, bytes)
+                            tokio::fs::write(&to, bytes)
                                 .await
                                 .map_err(|error| describe_path(&error, "copyfile", &to))?;
                             return Ok(Payload::Bytes(Vec::new()));
                         }
-                        let mut source = smol::fs::File::open(&from)
+                        let mut source = tokio::fs::File::open(&from)
                             .await
                             .map_err(|error| describe_path(&error, "copyfile", &from))?;
                         let mut bytes = Vec::new();
@@ -240,7 +240,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             .read_to_end(&mut bytes)
                             .await
                             .map_err(|error| describe_path(&error, "copyfile", &from))?;
-                        smol::fs::write(&to, bytes)
+                        tokio::fs::write(&to, bytes)
                             .await
                             .map_err(|error| describe_path(&error, "copyfile", &to))?;
                         Ok(Payload::Bytes(Vec::new()))
@@ -285,13 +285,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                                 .map(|entries| Payload::Text(vfs_dirents(&entries)))
                                 .map_err(|error| describe_path(&error, "scandir", &path));
                         }
-                        let mut dir = smol::fs::read_dir(&path)
+                        let mut dir = tokio::fs::read_dir(&path)
                             .await
                             .map_err(|error| describe_path(&error, "scandir", &path))?;
                         let mut out = String::from("[");
                         let mut first = true;
-                        while let Some(entry) = dir.next().await {
-                            let entry = entry.map_err(|error| describe_path(&error, "scandir", &path))?;
+                        while let Some(entry) = dir.next_entry().await.map_err(|error| describe_path(&error, "scandir", &path))? {
                             let name = entry.file_name().to_string_lossy().into_owned();
                             let kind = entry.file_type().await.ok();
                             let is_dir = kind.map(|kind| kind.is_dir()).unwrap_or(false);
@@ -328,11 +327,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         if let Some(meta) = crate::vfs::metadata(&path) {
                             return meta.map(|meta| Payload::Text(vfs_stat_json(&meta))).map_err(|error| describe_path(&error, "stat", &path));
                         }
-                        let meta = smol::fs::metadata(&path)
+                        let meta = tokio::fs::metadata(&path)
                             .await
                             .map_err(|error| describe_path(&error, "stat", &path))?;
                         #[cfg(windows)]
-                        let id = smol::unblock(move || windows_path_id(&path, true)).await;
+                        let id = crate::host::unblock(move || windows_path_id(&path, true)).await;
                         #[cfg(not(windows))]
                         let id = None;
                         Ok(Payload::Text(stat_json_with_id(&meta, id)))
@@ -355,11 +354,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         if let Some(meta) = crate::vfs::metadata(&path) {
                             return meta.map(|meta| Payload::Text(vfs_stat_json(&meta))).map_err(|error| describe_path(&error, "lstat", &path));
                         }
-                        let meta = smol::fs::symlink_metadata(&path)
+                        let meta = tokio::fs::symlink_metadata(&path)
                             .await
                             .map_err(|error| describe_path(&error, "lstat", &path))?;
                         #[cfg(windows)]
-                        let id = smol::unblock(move || windows_path_id(&path, false)).await;
+                        let id = crate::host::unblock(move || windows_path_id(&path, false)).await;
                         #[cfg(not(windows))]
                         let id = None;
                         Ok(Payload::Text(stat_json_with_id(&meta, id)))
@@ -379,7 +378,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 2,
                 move |scope: &mut Scope<'_>, path: String, mode: u32| {
                     start(scope, &pending, async move {
-                        smol::unblock(move || access_check(&path, mode))
+                        crate::host::unblock(move || access_check(&path, mode))
                             .await
                             .map(|()| Payload::Bytes(Vec::new()))
                     })
@@ -1139,7 +1138,7 @@ where
     let capability = scope.new_promise()?;
     let promise = capability.promise.clone();
     let parked = park(pending, capability);
-    smol::spawn(async move { parked.finish(job.await) }).detach();
+    crate::host::io_runtime().spawn(async move { parked.finish(job.await) });
     Ok(Value::Object(promise))
 }
 
@@ -1175,7 +1174,7 @@ fn settle(context: &mut Context, capability: PromiseCapability, reply: Reply) {
 
 /// Add name and code to the error object, sticking as close as possible to Node's fs errors.
 fn label(context: &mut Context, error: ObjectRef, code: &str) -> Value {
-    use quickjs_oxide::engine::api::core::{JsString, PropertyKey};
+    use tachyon::engine::api::core::{JsString, PropertyKey};
     /// Attach a field to the error object; if the name or value can't be converted to a JS string, skip it.
     fn put(context: &mut Context, object: &ObjectRef, key: &str, value: Value) {
         if let Ok(name) = JsString::try_from_utf8(key) {

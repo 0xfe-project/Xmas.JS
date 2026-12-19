@@ -21,16 +21,16 @@ fn install_require_resolve(driver: &mut Driver) -> Result<(), String> {
             &global,
             "__xmas_require_resolve",
             2,
-            |_scope: &mut quickjs_oxide::engine::api::core::Scope<'_>,
+            |_scope: &mut tachyon::engine::api::core::Scope<'_>,
              referrer: String,
              specifier: String|
-             -> Result<String, quickjs_oxide::engine::api::core::RuntimeError> {
+             -> Result<String, tachyon::engine::api::core::RuntimeError> {
                 let referrer = match crate::paths::path_of_file_url(&referrer) {
                     Some(path) if !crate::resolve::is_remote(&referrer) => path.into_owned(),
                     _ => referrer,
                 };
                 crate::resolve::resolve_require(&referrer, &specifier).map_err(|reason| {
-                    quickjs_oxide::engine::api::core::RuntimeError::Internal(format!(
+                    tachyon::engine::api::core::RuntimeError::Internal(format!(
                         "Cannot resolve '{specifier}' from {referrer}: {reason}"
                     ))
                 })

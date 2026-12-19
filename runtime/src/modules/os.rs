@@ -25,7 +25,7 @@
 //! JS. The four that do change stay host calls and return numbers, so a call
 //! allocates nothing.
 
-use quickjs_oxide::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::Env;
@@ -172,12 +172,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     }
                 }
                 Err(error) => {
-                    return Err(quickjs_oxide::engine::api::core::RuntimeError::Internal(format!(
+                    return Err(tachyon::engine::api::core::RuntimeError::Internal(format!(
                         "__os_interfaces: {error}"
                     )));
                 }
             }
-            match quickjs_oxide::engine::api::core::JsString::try_from_utf8(&format!("[{entries}]")) {
+            match tachyon::engine::api::core::JsString::try_from_utf8(&format!("[{entries}]")) {
                 Ok(text) => Ok(Value::String(text)),
                 Err(_) => Ok(Value::Undefined),
             }

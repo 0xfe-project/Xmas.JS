@@ -140,7 +140,7 @@ pub fn fetch(build: Build, target: &str, tag: &str, say: &dyn Fn(&str)) -> Resul
 fn get(base: &str, name: &str) -> Result<Vec<u8>, String> {
     if base.starts_with("http://") || base.starts_with("https://") {
         let url = format!("{}/{name}", base.trim_end_matches('/'));
-        smol::block_on(crate::package::net::download(&url)).map_err(|e| format!("{e}"))
+        crate::host::block_on(crate::package::net::download(&url)).map_err(|e| format!("{e}"))
     } else {
         let path = Path::new(base.strip_prefix("file://").unwrap_or(base)).join(name);
         std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))

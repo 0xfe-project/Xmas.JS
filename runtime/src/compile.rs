@@ -1,8 +1,7 @@
 //! Compilation layer: turn ts / tsx into something the engine can directly consume; plain js does not go through oxc.
 //!
-//! For configuration, use only TransformOptions::default(), and explicitly touch only the jsx part:
-//! Use the classic runtime, set the pragma to h / Fragment, do not import react, and do not enable react-refresh.
-//! This way, the output entering the engine does not depend on any module resolution.
+//! Tachyon handles TypeScript and classic JSX. Custom React factories and automatic
+//! JSX still need OXC: Tachyon only exposes its fixed classic runtime.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -448,7 +447,7 @@ pub fn check(path: &str, source: &str) -> Result<(), String> {
 
 /// Compile a piece of source code. Kind::Js is returned directly as-is, without even creating an allocator.
 ///
-/// TypeScript and JSX go through oxc (or the transpile cache); plain JavaScript is passed through
+/// TypeScript and JSX go through the frontend (or the transpile cache); plain JavaScript is passed through
 /// untouched. `import.meta` is not written into the code -- the loader hands its values to the
 /// engine beside the source (crate::meta) -- so what comes out of here is the same for every run.
 pub fn compile(path: &str, source: &str) -> Result<String, String> {
@@ -497,11 +496,24 @@ pub fn transpile_cached(
     Ok((code, outcome))
 }
 
-/// TypeScript and JSX to JavaScript: oxc, and nothing else.
+/// Lower TypeScript and JSX for the module loader.
 fn transpile(path: &str, source: &str, kind: Kind) -> Result<String, String> {
     COMPILES.fetch_add(1, Ordering::Relaxed);
     crate::compile_cache::trace(format_args!("compile {path}"));
 
+    use tachyon_frontend::{ParseGoal, SourceKind};
+    let input = match kind {
+        Kind::Ts => Some(SourceKind::TypeScript),
+        Kind::Jsx | Kind::Tsx if matches!(jsx_config_for(path), JsxConfig::ClassicDefault) => {
+            Some(if kind == Kind::Jsx { SourceKind::Jsx } else { SourceKind::Tsx })
+        }
+        _ => None,
+    };
+    if let Some(input) = input {
+        return tachyon_frontend::lower(path, source, input, ParseGoal::Module)
+            .map(|output| output.code)
+            .map_err(|error| error.to_string());
+    }
     let allocator = Allocator::default();
     let mut program = parse(&allocator, path, source, kind)?;
 

@@ -1,21 +1,21 @@
 //! The one place the package manager talks to a registry.
 //!
-//! This is the same stack the runtime serves fetch from: trillium-client over trillium-smol, with
+//! This is the same stack the runtime serves fetch from: trillium-client over trillium-tokio, with
 //! rustls and the rustls-rustcrypto provider and the webpki roots compiled in, so nothing here
 //! needs a C toolchain or reads the host's certificate store.
 //!
-//! A call is an ordinary task on smol's executor and costs no thread while it waits, so how much
+//! A call is an ordinary task on Tokio's executor and costs no thread while it waits, so how much
 //! of an install runs at once is decided by the permit count below rather than by the core count.
 
-use async_lock::Semaphore;
-use smol::io::AsyncReadExt;
-use color_eyre::eyre::{eyre, Result};
+use color_eyre::eyre::{Result, eyre};
+use futures_lite::AsyncReadExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
+use tokio::sync::Semaphore;
 use trillium_client::{Client, Method};
 use trillium_rustls::RustlsConfig;
-use trillium_smol::ClientConfig as TcpClient;
+use trillium_tokio::ClientConfig as TcpClient;
 
 use crate::package::config::RegistryAuth;
 
@@ -46,10 +46,10 @@ fn trace_request() -> Option<Traced> {
 
     static TICKER: std::sync::Once = std::sync::Once::new();
     TICKER.call_once(|| {
-        smol::spawn(async {
+        crate::host::io_runtime().spawn(async {
             let start = std::time::Instant::now();
             loop {
-                smol::Timer::after(std::time::Duration::from_secs(2)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 eprintln!(
                     "[{:>5.1}s] requests={} in-flight={} {:.1} MB",
                     start.elapsed().as_secs_f64(),
@@ -58,8 +58,7 @@ fn trace_request() -> Option<Traced> {
                     BYTES.load(Ordering::SeqCst) as f64 / (1024.0 * 1024.0),
                 );
             }
-        })
-        .detach();
+        });
     });
     REQUESTS.fetch_add(1, Ordering::SeqCst);
     let live = IN_FLIGHT_NOW.fetch_add(1, Ordering::SeqCst) + 1;
@@ -124,11 +123,11 @@ async fn bounded<T>(
     limit: Duration,
     work: impl std::future::Future<Output = Result<T>>,
 ) -> Result<T> {
-    smol::future::or(work, async {
-        smol::Timer::after(limit).await;
-        Err(eyre!("{url}: {label} within {}s", limit.as_secs()))
-    })
-    .await
+    tokio::select! {
+        biased;
+        result = work => result,
+        _ = tokio::time::sleep(limit) => Err(eyre!("{url}: {label} within {}s", limit.as_secs())),
+    }
 }
 
 /// Fetch one URL and return its body.
@@ -140,7 +139,10 @@ pub async fn get(url: &str, auth: Option<&RegistryAuth>) -> Result<Vec<u8>> {
 
     // Held until the body is in: the connection is what the permit is protecting, and a request
     // that dropped it after the headers would still be a socket in flight.
-    let _permit = PERMITS.acquire().await;
+    let _permit = PERMITS
+        .acquire()
+        .await
+        .expect("static semaphore stays open");
     let _trace = trace_request();
 
     let mut conn = client().build_conn(Method::Get, parsed);
@@ -171,7 +173,9 @@ pub async fn get(url: &str, auth: Option<&RegistryAuth>) -> Result<Vec<u8>> {
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
         let read = bounded(url, "no data", IDLE_TIMEOUT, async {
-            body.read(&mut chunk).await.map_err(|error| eyre!("{url}: {error}"))
+            body.read(&mut chunk)
+                .await
+                .map_err(|error| eyre!("{url}: {error}"))
         })
         .await?;
 
@@ -240,7 +244,9 @@ pub async fn download(url: &str) -> Result<Vec<u8>> {
                 .get_str("location")
                 .ok_or_else(|| eyre!("{shown} answered {status} without a location"))?
                 .to_owned();
-            url = url.join(&location).map_err(|error| eyre!("{shown}: bad location {location}: {error}"))?;
+            url = url
+                .join(&location)
+                .map_err(|error| eyre!("{shown}: bad location {location}: {error}"))?;
             continue;
         }
         if !(200..300).contains(&status) {
@@ -254,7 +260,9 @@ pub async fn download(url: &str) -> Result<Vec<u8>> {
         let mut chunk = vec![0u8; 64 * 1024];
         loop {
             let read = bounded(&shown, "no data", IDLE_TIMEOUT, async {
-                body.read(&mut chunk).await.map_err(|error| eyre!("{shown}: {error}"))
+                body.read(&mut chunk)
+                    .await
+                    .map_err(|error| eyre!("{shown}: {error}"))
             })
             .await?;
             if read == 0 {

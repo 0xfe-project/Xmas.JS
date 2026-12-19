@@ -1,7 +1,7 @@
 //! t11: Can the test harness replace the old test_async_with / call_test / ModuleEvaluator?
 //! Each test case corresponds to one style in the old harness, with the shape aligned to modules/src/utils/test.rs.
 
-use quickjs_oxide::engine::api::core::{RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{RuntimeError, Scope, Value};
 use xmas_runtime::testkit::{Harness, given_file, number_of, text_of};
 
 #[test]
@@ -88,7 +88,7 @@ fn async_test_with_timer() {
         )
         .unwrap();
     let value = h.call(&namespace, "test", &[]).unwrap();
-    let settled = smol::block_on(h.settle(value)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
     assert_eq!(text_of(&settled), Some("timeout".to_string()));
 }
 
@@ -98,7 +98,7 @@ fn promise_chain_settles() {
     let value = h
         .eval("Promise.resolve(1).then(v => v + 1).then(v => v * 10)")
         .unwrap();
-    let settled = smol::block_on(h.settle(value)).unwrap();
+    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
     assert_eq!(number_of(&settled), Some(20.0));
 }
 
@@ -151,6 +151,6 @@ fn host_timers_are_drained_by_the_loop() {
          __sleep(2).then(() => order.push('c'));",
     )
     .unwrap();
-    smol::block_on(async { h.driver().run_until_idle().await }).unwrap();
+    xmas_runtime::host::block_on(async { h.driver().run_until_idle().await }).unwrap();
     assert_eq!(h.expect_text("order.join(',')"), "a,c,b");
 }

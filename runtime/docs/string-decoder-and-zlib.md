@@ -67,7 +67,7 @@ Three departures:
   the callback form included (its callback is still called asynchronously).
 - **Async work leaves the realm thread** for deflate, gzip and brotli. LLRT ran
   the conversion inline in `spawn_exit`; here the bytes are copied and the
-  conversion runs on `smol::unblock`'s blocking pool, settled through
+  conversion runs on Tokio's blocking pool, settled through
   `host::pending`. A 45 KiB gzip is 46 us, and blocking the realm for that
   inside a request costs more than the copy.
 - **The JS layer owns the class shape.** `__zlib_run` returns a raw ArrayBuffer

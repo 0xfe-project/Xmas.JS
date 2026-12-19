@@ -14,7 +14,7 @@
 //! instead of Symbol::description. The output rules, the indentation, the
 //! circular marker, the 100 item cap and the class handling are copied.
 
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     CompleteOrdinaryPropertyDescriptor, Js, JsString, ObjectRef, PromiseState, PropertyKey,
     RuntimeError, Scope, Value,
 };
@@ -73,7 +73,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         text(&answer)
                     }
                     None => Err(scope.throw_error(
-                        quickjs_oxide::engine::api::core::NativeErrorKind::Type,
+                        tachyon::engine::api::core::NativeErrorKind::Type,
                         &format!(
                             "The argument 'format' must be a valid style. Received '{format}'"
                         ),

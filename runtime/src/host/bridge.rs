@@ -19,8 +19,9 @@ use std::collections::VecDeque;
 use std::future::Future;
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{CallableRef, Context, RuntimeError, Value};
-use smol::LocalExecutor;
+use tachyon::engine::api::core::{CallableRef, Context, RuntimeError, Value};
+use tokio::sync::Notify;
+use tokio::task::LocalSet;
 
 use crate::host::Pending;
 
@@ -58,7 +59,7 @@ pub struct Request {
 impl Request {
     /// The arguments `__http_dispatch` (and `__serve_dispatch_on`) is called with, built where the engine can be reached.
     fn arguments(self, context: &mut Context) -> Result<Vec<Value>, RuntimeError> {
-        use quickjs_oxide::engine::api::core::IntoJs;
+        use tachyon::engine::api::core::IntoJs;
         Ok(vec![
             (self.server as f64).into_js(context)?,
             (self.request as f64).into_js(context)?,
@@ -80,9 +81,9 @@ pub struct Bridge {
 }
 
 struct Inner {
-    /// The futures themselves. Leaked because they outlive every borrow the loop can take: an
-    /// accept loop runs until its server closes, which is after the call that started it returns.
-    executor: &'static LocalExecutor<'static>,
+    // Taken on Driver drop: a local task may itself hold a Bridge clone.
+    executor: RefCell<Option<Rc<LocalSet>>>,
+    ready: Rc<Notify>,
     /// What the futures are waiting for the realm to do.
     queue: RefCell<VecDeque<Event>>,
     /// The realm's request dispatcher, installed with node:http.
@@ -104,7 +105,8 @@ impl Bridge {
     pub fn new() -> Self {
         Bridge {
             inner: Rc::new(Inner {
-                executor: Box::leak(Box::new(LocalExecutor::new())),
+                executor: RefCell::new(Some(Rc::new(LocalSet::new()))),
+                ready: Rc::new(Notify::new()),
                 queue: RefCell::new(VecDeque::new()),
                 http: RefCell::new(None),
                 serve: RefCell::new(None),
@@ -119,21 +121,39 @@ impl Bridge {
     where
         F: Future<Output = ()> + 'static,
     {
-        let live = Rc::clone(&self.inner.live);
+        struct Live(Rc<Cell<usize>>, Rc<Notify>);
+        impl Drop for Live {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() - 1);
+                self.1.notify_one();
+            }
+        }
+        let executor = self.inner.executor.borrow().clone();
+        let Some(executor) = executor.as_ref() else {
+            return;
+        };
+        let live = self.inner.live.clone();
         live.set(live.get() + 1);
-        self.inner.executor
-            .spawn(async move {
-                future.await;
-                // Dropping the count is what lets an idle loop return.
-                let now = live.get().saturating_sub(1);
-                live.set(now);
-            })
-            .detach();
+        // Construct the guard before spawning so even a never-polled task releases its slot.
+        let guard = Live(live, self.inner.ready.clone());
+        executor.spawn_local(async move {
+            let _guard = guard;
+            future.await;
+        });
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let executor = self.inner.executor.take();
+        drop(executor);
+        self.inner.queue.borrow_mut().clear();
+        self.inner.http.take();
+        self.inner.serve.take();
     }
 
     /// Hand something to the realm. Called from a future, on the realm's thread.
     pub fn post(&self, event: Event) {
         self.inner.queue.borrow_mut().push_back(event);
+        self.inner.ready.notify_one();
     }
 
     pub fn set_http(&self, dispatch: CallableRef) {
@@ -155,8 +175,16 @@ impl Bridge {
     pub fn tick(&self, context: &mut Context) -> Result<usize, String> {
         let mut busy = 0usize;
         for _ in 0..TICKS {
-            while self.inner.executor.try_tick() {
-                busy += 1;
+            if self.has_work() {
+                let _runtime = super::io_runtime().enter();
+                let executor = self.inner.executor.borrow().clone();
+                if let Some(executor) = executor.as_ref() {
+                    // Poll one bounded Tokio batch. The idle wait installs a real waker
+                    // and polls again before parking, so a stale noop cannot lose work.
+                    let mut run = std::pin::pin!(executor.run_until(std::future::pending::<()>()));
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    let _ = run.as_mut().poll(&mut cx);
+                }
             }
             let events: Vec<Event> = {
                 let mut queue = self.inner.queue.borrow_mut();
@@ -176,7 +204,19 @@ impl Bridge {
     /// Wait for whichever comes first: a future of this realm becoming runnable, or host work
     /// landing. Used by the idle loop, which owns no engine while it waits.
     pub async fn wait(&self, pending: &Pending) {
-        futures_lite::future::or(self.inner.executor.tick(), pending.wait()).await;
+        // A losing branch consumes neither a message nor a notification. Dropping
+        // run_until does not drop the tasks owned by the realm's LocalSet.
+        let executor = self.inner.executor.borrow().clone();
+        if let Some(executor) = executor.as_ref() {
+            executor
+                .run_until(async {
+                    tokio::select! {
+                        _ = self.inner.ready.notified() => {},
+                        _ = pending.wait() => {},
+                    }
+                })
+                .await;
+        }
     }
 
     fn dispatch(&self, context: &mut Context, event: Event) -> Result<(), String> {

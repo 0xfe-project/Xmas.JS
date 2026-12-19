@@ -17,7 +17,7 @@ use rustls::ClientConfig as TlsClient;
 use rustls::RootCertStore;
 use trillium_client::{Client, ConnExt, Connector, KnownHeaderName, Method, ResponseBody, Url};
 use trillium_rustls::RustlsConfig;
-use trillium_smol::ClientConfig as TcpClient;
+use trillium_tokio::ClientConfig as TcpClient;
 
 use crate::host::tls::{self, ClientOptions};
 
@@ -517,7 +517,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    /// The same request, but started from smol::spawn and read from another thread, which is
+    /// The same request, but started from crate::host::io_runtime().spawn and read from another thread, which is
     /// the shape the engine uses.
     #[test]
     fn one_request_from_a_spawned_task() {
@@ -535,8 +535,8 @@ mod tests {
             socket.flush().ok();
         });
 
-        let (tx, rx) = smol::channel::bounded::<Vec<u8>>(4);
-        smol::spawn(async move {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(4);
+        crate::host::io_runtime().spawn(async move {
             let request = Request {
                 method: "GET".to_string(),
                 url: format!("http://127.0.0.1:{port}/"),
@@ -555,19 +555,17 @@ mod tests {
                     Err(error) => panic!("read: {error}"),
                 }
             }
-            tx.close();
-        })
-        .detach();
+            drop(tx);
+        });
 
         let mut collected = Vec::new();
         loop {
-            let next = smol::block_on(futures_lite::future::or(rx.recv(), async {
-                smol::Timer::after(std::time::Duration::from_secs(3)).await;
-                Err(smol::channel::RecvError)
-            }));
+            let next = crate::host::block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.expect("fetch body timed out")
+            });
             match next {
-                Ok(chunk) => collected.extend_from_slice(&chunk),
-                Err(_) => break,
+                Some(chunk) => collected.extend_from_slice(&chunk),
+                None => break,
             }
         }
         assert_eq!(collected, b"hello");
@@ -594,7 +592,7 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
-            smol::block_on(async move {
+            crate::host::block_on(async move {
                 let request = Request {
                     method: "GET".to_string(),
                     url: format!("http://127.0.0.1:{port}/"),
@@ -660,9 +658,9 @@ mod tests {
             tls: Default::default(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let response = smol::block_on(send(request, Redirect::Follow, cancel)).expect("response");
+        let response = crate::host::block_on(send(request, Redirect::Follow, cancel)).expect("response");
         assert_eq!(response.status, 200);
-        let body = smol::block_on(async {
+        let body = crate::host::block_on(async {
             let mut body = response.body;
             let mut out = Vec::new();
             body.read_to_end(&mut out).await.expect("read");

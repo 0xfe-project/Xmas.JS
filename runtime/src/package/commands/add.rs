@@ -72,7 +72,7 @@ pub fn add_packages(names: &[CompactString], dev: bool, pin: bool) -> Result<()>
             // What was asked for is what goes in: `add x@5.9.3` writes 5.9.3, not ^5.9.3.
             Some(asked) => asked.to_string(),
             None => {
-                let res = smol::block_on(fetch_package(name))?;
+                let res = crate::host::block_on(fetch_package(name))?;
                 PROGRESS_BAR.set_message(format!("Resolved {name}"));
 
                 let latest = res

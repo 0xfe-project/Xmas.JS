@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flate2::{Decompress, FlushDecompress, Status};
 use futures_lite::AsyncReadExt;
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     Context, FromJs, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
 
@@ -46,11 +46,11 @@ enum Chunk {
 
 /// A body as the realm thread sees it: a queue of read requests going out, and the abort flag.
 struct Body {
-    requests: smol::channel::Sender<Job>,
-    chunks: smol::channel::Sender<Chunk>,
+    requests: tokio::sync::mpsc::UnboundedSender<Job>,
+    chunks: tokio::sync::mpsc::Sender<Chunk>,
     cancel: Arc<AtomicBool>,
     /// Wakes the request out of whatever it is waiting for when the caller aborts.
-    stop: smol::channel::Sender<()>,
+    stop: tokio::sync::mpsc::Sender<()>,
 }
 
 /// The bodies of this realm. Ids come from JS so an abort can name a request before its
@@ -113,9 +113,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         }
                     };
                     let cancel = Arc::new(AtomicBool::new(false));
-                    let (chunk_tx, chunk_rx) = smol::channel::bounded::<Chunk>(2);
-                    let (request_tx, request_rx) = smol::channel::unbounded::<Job>();
-                    let (stop_tx, stop_rx) = smol::channel::bounded::<()>(1);
+                    let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Chunk>(2);
+                    let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel::<Job>();
+                    let (stop_tx, mut stop_rx) = tokio::sync::mpsc::channel::<()>(1);
                     state.bodies.borrow_mut().insert(
                         key,
                         Rc::new(Body {
@@ -139,18 +139,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
                     // cloned before the request takes one, so the pump can watch the same flag
                     let abort = Arc::clone(&cancel);
-                    let pump_stop = stop_rx.clone();
-                    smol::spawn(async move {
+
+                    crate::host::io_runtime().spawn(async move {
                         // An abort has to reach a request that is still waiting for its
                         // response, so the wait races the stop signal instead of polling a flag.
-                        let sent = futures_lite::future::or(
-                            http::send(request, redirect, cancel),
-                            async move {
-                                let _ = stop_rx.recv().await;
-                                Err(ABORTED.to_string())
-                            },
-                        );
-                        match sent.await {
+                        let sent = tokio::select! {
+                            result = http::send(request, redirect, cancel) => result,
+                            _ = stop_rx.recv() => Err(ABORTED.to_string()),
+                        };
+                        match sent {
                             Ok(response) => {
                                 let description = describe(&response);
                                 let encoding = if decompress {
@@ -159,18 +156,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                                     Encoding::Identity
                                 };
                                 let body = response.body;
-                                smol::spawn(
-                                    async move { pump(body, encoding, chunk_tx, abort, pump_stop).await },
-                                )
-                                .detach();
-                                smol::spawn(async move { serve(request_rx, chunk_rx).await })
-                                    .detach();
+                                crate::host::io_runtime().spawn(
+                                    async move { pump(body, encoding, chunk_tx, abort, stop_rx).await },
+                                );
+                                crate::host::io_runtime().spawn(async move { serve(request_rx, chunk_rx).await });
                                 parked.finish(Ok(Payload::Text(description)));
                             }
                             Err(message) => parked.finish(Err(message)),
                         }
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -203,7 +197,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
                     // A failed send means the body is gone, which is the same answer as EOF.
-                    if body.requests.try_send(parked).is_err() {
+                    if body.requests.send(parked).is_err() {
                         let state_of_settle = Rc::clone(&state);
                         state_of_settle.bodies.borrow_mut().remove(&key);
                     }
@@ -226,14 +220,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         return Ok(Value::Undefined);
                     };
                     body.cancel.store(true, Ordering::Relaxed);
-                    body.stop.close();
+                    let _ = body.stop.try_send(());
                     // The error goes through the same channel as the chunks, so a read that is
                     // already waiting rejects now instead of waiting for a byte that never comes.
                     let chunks = body.chunks.clone();
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         let _ = chunks.send(Chunk::Error(ABORTED.to_string())).await;
-                    })
-                    .detach();
+                    });
                     Ok(Value::Undefined)
                 },
             )
@@ -252,7 +245,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let body = state.bodies.borrow_mut().remove(&(id as u64));
                     if let Some(body) = body {
                         body.cancel.store(true, Ordering::Relaxed);
-                        body.stop.close();
+                        let _ = body.stop.try_send(());
                     }
                     Ok(Value::Undefined)
                 },
@@ -358,13 +351,13 @@ fn settle(context: &mut Context, capability: PromiseCapability, reply: Reply) {
 }
 
 /// Hand the chunks to whoever asks for them, one read at a time.
-async fn serve(requests: smol::channel::Receiver<Job>, chunks: smol::channel::Receiver<Chunk>) {
-    while let Ok(job) = requests.recv().await {
+async fn serve(mut requests: tokio::sync::mpsc::UnboundedReceiver<Job>, mut chunks: tokio::sync::mpsc::Receiver<Chunk>) {
+    while let Some(job) = requests.recv().await {
         let reply = match chunks.recv().await {
-            Ok(Chunk::Data(bytes)) => Ok(Payload::Bytes(bytes)),
-            Ok(Chunk::End) => Ok(Payload::Text(EOF.to_string())),
-            Ok(Chunk::Error(message)) => Err(message),
-            Err(_) => Ok(Payload::Text(EOF.to_string())),
+            Some(Chunk::Data(bytes)) => Ok(Payload::Bytes(bytes)),
+            Some(Chunk::End) => Ok(Payload::Text(EOF.to_string())),
+            Some(Chunk::Error(message)) => Err(message),
+            None => Ok(Payload::Text(EOF.to_string())),
         };
         job.finish(reply);
     }
@@ -375,9 +368,9 @@ async fn serve(requests: smol::channel::Receiver<Job>, chunks: smol::channel::Re
 async fn pump(
     mut body: http::Body,
     encoding: Encoding,
-    chunks: smol::channel::Sender<Chunk>,
+    chunks: tokio::sync::mpsc::Sender<Chunk>,
     cancel: Arc<AtomicBool>,
-    stop: smol::channel::Receiver<()>,
+    mut stop: tokio::sync::mpsc::Receiver<()>,
 ) {
     let mut decoder = Decoder::new(encoding);
     let mut buffer = vec![0u8; 16 * 1024];
@@ -392,14 +385,10 @@ async fn pump(
             Read(std::io::Result<usize>),
             Stopped,
         }
-        let next = futures_lite::future::or(
-            async { Next::Read(body.read(&mut buffer).await) },
-            async {
-                let _ = stop.recv().await;
-                Next::Stopped
-            },
-        )
-        .await;
+        let next = tokio::select! {
+            read = body.read(&mut buffer) => Next::Read(read),
+            _ = stop.recv() => Next::Stopped,
+        };
         let read = match next {
             Next::Stopped => {
                 drop(body);
@@ -418,14 +407,10 @@ async fn pump(
         let ended = match decoder.push(&buffer[..read]) {
             Ok((bytes, ended)) => {
                 if !bytes.is_empty() {
-                    let sent = futures_lite::future::or(
-                        async { chunks.send(Chunk::Data(bytes)).await.is_ok() },
-                        async {
-                            let _ = stop.recv().await;
-                            false
-                        },
-                    )
-                    .await;
+                    let sent = tokio::select! {
+                        result = chunks.send(Chunk::Data(bytes)) => result.is_ok(),
+                        _ = stop.recv() => false,
+                    };
                     if !sent {
                         drop(body);
                         if cancel.load(Ordering::Relaxed) {

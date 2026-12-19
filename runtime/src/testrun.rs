@@ -60,19 +60,25 @@ pub struct FileResult {
 const SUFFIXES: [&str; 8] = ["ts", "tsx", "js", "jsx", "mjs", "mts", "cjs", "cts"];
 
 fn is_test_file(name: &str) -> bool {
-    let Some((stem, extension)) = name.rsplit_once('.') else { return false };
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
     SUFFIXES.contains(&extension)
-        && ["test", "spec"].iter().any(|word| {
-            stem.ends_with(&format!(".{word}")) || stem.ends_with(&format!("_{word}"))
-        })
+        && ["test", "spec"]
+            .iter()
+            .any(|word| stem.ends_with(&format!(".{word}")) || stem.ends_with(&format!("_{word}")))
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_dir() {
             if name.starts_with('.') || name == "node_modules" || name == "target" {
                 continue;
@@ -96,8 +102,14 @@ pub fn find_tests(root: &Path, filters: &[String]) -> Vec<PathBuf> {
     let mut chosen: Vec<PathBuf> = found
         .into_iter()
         .filter(|path| {
-            let shown = path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
-            filters.iter().any(|filter| shown.contains(filter.trim_start_matches("./")))
+            let shown = path
+                .strip_prefix(root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned();
+            filters
+                .iter()
+                .any(|filter| shown.contains(filter.trim_start_matches("./")))
         })
         .collect();
     for filter in filters {
@@ -113,12 +125,16 @@ pub fn find_tests(root: &Path, filters: &[String]) -> Vec<PathBuf> {
 pub fn run_file(path: &Path, options: &Options, host: Host) -> FileResult {
     match try_run(path, options, host) {
         Ok(result) => result,
-        Err(error) => FileResult { error: Some(error), ..FileResult::default() },
+        Err(error) => FileResult {
+            error: Some(error),
+            ..FileResult::default()
+        },
     }
 }
 
 fn try_run(path: &Path, options: &Options, host: Host) -> Result<FileResult, String> {
-    let absolute = crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let absolute =
+        crate::paths::canonicalize(path).map_err(|error| format!("{}: {error}", path.display()))?;
     crate::compile_cache::set_entry(&absolute);
     let mut driver = crate::entry::realm(host, "")?;
     crate::modules::testing::install(&mut driver)?;
@@ -144,7 +160,8 @@ fn try_run(path: &Path, options: &Options, host: Host) -> Result<FileResult, Str
     let Some(text) = crate::testkit::text_of(&value) else {
         return Err("the tests did not finish: something never settled".into());
     };
-    let summary: serde_json::Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    let summary: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| error.to_string())?;
     if let Some(error) = summary.get("error").and_then(|e| e.as_str()) {
         return Err(error.to_string());
     }
@@ -256,8 +273,12 @@ pub fn run(root: &Path, filters: &[String], options: &Options) -> bool {
     };
     println!();
     println!(" {} pass", total.pass);
-    if total.skip > 0 { println!(" {} skip", total.skip); }
-    if total.todo > 0 { println!(" {} todo", total.todo); }
+    if total.skip > 0 {
+        println!(" {} skip", total.skip);
+    }
+    if total.todo > 0 {
+        println!(" {} todo", total.todo);
+    }
     println!(" {} fail", total.fail + broken);
     println!(" {} expect() calls", total.expects);
     println!(
@@ -308,47 +329,49 @@ fn run_parallel(
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                if options.bail && bail_hit.load(Ordering::Acquire) {
-                    break;
-                }
-                let index = next.fetch_add(1, Ordering::Relaxed);
-                let Some(path) = files.get(index) else {
-                    break;
-                };
-                let (stdout, stderr, result) = run_worker(root, path, options, exe);
-                if options.bail && (result.fail > 0 || result.error.is_some()) {
-                    bail_hit.store(true, Ordering::Release);
-                }
-                {
-                    let _guard = out_lock.lock().unwrap_or_else(|e| e.into_inner());
-                    println!("\n{}:", path.strip_prefix(root).unwrap_or(path).display());
-                    if !stdout.is_empty() {
-                        print!("{stdout}");
-                        if !stdout.ends_with('\n') {
-                            println!();
+            scope.spawn(|| {
+                loop {
+                    if options.bail && bail_hit.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = files.get(index) else {
+                        break;
+                    };
+                    let (stdout, stderr, result) = run_worker(root, path, options, exe);
+                    if options.bail && (result.fail > 0 || result.error.is_some()) {
+                        bail_hit.store(true, Ordering::Release);
+                    }
+                    {
+                        let _guard = out_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        println!("\n{}:", path.strip_prefix(root).unwrap_or(path).display());
+                        if !stdout.is_empty() {
+                            print!("{stdout}");
+                            if !stdout.ends_with('\n') {
+                                println!();
+                            }
+                        }
+                        if !stderr.is_empty() {
+                            eprint!("{stderr}");
+                            if !stderr.ends_with('\n') {
+                                eprintln!();
+                            }
+                        }
+                        if let Some(error) = &result.error {
+                            println!("error: {error}");
                         }
                     }
-                    if !stderr.is_empty() {
-                        eprint!("{stderr}");
-                        if !stderr.ends_with('\n') {
-                            eprintln!();
+                    {
+                        let mut acc = totals.lock().unwrap_or_else(|e| e.into_inner());
+                        if result.error.is_some() {
+                            acc.1 += 1;
                         }
+                        acc.0.pass += result.pass;
+                        acc.0.fail += result.fail;
+                        acc.0.skip += result.skip;
+                        acc.0.todo += result.todo;
+                        acc.0.expects += result.expects;
                     }
-                    if let Some(error) = &result.error {
-                        println!("error: {error}");
-                    }
-                }
-                {
-                    let mut acc = totals.lock().unwrap_or_else(|e| e.into_inner());
-                    if result.error.is_some() {
-                        acc.1 += 1;
-                    }
-                    acc.0.pass += result.pass;
-                    acc.0.fail += result.fail;
-                    acc.0.skip += result.skip;
-                    acc.0.todo += result.todo;
-                    acc.0.expects += result.expects;
                 }
             });
         }
@@ -357,7 +380,12 @@ fn run_parallel(
     totals.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
-fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (String, String, FileResult) {
+fn run_worker(
+    root: &Path,
+    path: &Path,
+    options: &Options,
+    exe: &Path,
+) -> (String, String, FileResult) {
     let mut cmd = Command::new(exe);
     cmd.current_dir(root);
     for preload in &options.preload {
@@ -424,8 +452,16 @@ fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (Strin
         });
     }
 
-    spawn_pipe_reader(child.stdout.take(), Arc::clone(&stdout_buf), Arc::clone(&done));
-    spawn_pipe_reader(child.stderr.take(), Arc::clone(&stderr_buf), Arc::clone(&done));
+    spawn_pipe_reader(
+        child.stdout.take(),
+        Arc::clone(&stdout_buf),
+        Arc::clone(&done),
+    );
+    spawn_pipe_reader(
+        child.stderr.take(),
+        Arc::clone(&stderr_buf),
+        Arc::clone(&done),
+    );
 
     let status = match child.wait() {
         Ok(status) => status,
@@ -468,17 +504,22 @@ fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (Strin
     let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
     let (kept, parsed) = if let Some(pos) = raw_stdout.rfind(WORKER_RESULT_PREFIX) {
         let payload = raw_stdout[pos + WORKER_RESULT_PREFIX.len()..].trim();
-        let parsed = serde_json::from_str::<serde_json::Value>(payload).ok().map(|value| {
-            let count = |key: &str| value.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
-            FileResult {
-                pass: count("pass"),
-                fail: count("fail"),
-                skip: count("skip"),
-                todo: count("todo"),
-                expects: count("expects"),
-                error: value.get("error").and_then(|v| v.as_str()).map(str::to_owned),
-            }
-        });
+        let parsed = serde_json::from_str::<serde_json::Value>(payload)
+            .ok()
+            .map(|value| {
+                let count = |key: &str| value.get(key).and_then(|v| v.as_u64()).unwrap_or(0);
+                FileResult {
+                    pass: count("pass"),
+                    fail: count("fail"),
+                    skip: count("skip"),
+                    todo: count("todo"),
+                    expects: count("expects"),
+                    error: value
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_owned),
+                }
+            });
         (raw_stdout[..pos].to_owned(), parsed)
     } else {
         (raw_stdout.into_owned(), None)
@@ -499,10 +540,16 @@ fn run_worker(root: &Path, path: &Path, options: &Options, exe: &Path) -> (Strin
 fn entry_loaded(driver: &mut crate::driver::Driver) -> Result<bool, String> {
     let mut rejections = driver.take_rejections();
     if !rejections.is_empty() {
-        return Err(format!("the file threw while it was evaluated: {}", rejections.remove(0)));
+        return Err(format!(
+            "the file threw while it was evaluated: {}",
+            rejections.remove(0)
+        ));
     }
     let value = driver.eval("globalThis.__xmas_entry !== undefined")?;
-    Ok(matches!(value, quickjs_oxide::engine::api::core::Value::Bool(true)))
+    Ok(matches!(
+        value,
+        tachyon::engine::api::core::Value::Bool(true)
+    ))
 }
 
 /// Turn the realm until `done` says so, answering true; false once there is nothing left that
@@ -519,52 +566,20 @@ fn turn_until(
     driver: &mut crate::driver::Driver,
     mut done: impl FnMut(&mut crate::driver::Driver) -> Result<bool, String>,
 ) -> Result<bool, String> {
-    use std::time::{Duration, Instant};
     loop {
         let slice = driver.slice()?;
         if done(driver)? {
             return Ok(true);
         }
-        let pending = driver.runtime().is_job_pending().map_err(|error| format!("{error}"))?;
+        let pending = driver
+            .runtime()
+            .is_job_pending()
+            .map_err(|error| format!("{error}"))?;
         if pending || slice.jobs > 0 || slice.timers > 0 || slice.settled > 0 || slice.woken > 0 {
             continue;
         }
-        let sockets = driver.host.bridge.has_work();
-        let outstanding = driver.host.pending.outstanding() > 0;
-        // An unref'd timer alone does not keep the realm going, as in the main loop.
-        if !driver.host.timers.has_ref() && !sockets && !outstanding {
+        if !crate::host::block_on(driver.wait_for_work()) {
             return Ok(false);
-        }
-        match driver.host.timers.next_deadline() {
-            Some(when) => {
-                // Capped, so `done` is asked again often; woken early by host work landing or a
-                // socket becoming ready, so neither waits on the cap.
-                let wait = when.saturating_duration_since(Instant::now()).min(Duration::from_millis(5));
-                if wait.is_zero() {
-                    continue;
-                }
-                if sockets || outstanding {
-                    let bridge = driver.host.bridge.clone();
-                    let host_work = driver.host.pending.clone();
-                    smol::block_on(smol::future::or(
-                        async move {
-                            smol::Timer::after(wait).await;
-                        },
-                        async move {
-                            if sockets {
-                                bridge.wait(&host_work).await;
-                            } else {
-                                host_work.wait().await;
-                            }
-                        },
-                    ));
-                } else {
-                    std::thread::sleep(wait);
-                }
-            }
-            None if sockets => smol::block_on(driver.host.bridge.wait(&driver.host.pending)),
-            None if outstanding => driver.host.pending.wait_blocking(),
-            None => return Ok(false),
         }
     }
 }

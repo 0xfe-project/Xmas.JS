@@ -8,7 +8,7 @@
 //! The bridge has only two functions: __url_parse(input, base) and __url_set(href, field, value),
 //! Both return a JSON string, and the JS side uses JSON.parse to turn it into a property bag.
 
-use quickjs_oxide::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
 use url::Url;
 
 use crate::driver::Driver;

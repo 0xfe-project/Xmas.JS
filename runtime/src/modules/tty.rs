@@ -14,7 +14,7 @@
 
 use std::io::IsTerminal;
 
-use quickjs_oxide::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{Js, JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 

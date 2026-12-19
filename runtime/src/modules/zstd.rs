@@ -12,7 +12,7 @@
 
 use std::io::{Cursor, Read};
 
-use quickjs_oxide::engine::api::core::{Scope, Value};
+use tachyon::engine::api::core::{Scope, Value};
 use ruzstd::decoding::StreamingDecoder;
 
 use crate::driver::Driver;

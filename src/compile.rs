@@ -367,7 +367,7 @@ fn bundle_into(args: &CompileArgs, entry: &Path, dir: &Path) -> anyhow::Result<b
         external_workspace: args.external_workspace,
     };
     println!("Bundling {}...", entry.display());
-    let output = bundle::bundle(&options).map_err(|message| anyhow::anyhow!("{message}\nerror: the bundle failed"))?;
+    let output = xmas_runtime::run_bundle(&options).map_err(|message| anyhow::anyhow!("{message}\nerror: the bundle failed"))?;
     for warning in &output.warnings {
         eprintln!("{warning}");
     }

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use quickjs_oxide::engine::api::core::{Js, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{Js, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::{Console, Level, TimerId, Timers};
@@ -225,7 +225,7 @@ fn arm(
     timers: &Timers,
     state: &Rc<RefCell<State>>,
     console: &Console,
-    invoke: &quickjs_oxide::engine::api::core::CallableRef,
+    invoke: &tachyon::engine::api::core::CallableRef,
     plan: &Rc<Plan>,
 ) {
     let timers_next = timers.clone();

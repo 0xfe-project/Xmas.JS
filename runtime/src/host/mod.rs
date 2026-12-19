@@ -1,7 +1,7 @@
 //! Host capabilities: fs, net, timer, console, env, module.
 //!
 //! The engine layer and modules only go through here; they no longer touch tokio, and business code no longer calls std::fs directly.
-//! Everything is single-threaded (Rc), just like a quickjs-oxide realm: one thread, one world.
+//! Everything is single-threaded (Rc), just like a tachyon realm: one thread, one world.
 //! No trait objects: to swap implementations, replace the whole Host; swapping in a fake one in tests follows the same path.
 
 pub mod bridge;
@@ -33,7 +33,7 @@ pub use server::Server;
 pub use signal::Signals;
 pub use timer::{PromiseSlot, TimerCallback, TimerId, Timers, sleep};
 
-use quickjs_oxide::engine::api::core::{Host as EngineHostTrait, Stream};
+use tachyon::engine::api::core::{Host as EngineHostTrait, Stream};
 
 /// A set of host capabilities. One per thread in the whole process, tied to the realm.
 pub struct Host {
@@ -117,4 +117,28 @@ impl EngineHostTrait for Engine {
     fn write(&mut self, stream: Stream, text: &[u8]) {
         self.console.raw(stream, text);
     }
+}
+
+/// Shared I/O workers. Realm values never enter these Send tasks.
+pub(crate) fn io_runtime() -> &'static tokio::runtime::Runtime {
+    static IO: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2)
+            .enable_all().build().expect("start Tokio I/O workers")
+    });
+    &IO
+}
+
+/// Poll a local future while shared workers drive I/O. Unlike Runtime::block_on,
+/// this does not start a nested runtime inside an embedding application's runtime.
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    let _entered = io_runtime().enter();
+    futures_lite::future::block_on(future)
+}
+
+pub(crate) async fn unblock<F, T>(work: F) -> T
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    io_runtime().spawn_blocking(work).await.expect("blocking host task failed")
 }

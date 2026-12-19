@@ -10,7 +10,7 @@
 //! datagram socket, every read is one datagram and every write is one datagram. Message edges are
 //! what the caller asked for, so the queue keeps them: an empty datagram is still a datagram.
 //!
-//! Name resolution is smol's, on a blocking thread, which is why there is no dns module under all
+//! Name resolution is Tokio's, on a blocking thread, which is why there is no dns module under all
 //! this. There is no TLS: secureTransport 'on' is refused rather than half done.
 
 use std::cell::RefCell;
@@ -19,8 +19,8 @@ use std::net::Shutdown;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use futures_lite::{AsyncReadExt, AsyncWriteExt, future};
-use quickjs_oxide::engine::api::core::{
+use tokio::sync::{mpsc, watch};
+use tachyon::engine::api::core::{
     Context, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
 
@@ -543,26 +543,38 @@ mod win_pipe {
 /// A connected stream: TCP, Unix domain socket, or Windows named pipe / AF_UNIX socket.
 #[derive(Clone)]
 enum Stream {
-    Tcp(Arc<smol::Async<std::net::TcpStream>>),
+    Tcp(Arc<tokio::net::TcpStream>),
     #[cfg(unix)]
-    Unix(Arc<smol::Async<std::os::unix::net::UnixStream>>),
+    Unix(Arc<tokio::net::UnixStream>),
     #[cfg(windows)]
     WinPipe(Arc<win_pipe::WinPipe>),
     #[cfg(windows)]
-    WinUnix(Arc<smol::Async<socket2::Socket>>, String),
+    WinUnix(Arc<async_io::Async<socket2::Socket>>, String),
 }
 
 impl Stream {
     async fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
-            Stream::Tcp(stream) => (&**stream).read(buf).await,
+            Stream::Tcp(stream) => loop {
+                stream.readable().await?;
+                match stream.try_read(buf) {
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    result => break result,
+                }
+            },
             #[cfg(unix)]
-            Stream::Unix(stream) => (&**stream).read(buf).await,
+            Stream::Unix(stream) => loop {
+                stream.readable().await?;
+                match stream.try_read(buf) {
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                    result => break result,
+                }
+            },
             #[cfg(windows)]
             Stream::WinPipe(pipe) => {
                 let len = buf.len();
                 let pipe = Arc::clone(pipe);
-                let chunk = smol::unblock(move || pipe.read_vec(len)).await?;
+                let chunk = crate::host::unblock(move || pipe.read_vec(len)).await?;
                 let count = chunk.len();
                 buf[..count].copy_from_slice(&chunk);
                 Ok(count)
@@ -577,14 +589,38 @@ impl Stream {
 
     async fn write_all(&self, buf: &[u8]) -> std::io::Result<()> {
         match self {
-            Stream::Tcp(stream) => (&**stream).write_all(buf).await,
+            Stream::Tcp(stream) => {
+                let mut rest = buf;
+                while !rest.is_empty() {
+                    stream.writable().await?;
+                    match stream.try_write(rest) {
+                        Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                        Ok(n) => rest = &rest[n..],
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            },
             #[cfg(unix)]
-            Stream::Unix(stream) => (&**stream).write_all(buf).await,
+            Stream::Unix(stream) => {
+                let mut rest = buf;
+                while !rest.is_empty() {
+                    stream.writable().await?;
+                    match stream.try_write(rest) {
+                        Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                        Ok(n) => rest = &rest[n..],
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            },
             #[cfg(windows)]
             Stream::WinPipe(pipe) => {
                 let data = buf.to_vec();
                 let pipe = Arc::clone(pipe);
-                smol::unblock(move || pipe.write_all(&data)).await
+                crate::host::unblock(move || pipe.write_all(&data)).await
             }
             #[cfg(windows)]
             Stream::WinUnix(stream, _) => {
@@ -607,9 +643,9 @@ impl Stream {
 
     fn shutdown(&self, how: Shutdown) -> std::io::Result<()> {
         match self {
-            Stream::Tcp(stream) => stream.get_ref().shutdown(how),
+            Stream::Tcp(stream) => socket2::SockRef::from(&**stream).shutdown(how),
             #[cfg(unix)]
-            Stream::Unix(stream) => stream.get_ref().shutdown(how),
+            Stream::Unix(stream) => socket2::SockRef::from(&**stream).shutdown(how),
             #[cfg(windows)]
             Stream::WinPipe(pipe) => {
                 if how != Shutdown::Write {
@@ -626,19 +662,19 @@ impl Stream {
 /// A bound TCP, Unix domain socket, or Windows named pipe listener.
 #[derive(Clone)]
 enum ListenerSocket {
-    Tcp(Arc<smol::Async<std::net::TcpListener>>),
+    Tcp(Arc<tokio::net::TcpListener>),
     #[cfg(unix)]
-    Unix(Arc<smol::Async<std::os::unix::net::UnixListener>>),
+    Unix(Arc<tokio::net::UnixListener>),
     #[cfg(windows)]
     WinPipe(Arc<win_pipe::WinPipeListener>),
     #[cfg(windows)]
-    WinUnix(Arc<smol::Async<socket2::Socket>>, String),
+    WinUnix(Arc<async_io::Async<socket2::Socket>>, String),
 }
 
 struct Listener {
     socket: ListenerSocket,
-    stop: smol::channel::Sender<()>,
-    stopped: smol::channel::Receiver<()>,
+    stop: watch::Sender<()>,
+    stopped: watch::Receiver<()>,
 }
 
 impl ListenerSocket {
@@ -652,7 +688,6 @@ impl ListenerSocket {
             ListenerSocket::Unix(listener) => {
                 let (stream, _) = listener.accept().await?;
                 let remote = stream
-                    .get_ref()
                     .peer_addr()
                     .ok()
                     .and_then(|a| a.as_pathname().map(|p| p.display().to_string()))
@@ -662,14 +697,14 @@ impl ListenerSocket {
             #[cfg(windows)]
             ListenerSocket::WinPipe(listener) => {
                 let listener = Arc::clone(listener);
-                let pipe = smol::unblock(move || listener.accept()).await?;
+                let pipe = crate::host::unblock(move || listener.accept()).await?;
                 let remote = pipe.path.clone();
                 Ok((Stream::WinPipe(Arc::new(pipe)), remote))
             }
             #[cfg(windows)]
             ListenerSocket::WinUnix(listener, path) => {
                 let (client, _) = listener.read_with(|s| s.accept()).await?;
-                let async_client = smol::Async::new(client)?;
+                let async_client = async_io::Async::new(client)?;
                 Ok((Stream::WinUnix(Arc::new(async_client), path.clone()), path.clone()))
             }
         }
@@ -689,16 +724,16 @@ const MAX_DATAGRAM: usize = 65_507;
 
 /// A bound datagram socket, plus the end of the channel that a pending read watches for a close.
 struct Datagram {
-    socket: Arc<smol::net::UdpSocket>,
-    stop: smol::channel::Sender<()>,
-    stopped: smol::channel::Receiver<()>,
+    socket: Arc<tokio::net::UdpSocket>,
+    stop: watch::Sender<()>,
+    stopped: watch::Receiver<()>,
 }
 
 /// What a datagram read hands over: the socket and its close channel, both Send.
 type Opened = (
-    Arc<smol::net::UdpSocket>,
-    smol::channel::Sender<()>,
-    smol::channel::Receiver<()>,
+    Arc<tokio::net::UdpSocket>,
+    watch::Sender<()>,
+    watch::Receiver<()>,
 );
 
 /// The open sockets of this realm. An id comes from JS, the same way fetch ids do.
@@ -707,15 +742,15 @@ struct State {
     sockets: RefCell<BTreeMap<u64, Stream>>,
     /// Sockets still being connected. The stream travels here because the connect task runs off
     /// the realm thread and the map is not Send.
-    opening: RefCell<BTreeMap<u64, smol::channel::Receiver<Stream>>>,
+    opening: RefCell<BTreeMap<u64, mpsc::Receiver<Stream>>>,
     datagrams: RefCell<BTreeMap<u64, Datagram>>,
     /// Datagram sockets still being bound, for the same reason.
-    binding: RefCell<BTreeMap<u64, smol::channel::Receiver<Opened>>>,
+    binding: RefCell<BTreeMap<u64, mpsc::Receiver<Opened>>>,
     listeners: RefCell<BTreeMap<u64, Listener>>,
     /// Listeners still being bound, for the same reason as `opening`.
-    listening: RefCell<BTreeMap<u64, smol::channel::Receiver<ListenerSocket>>>,
+    listening: RefCell<BTreeMap<u64, mpsc::Receiver<ListenerSocket>>>,
     /// Accepted connections on their way to `sockets`, keyed by the id JS gave the connection.
-    accepting: RefCell<BTreeMap<u64, smol::channel::Receiver<Stream>>>,
+    accepting: RefCell<BTreeMap<u64, mpsc::Receiver<Stream>>>,
 }
 
 pub fn install(driver: &mut Driver) -> Result<(), String> {
@@ -744,15 +779,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let capability = scope.new_promise()?;
                     let promise = capability.promise.clone();
 
-                    let (stream_tx, stream_rx) = smol::channel::unbounded::<Stream>();
-                    state.opening.borrow_mut().insert(key, stream_rx.clone());
+                    let (stream_tx, stream_rx) = mpsc::channel::<Stream>(1);
+                    state.opening.borrow_mut().insert(key, stream_rx);
 
                     let state_of_settle = Rc::clone(&state);
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let opening = state_of_settle.opening.borrow_mut().remove(&key);
                             if reply.is_ok()
-                                && let Some(opening) = opening
+                                && let Some(mut opening) = opening
                             {
                                 // The stream was sent before the job finished, so it is here.
                                 if let Ok(stream) = opening.try_recv() {
@@ -762,7 +797,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         match open(&hostname, port as u16).await {
                             Ok((stream, remote, local)) => {
                                 let _ = stream_tx.send(stream).await;
@@ -770,8 +805,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             }
                             Err(message) => parked.finish(Err(message)),
                         }
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -796,15 +830,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let capability = scope.new_promise()?;
                     let promise = capability.promise.clone();
 
-                    let (stream_tx, stream_rx) = smol::channel::unbounded::<Stream>();
-                    state.opening.borrow_mut().insert(key, stream_rx.clone());
+                    let (stream_tx, stream_rx) = mpsc::channel::<Stream>(1);
+                    state.opening.borrow_mut().insert(key, stream_rx);
 
                     let state_of_settle = Rc::clone(&state);
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let opening = state_of_settle.opening.borrow_mut().remove(&key);
                             if reply.is_ok()
-                                && let Some(opening) = opening
+                                && let Some(mut opening) = opening
                                 && let Ok(stream) = opening.try_recv()
                             {
                                 state_of_settle.sockets.borrow_mut().insert(key, stream);
@@ -812,7 +846,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         match open_pipe(&path).await {
                             Ok((stream, remote, local)) => {
                                 let _ = stream_tx.send(stream).await;
@@ -820,8 +854,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             }
                             Err(message) => parked.finish(Err(message)),
                         }
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -849,7 +882,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         let mut buffer = vec![0u8; 16 * 1024];
                         let reply = match stream.read(&mut buffer).await {
                             Ok(0) => Ok(Payload::Text(EOF.to_string())),
@@ -860,8 +893,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             Err(error) => Err(error.to_string()),
                         };
                         parked.finish(reply);
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -895,14 +927,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         let reply = match stream.write_all(&data).await {
                             Ok(()) => Ok(Payload::Text(String::new())),
                             Err(error) => Err(error.to_string()),
                         };
                         parked.finish(reply);
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -961,7 +992,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     // Nagle is a TCP option. A pipe has none, and node treats the call as a
                     // no-op there, so only a Tcp stream is reached.
                     if let Some(Stream::Tcp(stream)) = state.sockets.borrow().get(&(id as u64)) {
-                        let _ = stream.get_ref().set_nodelay(on);
+                        let _ = stream.set_nodelay(on);
                     }
                     Ok(Value::Undefined)
                 },
@@ -979,7 +1010,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 3,
                 move |_scope: &mut Scope<'_>, id: f64, on: bool, delay: f64| {
                     if let Some(Stream::Tcp(stream)) = state.sockets.borrow().get(&(id as u64)) {
-                        let socket = socket2::SockRef::from(stream.get_ref());
+                        let socket = socket2::SockRef::from(&**stream);
                         let _ = socket.set_keepalive(on);
                         if on && delay > 0.0 {
                             let keepalive = socket2::TcpKeepalive::new()
@@ -1013,7 +1044,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let capability = scope.new_promise()?;
                     let promise = capability.promise.clone();
 
-                    let (opened_tx, opened_rx) = smol::channel::unbounded::<Opened>();
+                    let (opened_tx, opened_rx) = mpsc::channel::<Opened>(1);
                     state.binding.borrow_mut().insert(key, opened_rx);
 
                     let state_of_settle = Rc::clone(&state);
@@ -1021,7 +1052,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let binding = state_of_settle.binding.borrow_mut().remove(&key);
                             if reply.is_ok()
-                                && let Some(binding) = binding
+                                && let Some(mut binding) = binding
                                 && let Ok((socket, stop, stopped)) = binding.try_recv()
                             {
                                 state_of_settle.datagrams.borrow_mut().insert(
@@ -1036,7 +1067,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         let bound = open_datagram(
                             &remote_host,
                             remote_port as u16,
@@ -1051,8 +1082,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             }
                             Err(message) => parked.finish(Err(message)),
                         }
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -1095,14 +1125,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         let reply = match socket.send(&data).await {
                             Ok(_) => Ok(Payload::Text(String::new())),
                             Err(error) => Err(error.to_string()),
                         };
                         parked.finish(reply);
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -1120,7 +1149,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 "__udp_recv",
                 1,
                 move |scope: &mut Scope<'_>, id: f64| -> Result<Value, RuntimeError> {
-                    let Some((socket, stopped)) =
+                    let Some((socket, mut stopped)) =
                         state.datagrams.borrow().get(&(id as u64)).map(|datagram| {
                             (Arc::clone(&datagram.socket), datagram.stopped.clone())
                         })
@@ -1134,28 +1163,18 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         // A datagram read has to be raceable against the socket being closed:
                         // nothing else will ever wake it, and a task parked forever keeps the
                         // socket alive.
-                        let reply = match future::or(
-                            async move {
-                                let mut buffer = vec![0u8; MAX_DATAGRAM];
-                                match socket.recv(&mut buffer).await {
-                                    Ok(read) => {
-                                        buffer.truncate(read);
-                                        Ok(Some(buffer))
-                                    }
-                                    Err(error) => Err(error.to_string()),
-                                }
-                            },
-                            async move {
-                                let _ = stopped.recv().await;
-                                Ok(None)
-                            },
-                        )
-                        .await
-                        {
+                        let mut buffer = vec![0u8; MAX_DATAGRAM];
+                        let reply = match tokio::select! {
+                            result = socket.recv(&mut buffer) => result.map(|read| {
+                                buffer.truncate(read);
+                                Some(buffer)
+                            }).map_err(|e| e.to_string()),
+                            _ = stopped.changed() => Ok(None),
+                        } {
                             // None is a socket that was closed under the read, and an empty
                             // datagram is not that: it comes back as zero bytes.
                             Ok(None) => Ok(Payload::Text(EOF.to_string())),
@@ -1163,8 +1182,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             Err(message) => Err(message),
                         };
                         parked.finish(reply);
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -1184,7 +1202,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     if let Some(datagram) = state.datagrams.borrow_mut().remove(&(id as u64)) {
                         // Wake a read that is waiting: a datagram socket has no end of file, so
                         // this is the only way it hears about a close.
-                        let _ = datagram.stop.try_send(());
+                        let _ = datagram.stop.send(());
                     }
                     state.binding.borrow_mut().remove(&(id as u64));
                     Ok(Value::Undefined)
@@ -1211,7 +1229,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let capability = scope.new_promise()?;
                     let promise = capability.promise.clone();
 
-                    let (bound_tx, bound_rx) = smol::channel::unbounded();
+                    let (bound_tx, bound_rx) = mpsc::channel(1);
                     state.listening.borrow_mut().insert(key, bound_rx);
 
                     let state_of_settle = Rc::clone(&state);
@@ -1219,10 +1237,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let listening = state_of_settle.listening.borrow_mut().remove(&key);
                             if reply.is_ok()
-                                && let Some(listening) = listening
+                                && let Some(mut listening) = listening
                                 && let Ok(socket) = listening.try_recv()
                             {
-                                let (stop, stopped) = smol::channel::unbounded();
+                                let (stop, stopped) = watch::channel(());
                                 state_of_settle.listeners.borrow_mut().insert(
                                     key,
                                     Listener {
@@ -1235,7 +1253,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         match bind(&hostname, port as u16).await {
                             Ok((socket, local)) => {
                                 let _ = bound_tx.send(socket).await;
@@ -1243,8 +1261,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             }
                             Err(message) => parked.finish(Err(message)),
                         }
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -1269,7 +1286,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let capability = scope.new_promise()?;
                     let promise = capability.promise.clone();
 
-                    let (bound_tx, bound_rx) = smol::channel::unbounded();
+                    let (bound_tx, bound_rx) = mpsc::channel(1);
                     state.listening.borrow_mut().insert(key, bound_rx);
 
                     let state_of_settle = Rc::clone(&state);
@@ -1277,10 +1294,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let listening = state_of_settle.listening.borrow_mut().remove(&key);
                             if reply.is_ok()
-                                && let Some(listening) = listening
+                                && let Some(mut listening) = listening
                                 && let Ok(socket) = listening.try_recv()
                             {
-                                let (stop, stopped) = smol::channel::unbounded();
+                                let (stop, stopped) = watch::channel(());
                                 state_of_settle.listeners.borrow_mut().insert(
                                     key,
                                     Listener {
@@ -1293,7 +1310,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
+                    crate::host::io_runtime().spawn(async move {
                         match bind_pipe(&path).await {
                             Ok((socket, local)) => {
                                 let _ = bound_tx.send(socket).await;
@@ -1301,8 +1318,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             }
                             Err(message) => parked.finish(Err(message)),
                         }
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -1323,7 +1339,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       id: f64,
                       connection: f64|
                       -> Result<Value, RuntimeError> {
-                    let Some((socket, stopped)) =
+                    let Some((socket, mut stopped)) =
                         state.listeners.borrow().get(&(id as u64)).map(|listener| {
                             (listener.socket.clone(), listener.stopped.clone())
                         })
@@ -1334,14 +1350,14 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let capability = scope.new_promise()?;
                     let promise = capability.promise.clone();
 
-                    let (stream_tx, stream_rx) = smol::channel::unbounded::<Stream>();
+                    let (stream_tx, stream_rx) = mpsc::channel::<Stream>(1);
                     state.accepting.borrow_mut().insert(key, stream_rx);
 
                     let state_of_settle = Rc::clone(&state);
                     let parked =
                         pending.park(Box::new(move |context: &mut Context, reply: Reply| {
                             let accepting = state_of_settle.accepting.borrow_mut().remove(&key);
-                            if let Some(accepting) = accepting
+                            if let Some(mut accepting) = accepting
                                 && let Ok(stream) = accepting.try_recv()
                             {
                                 state_of_settle.sockets.borrow_mut().insert(key, stream);
@@ -1349,22 +1365,17 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             settle(context, capability, reply);
                         }));
 
-                    smol::spawn(async move {
-                        let reply = match future::or(
-                            async move { socket.accept().await.map(Some) },
-                            async move {
-                                let _ = stopped.recv().await;
-                                Ok(None)
-                            },
-                        )
-                        .await
-                        {
+                    crate::host::io_runtime().spawn(async move {
+                        let reply = match tokio::select! {
+                            result = socket.accept() => result.map(Some),
+                            _ = stopped.changed() => Ok(None),
+                        } {
                             Ok(None) => Ok(Payload::Text(EOF.to_string())),
                             Ok(Some((stream, remote))) => {
                                 let local = match &stream {
-                                    Stream::Tcp(s) => s.get_ref().local_addr().ok().map(|a| a.to_string()).unwrap_or_default(),
+                                    Stream::Tcp(s) => s.local_addr().ok().map(|a| a.to_string()).unwrap_or_default(),
                                     #[cfg(unix)]
-                                    Stream::Unix(s) => s.get_ref().local_addr().ok().and_then(|a| a.as_pathname().map(|p| p.display().to_string())).unwrap_or_default(),
+                                    Stream::Unix(s) => s.local_addr().ok().and_then(|a| a.as_pathname().map(|p| p.display().to_string())).unwrap_or_default(),
                                     #[cfg(windows)]
                                     Stream::WinPipe(pipe) => pipe.path.clone(),
                                     #[cfg(windows)]
@@ -1376,8 +1387,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             Err(e) => Err(e.to_string()),
                         };
                         parked.finish(reply);
-                    })
-                    .detach();
+                    });
 
                     Ok(Value::Object(promise))
                 },
@@ -1397,7 +1407,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     if let Some(listener) = state.listeners.borrow_mut().remove(&(id as u64)) {
                         // Wake an accept that is waiting; dropping the last Arc closes the socket.
                         listener.socket.close();
-                        let _ = listener.stop.try_send(());
+                        let _ = listener.stop.send(());
                     }
                     state.listening.borrow_mut().remove(&(id as u64));
                     Ok(Value::Undefined)
@@ -1422,20 +1432,18 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
 /// Connect, and report both ends as text.
 async fn open(hostname: &str, port: u16) -> Result<(Stream, String, String), String> {
-    let addresses = smol::net::resolve((hostname, port))
+    let addresses = tokio::net::lookup_host((hostname, port))
         .await
         .map_err(|error| format!("{hostname}: {error}"))?;
     let mut last = format!("{hostname}: {port} did not resolve to anything");
     for address in addresses {
-        match smol::Async::<std::net::TcpStream>::connect(address).await {
+        match tokio::net::TcpStream::connect(address).await {
             Ok(stream) => {
                 let remote = stream
-                    .get_ref()
                     .peer_addr()
                     .map(|address| address.to_string())
                     .unwrap_or_default();
                 let local = stream
-                    .get_ref()
                     .local_addr()
                     .map(|address| address.to_string())
                     .unwrap_or_default();
@@ -1450,12 +1458,10 @@ async fn open(hostname: &str, port: u16) -> Result<(Stream, String, String), Str
 /// Connect to a Unix domain socket or Windows named pipe.
 #[cfg(unix)]
 async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
-    use std::os::unix::net::UnixStream as StdUnixStream;
-    let stream = smol::Async::<StdUnixStream>::connect(path)
+    let stream = tokio::net::UnixStream::connect(path)
         .await
         .map_err(|error| format!("{path}: {error}"))?;
     let local = stream
-        .get_ref()
         .local_addr()
         .ok()
         .and_then(|a| a.as_pathname().map(|p| p.display().to_string()))
@@ -1467,7 +1473,7 @@ async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
 async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
     if let Some(pipe_name) = win_pipe::normalize_pipe_name(path) {
         let name_for_open = pipe_name.clone();
-        let pipe = smol::unblock(move || win_pipe::WinPipe::connect(&name_for_open))
+        let pipe = crate::host::unblock(move || win_pipe::WinPipe::connect(&name_for_open))
             .await
             .map_err(|error| format!("{path}: {error}"))?;
         return Ok((Stream::WinPipe(Arc::new(pipe)), pipe_name.clone(), pipe_name));
@@ -1486,7 +1492,7 @@ async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
         Err(error) => return Err(format!("{path}: {error}")),
     }
     let async_sock =
-        smol::Async::new_nonblocking(socket).map_err(|error| format!("{path}: {error}"))?;
+        async_io::Async::new_nonblocking(socket).map_err(|error| format!("{path}: {error}"))?;
     async_sock
         .writable()
         .await
@@ -1504,10 +1510,9 @@ async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
 /// Bind a Unix domain socket or Windows named pipe listener.
 #[cfg(unix)]
 async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
-    use std::os::unix::net::UnixListener as StdUnixListener;
     // Remove existing socket file if present
     let _ = std::fs::remove_file(path);
-    let listener = smol::Async::<StdUnixListener>::bind(path)
+    let listener = tokio::net::UnixListener::bind(path)
         .map_err(|error| format!("bind {path}: {error}"))?;
     Ok((ListenerSocket::Unix(Arc::new(listener)), path.to_string()))
 }
@@ -1516,7 +1521,7 @@ async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
 async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
     if let Some(pipe_name) = win_pipe::normalize_pipe_name(path) {
         let name_for_bind = pipe_name.clone();
-        let listener = smol::unblock(move || win_pipe::WinPipeListener::bind(&name_for_bind))
+        let listener = crate::host::unblock(move || win_pipe::WinPipeListener::bind(&name_for_bind))
             .await
             .map_err(|error| format!("bind {path}: {error}"))?;
         return Ok((ListenerSocket::WinPipe(Arc::new(listener)), pipe_name));
@@ -1531,7 +1536,7 @@ async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
     socket
         .listen(128)
         .map_err(|error| format!("bind {path}: {error}"))?;
-    let async_sock = smol::Async::new(socket).map_err(|error| format!("bind {path}: {error}"))?;
+    let async_sock = async_io::Async::new(socket).map_err(|error| format!("bind {path}: {error}"))?;
     Ok((
         ListenerSocket::WinUnix(Arc::new(async_sock), path.to_string()),
         path.to_string(),
@@ -1544,15 +1549,14 @@ async fn bind(
     hostname: &str,
     port: u16,
 ) -> Result<(ListenerSocket, String), String> {
-    let addresses = smol::net::resolve((hostname, port))
+    let addresses = tokio::net::lookup_host((hostname, port))
         .await
         .map_err(|error| format!("{hostname}: {error}"))?;
     let mut last = format!("{hostname}: {port} did not resolve to anything");
     for address in addresses {
-        match smol::Async::<std::net::TcpListener>::bind(address) {
+        match tokio::net::TcpListener::bind(address).await {
             Ok(listener) => {
                 let local = listener
-                    .get_ref()
                     .local_addr()
                     .map(|address| format!("{}\u{0}{}", address.ip(), address.port()))
                     .unwrap_or_default();
@@ -1573,17 +1577,16 @@ async fn open_datagram(
     local_port: u16,
 ) -> Result<
     (
-        Arc<smol::net::UdpSocket>,
-        smol::channel::Sender<()>,
-        smol::channel::Receiver<()>,
+        Arc<tokio::net::UdpSocket>,
+        watch::Sender<()>,
+        watch::Receiver<()>,
         String,
     ),
     String,
 > {
-    let address = smol::net::resolve((remote_host, remote_port))
+    let address = tokio::net::lookup_host((remote_host, remote_port))
         .await
         .map_err(|error| format!("{remote_host}: {error}"))?
-        .into_iter()
         .next()
         .ok_or_else(|| format!("{remote_host}: did not resolve to anything"))?;
 
@@ -1600,7 +1603,7 @@ async fn open_datagram(
     } else {
         format!("{local_host}:{local_port}")
     };
-    let socket = smol::net::UdpSocket::bind(bind.as_str())
+    let socket = tokio::net::UdpSocket::bind(bind.as_str())
         .await
         .map_err(|error| format!("bind {bind}: {error}"))?;
     // Connect on a datagram socket only fixes the peer: the kernel drops datagrams from anyone
@@ -1614,7 +1617,7 @@ async fn open_datagram(
         .local_addr()
         .map(|address| format!("{}\u{0}{}", address.ip(), address.port()))
         .unwrap_or_default();
-    let (stop, stopped) = smol::channel::unbounded();
+    let (stop, stopped) = watch::channel(());
     Ok((Arc::new(socket), stop, stopped, local))
 }
 

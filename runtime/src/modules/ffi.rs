@@ -39,7 +39,7 @@ use std::thread::ThreadId;
 
 use libffi::low::{CodePtr, ffi_cif};
 use libffi::middle::{Arg, Cif, Closure, Type};
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     CallableRef, Context, FunctionOptions, JsBigInt, JsString, ObjectRef, PropertyKey, RuntimeError,
     Scope, Value,
 };
@@ -794,7 +794,7 @@ fn define(
     global: &ObjectRef,
     name: &str,
     length: u32,
-    function: impl quickjs_oxide::engine::api::core::HostFunction<quickjs_oxide::engine::api::core::Raw>,
+    function: impl tachyon::engine::api::core::HostFunction<tachyon::engine::api::core::Raw>,
 ) -> Result<(), String> {
     driver
         .context()
@@ -911,7 +911,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 _ => String::new(),
             };
             let list = scope.arg(3);
-            let args: Vec<f64> = quickjs_oxide::engine::api::core::FromJs::from_js(scope, list)?;
+            let args: Vec<f64> = tachyon::engine::api::core::FromJs::from_js(scope, list)?;
             let returns = number_arg(scope, 4);
             let signature = Rc::new(signature(scope, &args, returns)?);
             let Some(open) = state.borrow().libraries.get(&id).map(|library| library.open.clone())
@@ -933,10 +933,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let console = driver.host.console.clone();
         define(driver, &global, "__ffi_callback", 4, move |scope: &mut Scope<'_>| {
             let function = scope.arg(0);
-            let function: CallableRef = quickjs_oxide::engine::api::core::FromJs::from_js(scope, function)
+            let function: CallableRef = tachyon::engine::api::core::FromJs::from_js(scope, function)
                 .map_err(|_| super::throw(scope, "JSCallback needs a function"))?;
             let list = scope.arg(1);
-            let args: Vec<f64> = quickjs_oxide::engine::api::core::FromJs::from_js(scope, list)?;
+            let args: Vec<f64> = tachyon::engine::api::core::FromJs::from_js(scope, list)?;
             let returns = number_arg(scope, 2);
             let threadsafe = matches!(scope.arg(3), Value::Bool(true));
             let Signature { args, returns, cif } = signature(scope, &args, returns)?;

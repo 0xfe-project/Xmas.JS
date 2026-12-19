@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use quickjs_oxide::engine::api::core::Value;
+use tachyon::engine::api::core::Value;
 use xmas_runtime::testkit::{Harness, text_of};
 
 mod common;

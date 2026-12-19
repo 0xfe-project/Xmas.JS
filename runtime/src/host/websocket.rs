@@ -15,10 +15,12 @@ use std::io;
 use std::rc::Rc;
 
 use futures_lite::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use trillium_http::Upgrade;
+use tokio::sync::mpsc;
+use tokio_util::compat::TokioAsyncReadCompatExt;
+use trillium::Upgrade;
 
 use crate::host::pending::{Job, Payload};
-use crate::host::server::Transport;
+
 use crate::host::tls::ClientOptions;
 
 /// Not a wire opcode: the handshake is done, which is the JS side's cue to fire open.
@@ -53,16 +55,16 @@ pub struct Ws {
     pub accept: String,
     inbound: RefCell<VecDeque<Vec<u8>>>,
     waiting: RefCell<Option<Job>>,
-    outbox: smol::channel::Sender<Vec<u8>>,
-    room: smol::channel::Sender<()>,
+    outbox: mpsc::UnboundedSender<Vec<u8>>,
+    room: mpsc::Sender<()>,
     ended: Cell<bool>,
 }
 
 /// The ends the frame loop holds. They are taken out of the state before the loop starts, so the
 /// realm side cannot move them anywhere.
 pub struct Pipes {
-    outgoing: smol::channel::Receiver<Vec<u8>>,
-    roomed: smol::channel::Receiver<()>,
+    outgoing: mpsc::UnboundedReceiver<Vec<u8>>,
+    roomed: mpsc::Receiver<()>,
 }
 
 impl Ws {
@@ -70,8 +72,8 @@ impl Ws {
     pub fn new(accept: String) -> (Rc<Ws>, Pipes) {
         // Unbounded: a handler that sends faster than the wire takes it buffers here. The other
         // end of a JS send would be a promise, and deno's socket.send is not one.
-        let (outbox, outgoing) = smol::channel::unbounded();
-        let (room, roomed) = smol::channel::bounded(1);
+        let (outbox, outgoing) = mpsc::unbounded_channel();
+        let (room, roomed) = mpsc::channel(1);
         let ws = Rc::new(Ws {
             accept,
             inbound: RefCell::new(VecDeque::new()),
@@ -128,14 +130,13 @@ impl Ws {
 
     /// Queue a message for the wire. False when the connection is already gone.
     pub fn send(&self, message: Vec<u8>) -> bool {
-        self.outbox.try_send(message).is_ok()
+        self.outbox.send(message).is_ok()
     }
 }
 
 /// Run one upgraded server connection until it ends.
-pub async fn serve(ws: Rc<Ws>, pipes: Pipes, mut upgrade: Upgrade<Transport>) {
-    let initial_buf = upgrade.take_buffer();
-    let transport = upgrade.into_transport();
+pub async fn serve(ws: Rc<Ws>, pipes: Pipes, upgrade: Upgrade) {
+    let (initial_buf, transport) = upgrade.into_transport();
     run_loop(ws, pipes, transport, false, initial_buf, vec![OP_OPEN]).await;
 }
 
@@ -147,7 +148,8 @@ pub async fn connect(
     protocols: Vec<String>,
     extra_headers: Vec<(String, String)>,
 ) {
-    if let Err(reason) = connect_inner(Rc::clone(&ws), pipes, &url, &protocols, &extra_headers).await
+    if let Err(reason) =
+        connect_inner(Rc::clone(&ws), pipes, &url, &protocols, &extra_headers).await
     {
         ws.deliver(with_opcode(OP_ERROR, reason.into_bytes()));
         ws.end();
@@ -189,10 +191,11 @@ async fn connect_inner(
         None => path.to_owned(),
     };
 
-    let tcp = smol::net::TcpStream::connect((host_clean, port))
+    let tcp = tokio::net::TcpStream::connect((host_clean, port))
         .await
         .map_err(|e| format!("websocket: connect {host}:{port}: {e}"))?;
     let _ = tcp.set_nodelay(true);
+    let tcp = tcp.compat();
 
     if tls {
         let config = crate::host::tls::client_config(&ClientOptions::default())?;
@@ -262,7 +265,10 @@ async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
         "GET {target} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n"
     );
     if !protocols.is_empty() {
-        request.push_str(&format!("Sec-WebSocket-Protocol: {}\r\n", protocols.join(", ")));
+        request.push_str(&format!(
+            "Sec-WebSocket-Protocol: {}\r\n",
+            protocols.join(", ")
+        ));
     }
     for (name, value) in extra_headers {
         if name.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
@@ -312,7 +318,9 @@ async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     let version = status_parts.next().unwrap_or("");
     let status_code = status_parts.next().unwrap_or("");
     if !version.starts_with("HTTP/") || status_code != "101" {
-        return Err(format!("websocket: unexpected server response: {status_line}"));
+        return Err(format!(
+            "websocket: unexpected server response: {status_line}"
+        ));
     }
 
     let mut has_upgrade = false;
@@ -347,7 +355,9 @@ async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
     if let Some(ref proto) = negotiated
         && (protocols.is_empty() || !protocols.iter().any(|p| p == proto))
     {
-        return Err(format!("websocket: server chose unrequested subprotocol '{proto}'"));
+        return Err(format!(
+            "websocket: server chose unrequested subprotocol '{proto}'"
+        ));
     }
 
     Ok((trailing, negotiated))
@@ -355,7 +365,7 @@ async fn client_handshake<S: AsyncRead + AsyncWrite + Unpin>(
 
 async fn run_loop<S: AsyncRead + AsyncWrite + Unpin>(
     ws: Rc<Ws>,
-    pipes: Pipes,
+    mut pipes: Pipes,
     mut stream: S,
     mask_outgoing: bool,
     initial_buf: Vec<u8>,
@@ -383,7 +393,10 @@ async fn run_loop<S: AsyncRead + AsyncWrite + Unpin>(
             if message.first() == Some(&OP_CLOSE) {
                 closing = true;
             }
-            if write_frame(&mut stream, &message, mask_outgoing).await.is_err() {
+            if write_frame(&mut stream, &message, mask_outgoing)
+                .await
+                .is_err()
+            {
                 ws.end();
                 return;
             }
@@ -395,17 +408,16 @@ async fn run_loop<S: AsyncRead + AsyncWrite + Unpin>(
 
         // Stop reading while the JS side is behind; the socket is the only place left to push back.
         while ws.queued() >= QUEUE && !ws.waiting() {
-            if pipes.roomed.recv().await.is_err() {
+            if pipes.roomed.recv().await.is_none() {
                 ws.end();
                 return;
             }
         }
 
-        let next = futures_lite::future::or(
-            async { reader.frame(&mut stream).await.map(Next::Frame) },
-            async { pipes.outgoing.recv().await.ok().map(Next::Out) },
-        )
-        .await;
+        let next = tokio::select! {
+            frame=reader.frame(&mut stream)=>frame.map(Next::Frame),
+            message=pipes.outgoing.recv()=>message.map(Next::Out),
+        };
 
         match next {
             None => {
@@ -593,7 +605,13 @@ async fn write_frame<S: AsyncWriteExt + Unpin>(
     };
     let mask_bit = if mask { 0x80u8 } else { 0x00u8 };
     let len = payload.len();
-    let extra = if len < 126 { 0 } else if len <= u16::MAX as usize { 2 } else { 8 };
+    let extra = if len < 126 {
+        0
+    } else if len <= u16::MAX as usize {
+        2
+    } else {
+        8
+    };
     let mut frame = Vec::with_capacity(2 + extra + if mask { 4 } else { 0 } + len);
     frame.push(0x80 | opcode);
     if len < 126 {

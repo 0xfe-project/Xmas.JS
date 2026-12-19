@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{JsString, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::exec::{self, Running};
@@ -295,7 +295,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 0,
                 move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
                     pending::start(scope, &pending, async move {
-                        let bytes = smol::unblock(|| {
+                        let bytes = crate::host::unblock(|| {
                             let mut bytes = Vec::new();
                             std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes)
                                 .map(|_| bytes)
@@ -319,7 +319,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 0,
                 move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
                     pending::start(scope, &pending, async move {
-                        let line = smol::unblock(|| {
+                        let line = crate::host::unblock(|| {
                             let mut line = String::new();
                             match std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)
                             {

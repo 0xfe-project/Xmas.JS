@@ -1,34 +1,21 @@
-//! node:http: Node's server shape, on trillium's HTTP/1.1 machinery, on the realm's own thread.
-//!
-//! The parsing, framing, keep-alive, pipelining and 100-continue are trillium's (host/server.rs
-//! explains why the connections live on this thread at all). This file is the part Node code
-//! expects around them: createServer(listener), IncomingMessage with a body, ServerResponse with
-//! writeHead/write/end, and address().
-//!
-//! A request is a direct call into the realm: the connection future posts an event, the loop
-//! answers it with the engine in hand, and the handler's socket writes come back through the same
-//! slot the serve module uses. Nothing here is Send and nothing hops threads.
-//!
-//! node:https's server is this one with TLS in front: `__https_configure` gives a server id a
-//! rustls configuration (host/tls.rs), and every connection that server accepts is handshaken
-//! before trillium reads a byte of it. Everything after the handshake is the same code.
+//! node:http and node:https. Trillium runs the connection and forwards the
+//! parsed request to this realm. JS values and the response slots stay local.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::io;
+
 use std::rc::Rc;
-use std::sync::Arc;
+
 use std::time::Duration;
 
-use futures_lite::future;
-use quickjs_oxide::engine::api::core::{
+use tachyon::engine::api::core::{
     CallableRef, Context, FromJs, IntoJs, PromiseCapability, RuntimeError, Scope, Value,
 };
-use trillium::{Conn, Transport};
-use trillium_http::{Body, HttpConfig, HttpContext};
-use trillium_rustls::RustlsServerTransport;
+use tokio::sync::mpsc;
+use trillium::Conn;
+use trillium_http::Body;
+
 use trillium_rustls::futures_rustls::TlsAcceptor;
-use trillium_smol::SmolTransport;
 
 use crate::driver::Driver;
 use crate::host::bridge::{Bridge, Event, Request as Incoming};
@@ -44,10 +31,6 @@ const PRELUDE: &str = include_str!("../../js/http.js");
 /// whole body at once, so the cap is what keeps that promise affordable.
 const MAX_BODY: usize = 128 * 1024 * 1024;
 
-/// How long a TLS client has to finish its handshake before the connection is dropped, so a peer
-/// that connects and says nothing does not hold a future open forever.
-const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
-
 /// How long a handler may take before its connection is answered with 504. A streaming answer
 /// settles its head at once, so this only bounds handlers that never answer at all.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
@@ -56,7 +39,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     /// The realm's next server id comes from JS, so nothing is allocated here twice.
-    servers: RefCell<BTreeMap<u64, smol::channel::Sender<Option<Job>>>>,
+    servers: RefCell<BTreeMap<u64, mpsc::Sender<Option<Job>>>>,
     /// The TLS configuration of each https server, by the same id. A server with none is plain.
     tls: RefCell<BTreeMap<u64, TlsAcceptor>>,
 }
@@ -97,17 +80,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         .map(|address| address.port())
                         .unwrap_or(port as u16);
 
-                    let (stop, stopped) = smol::channel::bounded::<Option<Job>>(1);
+                    let (stop, stopped) = mpsc::channel::<Option<Job>>(1);
                     state.servers.borrow_mut().insert(id, stop);
-                    let context = Arc::new(HttpContext::new().with_config(
-                        HttpConfig::default().with_received_body_max_len(128 * 1024 * 1024),
-                    ));
                     let acceptor = state.tls.borrow().get(&id).cloned();
                     bridge.spawn(accept(
                         listener,
                         id,
                         acceptor,
-                        context,
                         bridge.clone(),
                         Rc::clone(&realm_slots),
                         stopped,
@@ -350,134 +329,24 @@ async fn accept(
     listener: TcpListener,
     server: u64,
     acceptor: Option<TlsAcceptor>,
-    context: Arc<HttpContext>,
+
     bridge: Bridge,
     realm_slots: Rc<slots::State>,
-    stopped: smol::channel::Receiver<Option<Job>>,
+    stopped: mpsc::Receiver<Option<Job>>,
 ) {
-    loop {
-        let accepted = future::or(
-            async {
-                let job = stopped.recv().await.ok().flatten();
-                Err(job)
-            },
-            async { Ok(listener.accept().await) },
-        )
-        .await;
-        let accepted = match accepted {
-            Ok(accepted) => accepted,
-            Err(job) => {
-                drop(listener);
-                if let Some(job) = job {
-                    job.finish(Ok(Payload::Text(String::new())));
-                }
-                return;
-            }
-        };
-        match accepted {
-            Ok((stream, peer)) => {
-                let _ = stream.set_nodelay(true);
-                let context = Arc::clone(&context);
-                let connection_bridge = bridge.clone();
-                let realm_slots = Rc::clone(&realm_slots);
-                let acceptor = acceptor.clone();
-                bridge.spawn(async move {
-                    let transport = SmolTransport::from(stream);
-                    let Some(acceptor) = acceptor else {
-                        connection(
-                            transport,
-                            peer.ip(),
-                            None,
-                            context,
-                            connection_bridge,
-                            realm_slots,
-                            server,
-                        )
-                        .await;
-                        return;
-                    };
-                    let handshake =
-                        future::or(async { Some(acceptor.accept(transport).await) }, async {
-                            smol::Timer::after(HANDSHAKE_WITHIN).await;
-                            None
-                        })
-                        .await;
-                    // A client that does not finish its handshake (a plain-http request, a
-                    // certificate it rejected, a port scanner) is that client's business: there is
-                    // no request to answer and no one to tell.
-                    if let Some(Ok(stream)) = handshake {
-                        let servername = stream.get_ref().1.server_name().map(str::to_owned);
-                        let transport = RustlsServerTransport::from(stream);
-                        connection(
-                            transport,
-                            peer.ip(),
-                            servername,
-                            context,
-                            connection_bridge,
-                            realm_slots,
-                            server,
-                        )
-                        .await;
-                    }
-                });
-            }
-            // A connection that dies during the handshake is the peer's business.
-            Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {}
-            Err(error) => {
-                // One that keeps repeating would spin, so give up on this server.
-                eprintln!("http accept failed: {error}");
-                return;
-            }
+    let job = slots::dispatch(listener, acceptor, stopped, |event| {
+        if let slots::Incoming::Request(mut conn, tx) = event {
+            let name = conn.take_state::<slots::ServerName>().map(|name| name.0);
+            bridge.spawn(slots::reply(
+                answer(conn, bridge.clone(), realm_slots.clone(), server, name),
+                tx,
+            ));
         }
-    }
-}
-
-/// Serve one connection: every request on it, until either side closes.
-async fn connection<T: Transport>(
-    transport: T,
-    peer_ip: std::net::IpAddr,
-    servername: Option<String>,
-    context: Arc<HttpContext>,
-    bridge: Bridge,
-    realm_slots: Rc<slots::State>,
-    server: u64,
-) {
-    let served = context
-        .run(transport, move |http| {
-            let mut conn = Conn::from(http);
-            conn.set_peer_ip(Some(peer_ip));
-            let bridge = bridge.clone();
-            let realm_slots = Rc::clone(&realm_slots);
-            let servername = servername.clone();
-            async move {
-                answer(conn, bridge, realm_slots, server, servername)
-                    .await
-                    .into_inner()
-            }
-        })
-        .await;
-
-    let served = match served {
-        Ok(_) => Ok(()),
-        // Nothing here upgrades: an answer that asks for one is the handler's mistake.
-        Err(error) => Err(error),
-    };
-    if let Err(error) = served {
-        let quiet = match &error {
-            trillium_http::Error::Io(io) => matches!(
-                io.kind(),
-                io::ErrorKind::BrokenPipe
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::WouldBlock
-            ),
-            trillium_http::Error::Closed => true,
-            _ => false,
-        };
-        if !quiet {
-            eprintln!("http error: {error:?}");
-        }
+    })
+    .await
+    .flatten();
+    if let Some(job) = job {
+        job.finish(Ok(Payload::Text(String::new())));
     }
 }
 
@@ -510,7 +379,7 @@ async fn answer(
         }
     };
 
-    let (id, receiver) = realm_slots.open();
+    let (id, mut receiver) = realm_slots.open();
     let keeper = Keeper {
         realm_slots: Rc::clone(&realm_slots),
         id,
@@ -526,21 +395,10 @@ async fn answer(
         servername,
     }));
 
-    let ready = future::or(
-        async {
-            Some(
-                receiver
-                    .recv()
-                    .await
-                    .unwrap_or_else(|error| Err(format!("the request slot closed: {error}"))),
-            )
-        },
-        async {
-            smol::Timer::after(ANSWER_WITHIN).await;
-            None
-        },
-    )
-    .await;
+    let ready = tokio::time::timeout(ANSWER_WITHIN, receiver.recv())
+        .await
+        .ok()
+        .map(|response| response.unwrap_or_else(|| Err("the request slot closed".to_owned())));
 
     match ready {
         Some(ready) => {
@@ -603,7 +461,7 @@ fn settle(conn: Conn, ready: Result<Answer, String>) -> Conn {
 /// The request head as a NUL-joined name/value list, the shape every other boundary uses.
 fn request_headers(conn: &Conn) -> String {
     let mut out = String::new();
-    for (name, value) in conn.request_headers().iter() {
+    for (name, value) in crate::host::server::wire_headers(conn).iter() {
         out.push_str(name.as_ref());
         out.push('\0');
         // A header the client repeated arrives as several values; join them the way one line

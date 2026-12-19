@@ -6,7 +6,7 @@
 //! on the way out, new_array_buffer. base64 is only left for cases where the caller wants a
 //! base64 string in the first place.
 
-use quickjs_oxide::engine::api::core::{Js, NativeErrorKind, RuntimeError, Value};
+use tachyon::engine::api::core::{Js, NativeErrorKind, RuntimeError, Value};
 
 /// Lend a piece of bytes to f; f must not call back into the engine (the engine is still being borrowed).
 pub(crate) fn with_bytes<R>(

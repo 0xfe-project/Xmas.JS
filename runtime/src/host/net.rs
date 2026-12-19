@@ -1,4 +1,4 @@
-//! Networking: connections and listening. Async goes through smol's reactor.
+//! Networking: connections and listening. Async goes through Tokio's reactor.
 //!
 //! listen_reuseport is settled right here: one listener per thread, each accepting on its own,
 //! so the whole per-core stack (executor + realm + client pool) doesn't need to share a single lock.
@@ -7,10 +7,9 @@ use std::io;
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use futures_lite::future;
 use socket2::{Domain, Protocol, Socket, Type};
 
-pub use smol::net::{TcpListener, TcpStream};
+pub use tokio::net::{TcpListener, TcpStream};
 
 #[derive(Clone, Copy, Default)]
 pub struct Net;
@@ -20,19 +19,17 @@ impl Net {
         TcpStream::connect(addr).await
     }
 
-    /// Connections with a timeout. smol doesn't have one built in, so race the connection against a timer.
+    /// Connections with a timeout.
     pub async fn connect_timeout(&self, addr: &str, after: Duration) -> io::Result<TcpStream> {
-        future::or(TcpStream::connect(addr), async move {
-            smol::Timer::after(after).await;
-            Err(io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))
-        })
-        .await
+        tokio::time::timeout(after, TcpStream::connect(addr)).await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))?
     }
 
     pub fn listen(&self, addr: &str) -> io::Result<TcpListener> {
         let listener = std::net::TcpListener::bind(addr)?;
         listener.set_nonblocking(true)?;
-        Ok(TcpListener::from(smol::Async::new(listener)?))
+        let _guard = crate::host::io_runtime().enter();
+        TcpListener::from_std(listener)
     }
 
     /// You can start N of them on the same address (one per thread), and the kernel handles distribution.
@@ -57,7 +54,8 @@ impl Net {
         socket.bind(&addr.into())?;
         socket.listen(1024)?;
         let listener: std::net::TcpListener = socket.into();
-        Ok(TcpListener::from(smol::Async::new(listener)?))
+        let _guard = crate::host::io_runtime().enter();
+        TcpListener::from_std(listener)
     }
 
     /// The actual address of a connection; look at this when measuring reuseport distribution.

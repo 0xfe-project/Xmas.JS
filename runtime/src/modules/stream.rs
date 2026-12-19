@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
-use quickjs_oxide::engine::api::core::{Js, RuntimeError, Scope, Value};
+use tachyon::engine::api::core::{Js, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::bytes;

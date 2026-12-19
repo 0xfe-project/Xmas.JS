@@ -1,12 +1,12 @@
+use crate::package::metadata::{PackageInfo, PackageSpecifier, VersionedPackageInfo};
 use crate::package::npm;
 use crate::package::npm::{Dependency, DependencyTree};
-use crate::package::metadata::{PackageInfo, PackageSpecifier, VersionedPackageInfo};
 use crate::package::plan::download_package_shared;
 use crate::package::progress::log_verbose;
+use cached::{Cached, UnboundCache};
 use color_eyre::eyre::ContextCompat;
 use color_eyre::{Report, Section};
 use compact_str::{CompactString, ToCompactString};
-use dashmap::{DashMap, DashSet};
 use itertools::Itertools;
 use node_semver::Version;
 use owo_colors::OwoColorize;
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::mem::take;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use crate::package::pool::Pool;
 
@@ -39,15 +40,16 @@ impl Graph {
         fn queue_resolve(
             pool: &Pool,
             req: PackageSpecifier,
-            relations: Arc<DashMap<PackageSpecifier, VersionedPackageInfo>>,
-            seen: Arc<DashSet<PackageSpecifier>>,
+            relations: Arc<Mutex<UnboundCache<PackageSpecifier, VersionedPackageInfo>>>,
+            seen: Arc<Mutex<FxHashSet<PackageSpecifier>>>,
             download: bool,
         ) -> color_eyre::Result<()> {
-            if !seen.insert(req.clone()) {
+            if !seen.lock().unwrap().insert(req.clone()) {
                 return Ok(());
             }
 
-            if let Some(subpackage) = relations.get(&req) {
+            let hit = relations.lock().unwrap().cache_get(&req).cloned();
+            if let Some(subpackage) = hit {
                 for child_req in subpackage.package.iter() {
                     queue_resolve(pool, child_req, relations.clone(), seen.clone(), download)?;
                 }
@@ -69,7 +71,7 @@ impl Graph {
                     pool.spawn(move |_| async move { download_package_shared(dep).await });
                 }
 
-                relations.insert(
+                relations.lock().unwrap().cache_set(
                     req.clone(),
                     VersionedPackageInfo {
                         package: subpackage.clone(),
@@ -87,10 +89,12 @@ impl Graph {
             Ok(())
         }
 
-        let relations: Arc<DashMap<_, _>> =
-            Arc::new(take(&mut self.relations).into_iter().collect());
-
-        let seen = Arc::new(DashSet::new());
+        let mut cache = UnboundCache::new();
+        for (k, v) in take(&mut self.relations) {
+            cache.cache_set(k, v);
+        }
+        let relations = Arc::new(Mutex::new(cache));
+        let seen = Arc::new(Mutex::new(FxHashSet::default()));
         let pool = Pool::new();
 
         for req in remaining {
@@ -99,10 +103,12 @@ impl Graph {
 
         pool.run().await?;
 
-        self.relations = relations
+        let mut cache = relations.lock().unwrap();
+        self.relations = seen
+            .lock()
+            .unwrap()
             .iter()
-            .filter(|x| seen.contains(x.key()))
-            .map(|x| (x.key().clone(), x.value().clone()))
+            .filter_map(|k| cache.cache_remove(k).map(|v| (k.clone(), v)))
             .collect();
 
         Ok(())
