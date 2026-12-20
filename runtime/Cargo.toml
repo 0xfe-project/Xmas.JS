@@ -32,9 +32,10 @@ rusqlite = { version = "0.37", optional = true, default-features = false, featur
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 # The package manager is a module here (src/package), not a crate: an import that names a package
 # nobody installed asks it for one (src/deps.rs) with a plain function call.
-# main 03dc06b7 plus tachyon PR 1: reserve large slice destinations.
-tachyon-frontend = { git = "https://github.com/0xfe-project/tachyon", rev = "d396e45cbb91a8430be3948dff66971b32bd8467" }
-tachyon = { git = "https://github.com/0xfe-project/tachyon", rev = "d396e45cbb91a8430be3948dff66971b32bd8467" }
+# main 03dc06b7 plus tachyon PR #1 (large slice reserve) and PR #2 (RegExp interrupt polling and
+# interrupt backtrace retention, branch fix/regexp-and-interrupt-stack).
+tachyon-frontend = { git = "https://github.com/0xfe-project/tachyon", rev = "798179d38be1b22f5143f61bb3d8939fe262a072" }
+tachyon = { git = "https://github.com/0xfe-project/tachyon", rev = "798179d38be1b22f5143f61bb3d8939fe262a072" }
 # The wasm engine: a WebAssembly 1.0 interpreter/JIT, and what WebAssembly.* runs on.
 wnjr-core = { workspace = true }
 futures-lite = "2"

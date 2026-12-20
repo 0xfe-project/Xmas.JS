@@ -756,3 +756,361 @@ fn timeout_ms_interrupts_synchronous_spin() {
     );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
+
+#[test]
+fn turn_timeout_ms_interrupts_post_await_spin_and_keeps_realm_alive() {
+    let dir = common::tree(&[(
+        "turn_timeout_basic.test.ts",
+        r#"
+        import { expect, it } from 'xmas:test';
+        import { createRealm } from 'xmas:realm';
+
+        it('interrupts post-await spin and initial sync spin while keeping realm and loop healthy', async () => {
+          const r = createRealm({ name: 'turn-spin' });
+
+          const startPost = Date.now();
+          const postErr = await r
+            .evaluate('await Promise.resolve(); while (true) {}', { turnTimeoutMs: 100 })
+            .catch((e: Error) => e);
+          const postElapsed = Date.now() - startPost;
+          expect(postErr).toBeInstanceOf(Error);
+          expect((postErr as Error).message).toMatch(/timed out/i);
+          expect((postErr as Error).message).toContain('100ms');
+          expect(postElapsed).toBeLessThan(2000);
+          expect(r.killed).toBe(false);
+
+          const syncErr = await r
+            .evaluate('while (true) {}', { turnTimeoutMs: 100 })
+            .catch((e: Error) => e);
+          expect(syncErr).toBeInstanceOf(Error);
+          expect((syncErr as Error).message).toMatch(/timed out/i);
+          expect(r.killed).toBe(false);
+
+          const ok = await r.evaluate('export default 1 + 2;');
+          expect(ok.value).toBe(3);
+
+          const timerFired = await new Promise<boolean>((resolve) => {
+            setTimeout(() => resolve(true), 20);
+          });
+          expect(timerFired).toBe(true);
+        });
+        "#,
+    )]);
+    let r = xmas_runtime::testrun::run_file(
+        &dir.join("turn_timeout_basic.test.ts"),
+        &xmas_runtime::testrun::Options::default(),
+        xmas_runtime::host::Host::capture(),
+    );
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[test]
+fn turn_timeout_ms_does_not_count_await_wait_time() {
+    let dir = common::tree(&[(
+        "turn_timeout_await.test.ts",
+        r#"
+        import { expect, it } from 'xmas:test';
+        import { createRealm } from 'xmas:realm';
+
+        it('excludes await wait time from turnTimeoutMs', async () => {
+          const r = createRealm({ name: 'await-ok' });
+          r.provide('host:wait', {
+            wait: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+          });
+          const result = await r.evaluate(
+            `import { wait } from 'host:wait';
+             await wait(250);
+             let sum = 0;
+             for (let i = 0; i < 1000; i++) sum += i;
+             export default sum;`,
+            { turnTimeoutMs: 100 },
+          );
+          expect(result.value).toBe(499500);
+          expect(r.killed).toBe(false);
+        });
+        "#,
+    )]);
+    let r = xmas_runtime::testrun::run_file(
+        &dir.join("turn_timeout_await.test.ts"),
+        &xmas_runtime::testrun::Options::default(),
+        xmas_runtime::host::Host::capture(),
+    );
+    assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
+}
+
+#[test]
+fn turn_timeout_ms_covers_ast_blind_spots() {
+    let dir = common::tree(&[(
+        "turn_timeout_blind_spots.test.ts",
+        r#"
+        import { expect, it } from 'xmas:test';
+        import { createRealm } from 'xmas:realm';
+
+        it('interrupts try/catch/finally spin after await', async () => {
+          const r = createRealm({ name: 'try-catch' });
+          (globalThis as any).__finallyRan = false;
+          const err = await r
+            .evaluate(
+              'await Promise.resolve(); try { while (true) {} } catch {} finally { globalThis.__finallyRan = true; }',
+              { turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((err as Error).message).toMatch(/timed out/i);
+          expect((globalThis as any).__finallyRan).toBe(false);
+          expect(r.killed).toBe(false);
+        });
+
+        it('interrupts for-await loop body spin', async () => {
+          const r = createRealm({ name: 'for-await' });
+          const err = await r
+            .evaluate(
+              'async function* g() { yield 1; yield 2; } for await (const _ of g()) { while (true) {} }',
+              { turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((err as Error).message).toMatch(/timed out/i);
+          expect(r.killed).toBe(false);
+        });
+
+        it('interrupts imported module functions spinning after await', async () => {
+          const r = createRealm({ name: 'imported' });
+          const linker = (spec: string) => {
+            if (spec === './helper.js') {
+              return r.source(
+                'export function spin() { while (true) {} } export async function spinAsync() { await Promise.resolve(); while (true) {} }',
+                './helper.js',
+              );
+            }
+            return undefined;
+          };
+
+          const syncErr = await r
+            .evaluate(
+              'import { spin } from "./helper.js"; await Promise.resolve(); spin();',
+              { identifier: './entry.js', linker, turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((syncErr as Error).message).toMatch(/timed out/i);
+          expect(r.killed).toBe(false);
+
+          const asyncErr = await r
+            .evaluate(
+              'import { spinAsync } from "./helper.js"; await spinAsync();',
+              { identifier: './entry2.js', linker, turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((asyncErr as Error).message).toMatch(/timed out/i);
+          expect(r.killed).toBe(false);
+        });
+
+        it('interrupts catastrophic regexp backtracking after await (Latin-1 and UTF-16)', async () => {
+          const r = createRealm({ name: 'redos' });
+
+          const latin1Err = await r
+            .evaluate(
+              'await Promise.resolve(); /^(a+)+$/.test("a".repeat(30) + "!");',
+              { turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((latin1Err as Error).message).toMatch(/timed out/i);
+          expect(r.killed).toBe(false);
+
+          const utf16Err = await r
+            .evaluate(
+              'await Promise.resolve(); /^(\\u3042+)+$/.test("\\u3042".repeat(30) + "!");',
+              { turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((utf16Err as Error).message).toMatch(/timed out/i);
+          expect(r.killed).toBe(false);
+        });
+        "#,
+    )]);
+    let r = xmas_runtime::testrun::run_file(
+        &dir.join("turn_timeout_blind_spots.test.ts"),
+        &xmas_runtime::testrun::Options::default(),
+        xmas_runtime::host::Host::capture(),
+    );
+    assert_eq!((r.pass, r.fail), (4, 0), "{:?}", r.error);
+}
+
+#[test]
+fn concurrent_realms_and_host_callbacks_survive_realm_timeouts() {
+    let dir = common::tree(&[(
+        "turn_timeout_concurrent.test.ts",
+        r#"
+        import { expect, it } from 'xmas:test';
+        import { createRealm } from 'xmas:realm';
+        import * as fs from 'node:fs/promises';
+        import * as os from 'node:os';
+        import * as path from 'node:path';
+
+        const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        it('attributes turnTimeoutMs only to the spinning realm', async () => {
+          const a = createRealm({ name: 'a' });
+          const b = createRealm({ name: 'b' });
+          a.provide('host:wait', { wait });
+
+          const [resA, resB] = await Promise.allSettled([
+            a.evaluate(
+              'import { wait } from "host:wait"; await wait(300); export default "A-ok";',
+              { identifier: 'a.js', turnTimeoutMs: 100 },
+            ),
+            b.evaluate(
+              'await Promise.resolve(); while (true) {}',
+              { identifier: 'b.js', turnTimeoutMs: 100 },
+            ),
+          ]);
+
+          expect(resA.status).toBe('fulfilled');
+          if (resA.status === 'fulfilled') {
+            expect(resA.value.value).toBe('A-ok');
+          }
+          expect(resB.status).toBe('rejected');
+          if (resB.status === 'rejected') {
+            expect((resB.reason as Error).message).toMatch(/timed out/i);
+          }
+          expect(a.killed).toBe(false);
+          expect(b.killed).toBe(false);
+        });
+
+        it('attributes turnTimeoutMs only to the spinning evaluation within the same realm', async () => {
+          const r = createRealm({ name: 'same' });
+          r.provide('host:wait', { wait });
+
+          const [resOk, resSpin] = await Promise.allSettled([
+            r.evaluate(
+              'import { wait } from "host:wait"; await wait(300); export default "ok";',
+              { identifier: 'ok.js', turnTimeoutMs: 100 },
+            ),
+            r.evaluate(
+              'await Promise.resolve(); while (true) {}',
+              { identifier: 'spin.js', turnTimeoutMs: 100 },
+            ),
+          ]);
+
+          expect(resOk.status).toBe('fulfilled');
+          if (resOk.status === 'fulfilled') {
+            expect(resOk.value.value).toBe('ok');
+          }
+          expect(resSpin.status).toBe('rejected');
+          if (resSpin.status === 'rejected') {
+            expect((resSpin.reason as Error).message).toMatch(/timed out/i);
+          }
+          expect(r.killed).toBe(false);
+        });
+
+        it('does not interrupt host timers or IO callbacks when realms expire', async () => {
+          const rWallAwait = createRealm({ name: 'wall-await' });
+          const rWallSpin = createRealm({ name: 'wall-spin' });
+          const rTurnSpin = createRealm({ name: 'turn-spin' });
+          rWallAwait.provide('host:wait', { wait });
+
+          let intervalTicks = 0;
+          const interval = setInterval(() => {
+            intervalTicks += 1;
+          }, 25);
+          let timeoutFired = false;
+          const timerPromise = new Promise<void>((resolve) => {
+            setTimeout(() => {
+              timeoutFired = true;
+              resolve();
+            }, 220);
+          });
+
+          const tmpPath = path.join(os.tmpdir(), 'xmas-realm-concurrent-' + Date.now() + '.txt');
+          const ioPromise = (async () => {
+            await wait(120);
+            await fs.writeFile(tmpPath, 'io-ok');
+            const content = await fs.readFile(tmpPath, 'utf8');
+            await fs.unlink(tmpPath);
+            return content;
+          })();
+
+          const [wallAwaitRes, wallSpinRes, turnSpinRes, ioResult] = await Promise.allSettled([
+            rWallAwait.evaluate('import { wait } from "host:wait"; await wait(500);', { timeoutMs: 80 }),
+            rWallSpin.evaluate('await Promise.resolve(); while (true) {}', { timeoutMs: 80 }),
+            rTurnSpin.evaluate('await Promise.resolve(); while (true) {}', { turnTimeoutMs: 80 }),
+            ioPromise,
+            timerPromise,
+          ]);
+
+          clearInterval(interval);
+
+          expect(wallAwaitRes.status).toBe('rejected');
+          expect(wallSpinRes.status).toBe('rejected');
+          expect(turnSpinRes.status).toBe('rejected');
+          expect(ioResult.status).toBe('fulfilled');
+          if (ioResult.status === 'fulfilled') {
+            expect(ioResult.value).toBe('io-ok');
+          }
+          expect(timeoutFired).toBe(true);
+          expect(intervalTicks).toBeGreaterThanOrEqual(2);
+          expect(rWallAwait.killed).toBe(false);
+          expect(rWallSpin.killed).toBe(false);
+          expect(rTurnSpin.killed).toBe(false);
+        });
+        "#,
+    )]);
+    let r = xmas_runtime::testrun::run_file(
+        &dir.join("turn_timeout_concurrent.test.ts"),
+        &xmas_runtime::testrun::Options::default(),
+        xmas_runtime::host::Host::capture(),
+    );
+    assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
+}
+
+#[test]
+fn combined_timeout_ms_and_turn_timeout_ms_and_backcompat() {
+    let dir = common::tree(&[(
+        "turn_timeout_combined.test.ts",
+        r#"
+        import { expect, it } from 'xmas:test';
+        import { createRealm } from 'xmas:realm';
+
+        const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+        it('enforces turnTimeoutMs and timeoutMs independently', async () => {
+          const r = createRealm({ name: 'combined' });
+          r.provide('host:wait', { wait });
+
+          const turnErr = await r
+            .evaluate(
+              'import { wait } from "host:wait"; await wait(150); while (true) {}',
+              { timeoutMs: 500, turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((turnErr as Error).message).toContain('100ms');
+
+          const wallErr = await r
+            .evaluate(
+              'import { wait } from "host:wait"; await wait(80); await wait(80); await wait(80); await wait(80); export default "nope";',
+              { timeoutMs: 200, turnTimeoutMs: 100 },
+            )
+            .catch((e: Error) => e);
+          expect((wallErr as Error).message).toContain('200ms');
+
+          const ok = await r.evaluate(
+            'import { wait } from "host:wait"; await wait(150); export default 42;',
+            { timeoutMs: 500, turnTimeoutMs: 100 },
+          );
+          expect(ok.value).toBe(42);
+        });
+
+        it('ignores non-positive and non-finite turnTimeoutMs values', async () => {
+          const r = createRealm({ name: 'disabled' });
+          for (const turnTimeoutMs of [0, -5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+            const res = await r.evaluate('export default 7;', { turnTimeoutMs });
+            expect(res.value).toBe(7);
+          }
+        });
+        "#,
+    )]);
+    let r = xmas_runtime::testrun::run_file(
+        &dir.join("turn_timeout_combined.test.ts"),
+        &xmas_runtime::testrun::Options::default(),
+        xmas_runtime::host::Host::capture(),
+    );
+    assert_eq!((r.pass, r.fail), (2, 0), "{:?}", r.error);
+}
