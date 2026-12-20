@@ -54,6 +54,12 @@ declare module "xmas:realm" {
         linker?: Linker;
         /** Optional wall-clock limit in milliseconds; rejects the evaluation if exceeded. */
         timeoutMs?: number;
+        /**
+         * Optional per-turn synchronous execution limit in milliseconds (excluding `await` wait time).
+         * Enforced via uncatchable engine interrupt on the initial turn and each resumption after
+         * `await`. Non-positive or non-finite values disable the limit. May be combined with `timeoutMs`.
+         */
+        turnTimeoutMs?: number;
     }
 
     /** What `evaluate` resolves with. */

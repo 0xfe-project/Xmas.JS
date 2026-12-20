@@ -58,8 +58,50 @@ fn counted(name: &str, realm: usize, run: u64) -> String {
 struct RunningEval {
     realm: usize,
     token: u64,
+    module_name: String,
     deadline: Option<Instant>,
     timeout_ms: Option<u64>,
+    turn_timeout_ms: Option<u64>,
+}
+
+/// RAII guard scoping `Realms` timeout checks and single-turn deadline to one `run_pending_job()`.
+pub struct JobGuard {
+    realms: Realms,
+}
+
+impl JobGuard {
+    /// Whether the single-turn deadline armed for this job has elapsed.
+    pub fn turn_expired(&self) -> bool {
+        self.realms
+            .turn_deadline
+            .get()
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+}
+
+impl Drop for JobGuard {
+    fn drop(&mut self) {
+        self.realms.in_job.set(false);
+        self.realms.turn_deadline.set(None);
+    }
+}
+
+/// Check whether a stack line names `module_name` inside `({module_name}:` or `({module_name})`.
+fn line_has_module(line: &str, module_name: &str) -> bool {
+    if module_name.is_empty() {
+        return false;
+    }
+    let mut search = line;
+    while let Some(idx) = search.find('(') {
+        let after = &search[idx + 1..];
+        if let Some(tail) = after.strip_prefix(module_name)
+            && (tail.starts_with(':') || tail.starts_with(')'))
+        {
+            return true;
+        }
+        search = after;
+    }
+    false
 }
 
 /// The realms of one driver, and which of them is running right now.
@@ -80,6 +122,8 @@ pub struct Realms {
     /// stop watching the others.
     running: Rc<RefCell<Vec<RunningEval>>>,
     next_token: Rc<Cell<u64>>,
+    in_job: Rc<Cell<bool>>,
+    turn_deadline: Rc<Cell<Option<Instant>>>,
 }
 
 /// A realm's kill switch, in a form another thread can hold.
@@ -129,14 +173,61 @@ impl Realms {
         self.killed.borrow().get(id).map(|s| KillSwitch(Arc::clone(s)))
     }
 
+    /// Scope timeout checks and the single-turn deadline to one `run_pending_job()`.
+    pub fn enter_job(&self) -> JobGuard {
+        let min_turn_ms = self
+            .running
+            .borrow()
+            .iter()
+            .filter(|entry| self.alive(entry.realm))
+            .filter_map(|entry| entry.turn_timeout_ms)
+            .min();
+        self.turn_deadline.set(
+            min_turn_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms))),
+        );
+        self.in_job.set(true);
+        JobGuard {
+            realms: self.clone(),
+        }
+    }
+
     /// Whether an evaluation in progress belongs to a realm that was killed under it or exceeded
-    /// its per-evaluation timeout.
+    /// its per-evaluation timeout (timeout checks only fire while executing a pending job).
     pub fn interrupted(&self) -> bool {
+        if self.has_killed_running() {
+            return true;
+        }
+        if !self.in_job.get() {
+            return false;
+        }
+        let turn_deadline = self.turn_deadline.get();
+        let has_deadline = {
+            let running = self.running.borrow();
+            running.iter().any(|entry| entry.deadline.is_some())
+        };
+        if turn_deadline.is_none() && !has_deadline {
+            return false;
+        }
         let now = Instant::now();
+        if turn_deadline.is_some_and(|d| now >= d) {
+            return true;
+        }
         self.running
             .borrow()
             .iter()
-            .any(|entry| !self.alive(entry.realm) || entry.deadline.is_some_and(|d| now >= d))
+            .any(|entry| entry.deadline.is_some_and(|d| now >= d))
+    }
+
+    /// Whether any alive evaluation has an expired wall-clock `timeoutMs` deadline.
+    pub fn has_expired_deadline(&self) -> bool {
+        let running = self.running.borrow();
+        if !running.iter().any(|entry| entry.deadline.is_some()) {
+            return false;
+        }
+        let now = Instant::now();
+        running
+            .iter()
+            .any(|entry| self.alive(entry.realm) && entry.deadline.is_some_and(|d| now >= d))
     }
 
     /// Whether an evaluation in progress belongs to a killed realm.
@@ -164,6 +255,68 @@ impl Realms {
         expired
     }
 
+    /// Remove and return the evaluation responsible for a `turnTimeoutMs` interrupt.
+    pub fn take_turn_timed_out(&self, stack: Option<&str>) -> Option<(usize, u64, u64)> {
+        let mut running = self.running.borrow_mut();
+        let mut matched_idx = None;
+
+        if let Some(stack) = stack {
+            // Pass 1: exact module name match, innermost frame first.
+            for line in stack.lines() {
+                if let Some(idx) = running.iter().position(|entry| {
+                    self.alive(entry.realm)
+                        && entry.turn_timeout_ms.is_some()
+                        && line_has_module(line, &entry.module_name)
+                }) {
+                    matched_idx = Some(idx);
+                    break;
+                }
+            }
+            // Pass 2: `#r{realm}-` tag match, innermost frame first.
+            if matched_idx.is_none() {
+                for line in stack.lines() {
+                    let mut best: Option<(usize, u64)> = None;
+                    for (idx, entry) in running.iter().enumerate() {
+                        if !self.alive(entry.realm) {
+                            continue;
+                        }
+                        let Some(ms) = entry.turn_timeout_ms else {
+                            continue;
+                        };
+                        let tag = format!("#r{}-", entry.realm);
+                        if line.contains(&tag) && best.is_none_or(|(_, best_ms)| ms < best_ms) {
+                            best = Some((idx, ms));
+                        }
+                    }
+                    if let Some((idx, _)) = best {
+                        matched_idx = Some(idx);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Pass 3: fallback to alive entry with the smallest turn_timeout_ms.
+        if matched_idx.is_none() {
+            matched_idx = running
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, entry)| {
+                    self.alive(entry.realm)
+                        .then_some(entry.turn_timeout_ms)
+                        .flatten()
+                        .map(|ms| (idx, ms))
+                })
+                .min_by_key(|&(_, ms)| ms)
+                .map(|(idx, _)| idx);
+        }
+
+        matched_idx.map(|idx| {
+            let entry = running.remove(idx);
+            (entry.realm, entry.token, entry.turn_timeout_ms.unwrap_or(0))
+        })
+    }
+
     /// What the interrupt is looking at, for a test that has to see why it did not fire.
     pub fn watching(&self) -> Vec<usize> {
         self.running.borrow().iter().map(|entry| entry.realm).collect()
@@ -173,17 +326,36 @@ impl Realms {
     ///
     /// Said before the `import` that starts it, because the interrupt has to answer during that
     /// import and JS gets no turn then.
-    fn begin(&self, id: usize, timeout_ms: Option<u64>) -> u64 {
+    fn begin(
+        &self,
+        id: usize,
+        timeout_ms: Option<u64>,
+        turn_timeout_ms: Option<u64>,
+        module_name: String,
+    ) -> u64 {
         let token = self.next_token.get().max(1);
         self.next_token.set(token + 1);
         let timeout_ms = timeout_ms.filter(|ms| *ms > 0);
+        let turn_timeout_ms = turn_timeout_ms.filter(|ms| *ms > 0);
         let deadline = timeout_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
         self.running.borrow_mut().push(RunningEval {
             realm: id,
             token,
+            module_name,
             deadline,
             timeout_ms,
+            turn_timeout_ms,
         });
+        if self.in_job.get()
+            && let Some(ms) = turn_timeout_ms
+            && let Some(new_deadline) = Instant::now().checked_add(Duration::from_millis(ms))
+        {
+            let next = match self.turn_deadline.get() {
+                Some(existing) => existing.min(new_deadline),
+                None => new_deadline,
+            };
+            self.turn_deadline.set(Some(next));
+        }
         token
     }
 
@@ -394,12 +566,18 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .define_function(
                 &global,
                 "__realm_begin",
-                2,
-                move |_: &mut Scope<'_>, id: f64, timeout_ms: f64| {
+                4,
+                move |_: &mut Scope<'_>,
+                      id: f64,
+                      timeout_ms: f64,
+                      turn_timeout_ms: f64,
+                      module_name: String| {
                     let token = if id >= 0.0 {
                         let ms = (timeout_ms.is_finite() && timeout_ms > 0.0)
                             .then_some(timeout_ms as u64);
-                        realms.begin(id as usize, ms)
+                        let turn_ms = (turn_timeout_ms.is_finite() && turn_timeout_ms > 0.0)
+                            .then_some(turn_timeout_ms as u64);
+                        realms.begin(id as usize, ms, turn_ms, module_name)
                     } else {
                         0
                     };
