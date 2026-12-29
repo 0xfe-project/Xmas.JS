@@ -13,7 +13,7 @@
 //! cannot hold a borrow, so the cache is the connection's own.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use base64::Engine as _;
@@ -65,10 +65,12 @@ fn bind_value(value: &Json) -> Result<Sql, String> {
     })
 }
 
-fn out_value(value: ValueRef<'_>) -> Json {
+fn out_value(value: ValueRef<'_>, all_bigints: bool) -> Json {
     match value {
         ValueRef::Null => Json::Null,
-        ValueRef::Integer(whole) if whole.abs() <= SAFE => Json::Number(whole.into()),
+        ValueRef::Integer(whole) if !all_bigints && whole.abs() <= SAFE => {
+            Json::Number(whole.into())
+        }
         ValueRef::Integer(whole) => {
             let mut tag = Map::new();
             tag.insert("$i".into(), Json::String(whole.to_string()));
@@ -82,6 +84,110 @@ fn out_value(value: ValueRef<'_>) -> Json {
             Json::Object(tag)
         }
     }
+}
+
+struct NodeRunOptions {
+    read_bigints: bool,
+    allow_bare: bool,
+    allow_unknown: bool,
+}
+
+fn run_node(
+    conn: &Connection,
+    sql: &str,
+    named: Option<&Map<String, Json>>,
+    positional: &[Json],
+    opts: NodeRunOptions,
+) -> Result<Json, String> {
+    let mut stmt = conn.prepare(sql).map_err(|error| sqlite_message(&error))?;
+    let param_count = stmt.parameter_count();
+    let mut exact_names: HashMap<String, usize> = HashMap::new();
+    let mut bare_names: HashMap<String, usize> = HashMap::new();
+    let mut bare_collisions: HashSet<String> = HashSet::new();
+    let mut positional_slots: Vec<usize> = Vec::new();
+    for index in 1..=param_count {
+        match stmt.parameter_name(index) {
+            Some(name) if name.starts_with([':', '$', '@']) => {
+                let name_owned = name.to_string();
+                exact_names.insert(name_owned.clone(), index);
+                if opts.allow_bare {
+                    let bare = &name_owned[1..];
+                    if bare_collisions.contains(bare) {
+                        continue;
+                    }
+                    if let Some(&prev_idx) = bare_names.get(bare) {
+                        if prev_idx != index {
+                            bare_names.remove(bare);
+                            bare_collisions.insert(bare.to_string());
+                        }
+                    } else {
+                        bare_names.insert(bare.to_string(), index);
+                    }
+                }
+            }
+            _ => positional_slots.push(index),
+        }
+    }
+    let mut bound = vec![Sql::Null; param_count];
+    if let Some(named) = named {
+        for (key, val) in named {
+            if let Some(&idx) = exact_names.get(key.as_str()) {
+                bound[idx - 1] = bind_value(val)?;
+            } else if opts.allow_bare && !key.starts_with([':', '$', '@']) {
+                if bare_collisions.contains(key.as_str()) {
+                    return Err(format!(
+                        "ERR_INVALID_STATE: Cannot create bare named parameter '{key}' because of conflicting names"
+                    ));
+                } else if let Some(&idx) = bare_names.get(key.as_str()) {
+                    bound[idx - 1] = bind_value(val)?;
+                } else if !opts.allow_unknown {
+                    return Err(format!("ERR_INVALID_STATE: Unknown named parameter '{key}'"));
+                }
+            } else if !opts.allow_unknown {
+                return Err(format!("ERR_INVALID_STATE: Unknown named parameter '{key}'"));
+            }
+        }
+    }
+    for (slot, val) in positional_slots.iter().zip(positional.iter()) {
+        bound[*slot - 1] = bind_value(val)?;
+    }
+    let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let mut rows = Vec::new();
+    if columns.is_empty() {
+        stmt.execute(params_from_iter(bound))
+            .map_err(|error| sqlite_message(&error))?;
+    } else {
+        let mut cursor = stmt
+            .query(params_from_iter(bound))
+            .map_err(|error| sqlite_message(&error))?;
+        while let Some(row) = cursor.next().map_err(|error| sqlite_message(&error))? {
+            let mut cells = Vec::with_capacity(columns.len());
+            for index in 0..columns.len() {
+                cells.push(out_value(
+                    row.get_ref(index).map_err(|error| sqlite_message(&error))?,
+                    opts.read_bigints,
+                ));
+            }
+            rows.push(Json::Array(cells));
+        }
+    }
+    drop(stmt);
+    let mut answer = Map::new();
+    answer.insert("columns".into(), columns.into());
+    answer.insert("rows".into(), Json::Array(rows));
+    let changes = if opts.read_bigints {
+        let mut tag = Map::new();
+        tag.insert("$i".into(), Json::String(conn.changes().to_string()));
+        Json::Object(tag)
+    } else {
+        Json::Number(conn.changes().into())
+    };
+    answer.insert("changes".into(), changes);
+    answer.insert(
+        "lastInsertRowid".into(),
+        out_value(ValueRef::Integer(conn.last_insert_rowid()), opts.read_bigints),
+    );
+    Ok(Json::Object(answer))
 }
 
 fn run(conn: &Connection, sql: &str, params: &Json) -> Result<Json, String> {
@@ -120,6 +226,7 @@ fn run(conn: &Connection, sql: &str, params: &Json) -> Result<Json, String> {
             for index in 0..columns.len() {
                 cells.push(out_value(
                     row.get_ref(index).map_err(|error| sqlite_message(&error))?,
+                    false,
                 ));
             }
             rows.push(Json::Array(cells));
@@ -132,7 +239,7 @@ fn run(conn: &Connection, sql: &str, params: &Json) -> Result<Json, String> {
     answer.insert("changes".into(), Json::Number(conn.changes().into()));
     answer.insert(
         "lastInsertRowid".into(),
-        out_value(ValueRef::Integer(conn.last_insert_rowid())),
+        out_value(ValueRef::Integer(conn.last_insert_rowid()), false),
     );
     Ok(Json::Object(answer))
 }
@@ -256,12 +363,29 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 2,
                 move |scope: &mut Scope<'_>, path: String, mode: String| {
                     let flags = match mode.as_str() {
-                        "readonly" => OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                        "readwrite" => OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                        _ => OpenFlags::default() | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                        "readonly" => {
+                            OpenFlags::SQLITE_OPEN_READ_ONLY
+                                | OpenFlags::SQLITE_OPEN_URI
+                                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                        }
+                        "readwrite" => {
+                            OpenFlags::SQLITE_OPEN_READ_WRITE
+                                | OpenFlags::SQLITE_OPEN_URI
+                                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                        }
+                        _ => {
+                            OpenFlags::default()
+                                | OpenFlags::SQLITE_OPEN_URI
+                                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                        }
                     };
                     let opened = if path == ":memory:" || path.is_empty() {
-                        Connection::open_in_memory()
+                        Connection::open_in_memory_with_flags(flags).and_then(|conn| {
+                            if mode == "readonly" {
+                                conn.execute_batch("PRAGMA query_only = ON;")?;
+                            }
+                            Ok(conn)
+                        })
                     } else {
                         Connection::open_with_flags(&path, flags)
                     };
@@ -367,6 +491,51 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__sqlite_columns: {error}"))?;
     }
 
+    {
+        let table = table.clone();
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__sqlite_run_node",
+                5,
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      sql: String,
+                      named_json: String,
+                      positional_json: String,
+                      flags: f64| {
+                    let table = table.borrow();
+                    let Some(conn) = table.1.get(&(id as u32)) else {
+                        return Err(super::throw(scope, "ERR_INVALID_STATE: database is not open"));
+                    };
+                    let named_val: Json = if named_json.is_empty() {
+                        Json::Null
+                    } else {
+                        serde_json::from_str(&named_json).unwrap_or(Json::Null)
+                    };
+                    let positional_val: Json = if positional_json.is_empty() {
+                        Json::Array(Vec::new())
+                    } else {
+                        serde_json::from_str(&positional_json)
+                            .unwrap_or_else(|_| Json::Array(Vec::new()))
+                    };
+                    let positional = positional_val.as_array().map(Vec::as_slice).unwrap_or(&[]);
+                    let flag_bits = flags as u32;
+                    let opts = NodeRunOptions {
+                        read_bigints: (flag_bits & 1) != 0,
+                        allow_bare: (flag_bits & 2) != 0,
+                        allow_unknown: (flag_bits & 4) != 0,
+                    };
+                    match run_node(conn, &sql, named_val.as_object(), positional, opts) {
+                        Ok(answer) => text(&answer.to_string()),
+                        Err(message) => Err(super::throw(scope, &message)),
+                    }
+                },
+            )
+            .map_err(|error| format!("__sqlite_run_node: {error}"))?;
+    }
+
     driver
         .context()
         .eval(PRELUDE)
@@ -377,5 +546,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .map_err(|error| format!("__sqlite_module: {error}"))?;
     let names = ["Database", "Statement", "SQLiteError", "constants", "default"];
     let exports = super::collect(driver, &module, &names)?;
-    super::define_name(driver, "xmas:sqlite", exports)
+    super::define_name(driver, "xmas:sqlite", exports)?;
+
+    let node_module = driver
+        .context()
+        .eval("globalThis.__node_sqlite_module")
+        .map_err(|error| format!("__node_sqlite_module: {error}"))?;
+    let node_names = ["DatabaseSync", "StatementSync", "constants"];
+    let mut node_exports = super::collect(driver, &node_module, &node_names)?;
+    node_exports.push(("default".to_string(), node_module));
+    // node:sqlite is prefix-only (matching Node 24); never register bare "sqlite" or "bun:sqlite".
+    super::define_name(driver, "node:sqlite", node_exports)
 }

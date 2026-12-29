@@ -232,4 +232,366 @@
   }
 
   globalThis.__sqlite_module = { Database, Statement, SQLiteError, constants, default: Database };
+
+  // node:sqlite (Node 24 DatabaseSync / StatementSync), layered on the same native SQLite table.
+
+  const makeNodeError = (code, message, Ctor = Error) => {
+    const error = new Ctor(message);
+    error.code = code;
+    return error;
+  };
+
+  const callNode = (fn, ...args) => {
+    try {
+      return fn(...args);
+    } catch (error) {
+      const message = String(error && error.message !== undefined ? error.message : error);
+      if (message.startsWith('ERR_INVALID_STATE: ')) {
+        throw makeNodeError('ERR_INVALID_STATE', message.slice(19));
+      }
+      if (message.startsWith('ERR_INVALID_ARG_TYPE: ')) {
+        throw makeNodeError('ERR_INVALID_ARG_TYPE', message.slice(22), TypeError);
+      }
+      throw makeNodeError('ERR_SQLITE_ERROR', message);
+    }
+  };
+
+  const assertBoolean = (value, name) => {
+    if (typeof value !== 'boolean') {
+      throw makeNodeError(
+        'ERR_INVALID_ARG_TYPE',
+        `The "${name}" argument must be of type boolean.`,
+        TypeError,
+      );
+    }
+  };
+
+  const normalizeLocation = (location) => {
+    if (typeof location === 'string') return location;
+    if (
+      location instanceof URL ||
+      (typeof location === 'object' &&
+        location !== null &&
+        typeof location.href === 'string' &&
+        typeof location.protocol === 'string')
+    ) {
+      if (location.protocol !== 'file:') {
+        throw makeNodeError('ERR_INVALID_URL_SCHEME', 'The URL must be of scheme file', TypeError);
+      }
+      return location.href;
+    }
+    if (ArrayBuffer.isView(location)) {
+      return Buffer.from(location.buffer, location.byteOffset, location.byteLength).toString('utf8');
+    }
+    throw makeNodeError(
+      'ERR_INVALID_ARG_TYPE',
+      'The "location" argument must be of type string or an instance of Buffer or URL.',
+      TypeError,
+    );
+  };
+
+  const splitNodeParams = (args) => {
+    let named = '';
+    let start = 0;
+    if (args.length > 0 && args[0] !== null && typeof args[0] === 'object' && !isBytes(args[0])) {
+      const source = args[0];
+      const bag = {};
+      for (const key of Object.keys(source)) bag[key] = encode(source[key]);
+      named = JSON.stringify(bag);
+      start = 1;
+    }
+    const positional = JSON.stringify(args.slice(start).map(encode));
+    return [named, positional];
+  };
+
+  const decodeNodeCell = (cell, readBigInts) => {
+    if (cell !== null && typeof cell === 'object') {
+      if ('$i' in cell) {
+        if (readBigInts) return BigInt(cell.$i);
+        throw makeNodeError(
+          'ERR_OUT_OF_RANGE',
+          'Value is too large to be represented as a JavaScript number: ' + cell.$i,
+          RangeError,
+        );
+      }
+      if ('$b' in cell) return new Uint8Array(Buffer.from(cell.$b, 'base64'));
+    }
+    return cell;
+  };
+
+  const nodeConstants = Object.freeze({
+    SQLITE_CHANGESET_OMIT: 0,
+    SQLITE_CHANGESET_REPLACE: 1,
+    SQLITE_CHANGESET_ABORT: 2,
+    SQLITE_CHANGESET_DATA: 1,
+    SQLITE_CHANGESET_NOTFOUND: 2,
+    SQLITE_CHANGESET_CONFLICT: 3,
+    SQLITE_CHANGESET_CONSTRAINT: 4,
+    SQLITE_CHANGESET_FOREIGN_KEY: 5,
+    SQLITE_OK: 0,
+    SQLITE_DENY: 1,
+    SQLITE_IGNORE: 2,
+    SQLITE_CREATE_INDEX: 1,
+    SQLITE_CREATE_TABLE: 2,
+    SQLITE_CREATE_TEMP_INDEX: 3,
+    SQLITE_CREATE_TEMP_TABLE: 4,
+    SQLITE_CREATE_TEMP_TRIGGER: 5,
+    SQLITE_CREATE_TEMP_VIEW: 6,
+    SQLITE_CREATE_TRIGGER: 7,
+    SQLITE_CREATE_VIEW: 8,
+    SQLITE_DELETE: 9,
+    SQLITE_DROP_INDEX: 10,
+    SQLITE_DROP_TABLE: 11,
+    SQLITE_DROP_TEMP_INDEX: 12,
+    SQLITE_DROP_TEMP_TABLE: 13,
+    SQLITE_DROP_TEMP_TRIGGER: 14,
+    SQLITE_DROP_TEMP_VIEW: 15,
+    SQLITE_DROP_TRIGGER: 16,
+    SQLITE_DROP_VIEW: 17,
+    SQLITE_INSERT: 18,
+    SQLITE_PRAGMA: 19,
+    SQLITE_READ: 20,
+    SQLITE_SELECT: 21,
+    SQLITE_TRANSACTION: 22,
+    SQLITE_UPDATE: 23,
+    SQLITE_ATTACH: 24,
+    SQLITE_DETACH: 25,
+    SQLITE_ALTER_TABLE: 26,
+    SQLITE_REINDEX: 27,
+    SQLITE_ANALYZE: 28,
+    SQLITE_CREATE_VTABLE: 29,
+    SQLITE_DROP_VTABLE: 30,
+    SQLITE_FUNCTION: 31,
+    SQLITE_SAVEPOINT: 32,
+    SQLITE_COPY: 0,
+    SQLITE_RECURSIVE: 33,
+  });
+
+  const stmtToken = Symbol('node.sqlite.StatementSync');
+
+  class StatementSync {
+    #db;
+    #handle;
+    #sql;
+    #readBigInts;
+    #allowBareNamedParameters;
+    #allowUnknownNamedParameters;
+    #returnArrays;
+    constructor(
+      token,
+      db,
+      handle,
+      sql,
+      readBigInts,
+      allowBareNamedParameters,
+      allowUnknownNamedParameters,
+      returnArrays,
+    ) {
+      if (token !== stmtToken) throw new Error('Illegal constructor');
+      this.#db = db;
+      this.#handle = handle;
+      this.#sql = sql;
+      this.#readBigInts = readBigInts;
+      this.#allowBareNamedParameters = allowBareNamedParameters;
+      this.#allowUnknownNamedParameters = allowUnknownNamedParameters;
+      this.#returnArrays = returnArrays;
+      // Validate SQL immediately at prepare() time.
+      callNode(__sqlite_columns, handle, sql);
+    }
+    get sourceSQL() {
+      return this.#sql;
+    }
+    setReadBigInts(enabled) {
+      assertBoolean(enabled, 'enabled');
+      this.#readBigInts = enabled;
+    }
+    setAllowBareNamedParameters(enabled) {
+      assertBoolean(enabled, 'enabled');
+      this.#allowBareNamedParameters = enabled;
+    }
+    setAllowUnknownNamedParameters(enabled) {
+      assertBoolean(enabled, 'enabled');
+      this.#allowUnknownNamedParameters = enabled;
+    }
+    setReturnArrays(enabled) {
+      assertBoolean(enabled, 'enabled');
+      this.#returnArrays = enabled;
+    }
+    #exec(args) {
+      if (!this.#db.isOpen || this.#db._handle() !== this.#handle) {
+        throw makeNodeError('ERR_INVALID_STATE', 'statement has been finalized');
+      }
+      const [named, positional] = splitNodeParams(args);
+      const flags =
+        (this.#readBigInts ? 1 : 0) |
+        (this.#allowBareNamedParameters ? 2 : 0) |
+        (this.#allowUnknownNamedParameters ? 4 : 0);
+      return JSON.parse(callNode(__sqlite_run_node, this.#handle, this.#sql, named, positional, flags));
+    }
+    #shapeRow(columns, row) {
+      const decoded = row.map((cell) => decodeNodeCell(cell, this.#readBigInts));
+      if (this.#returnArrays) return decoded;
+      const out = Object.create(null);
+      for (let i = 0; i < columns.length; i++) out[columns[i]] = decoded[i];
+      return out;
+    }
+    all(...args) {
+      const answer = this.#exec(args);
+      return answer.rows.map((row) => this.#shapeRow(answer.columns, row));
+    }
+    get(...args) {
+      const answer = this.#exec(args);
+      return answer.rows.length === 0 ? undefined : this.#shapeRow(answer.columns, answer.rows[0]);
+    }
+    run(...args) {
+      const answer = this.#exec(args);
+      return {
+        changes: decodeNodeCell(answer.changes, this.#readBigInts),
+        lastInsertRowid: decodeNodeCell(answer.lastInsertRowid, this.#readBigInts),
+      };
+    }
+    iterate(...args) {
+      const rows = this.all(...args);
+      return (function* () {
+        for (const row of rows) yield row;
+      })();
+    }
+  }
+
+  class DatabaseSync {
+    #id = 0;
+    #location;
+    #readOnly;
+    #readBigInts;
+    #enableForeignKeyConstraints;
+    #allowBareNamedParameters;
+    #allowUnknownNamedParameters;
+    #returnArrays;
+    #timeout;
+    constructor(location, options = {}) {
+      this.#location = normalizeLocation(location);
+      if (options !== undefined && (options === null || typeof options !== 'object')) {
+        throw makeNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          'The "options" argument must be of type object.',
+          TypeError,
+        );
+      }
+      const opts = options ?? {};
+      const shouldOpen = opts.open !== undefined ? Boolean(opts.open) : true;
+      this.#readOnly = Boolean(opts.readOnly);
+      this.#readBigInts = Boolean(opts.readBigInts);
+      this.#enableForeignKeyConstraints =
+        opts.enableForeignKeyConstraints !== undefined
+          ? Boolean(opts.enableForeignKeyConstraints)
+          : true;
+      this.#allowBareNamedParameters =
+        opts.allowBareNamedParameters !== undefined
+          ? Boolean(opts.allowBareNamedParameters)
+          : true;
+      this.#allowUnknownNamedParameters = Boolean(opts.allowUnknownNamedParameters);
+      this.#returnArrays = Boolean(opts.returnArrays);
+      if (opts.timeout !== undefined) {
+        if (typeof opts.timeout !== 'number' || !Number.isFinite(opts.timeout)) {
+          throw makeNodeError(
+            'ERR_INVALID_ARG_TYPE',
+            'The "options.timeout" property must be of type number.',
+            TypeError,
+          );
+        }
+        this.#timeout = Math.trunc(opts.timeout);
+      }
+      if (shouldOpen) this.open();
+    }
+    get isOpen() {
+      return this.#id !== 0;
+    }
+    _handle() {
+      return this.#id;
+    }
+    open() {
+      if (this.#id !== 0) {
+        throw makeNodeError('ERR_INVALID_STATE', 'database is already open');
+      }
+      const mode = this.#readOnly ? 'readonly' : 'create';
+      const id = callNode(__sqlite_open, this.#location, mode);
+      try {
+        callNode(
+          __sqlite_exec,
+          id,
+          this.#enableForeignKeyConstraints
+            ? 'PRAGMA foreign_keys = ON;'
+            : 'PRAGMA foreign_keys = OFF;',
+        );
+        if (this.#timeout !== undefined) {
+          callNode(__sqlite_exec, id, 'PRAGMA busy_timeout = ' + this.#timeout + ';');
+        }
+      } catch (error) {
+        __sqlite_close(id);
+        throw error;
+      }
+      this.#id = id;
+    }
+    close() {
+      if (!this.#id) {
+        throw makeNodeError('ERR_INVALID_STATE', 'database is not open');
+      }
+      __sqlite_close(this.#id);
+      this.#id = 0;
+    }
+    exec(sql) {
+      if (!this.#id) {
+        throw makeNodeError('ERR_INVALID_STATE', 'database is not open');
+      }
+      if (typeof sql !== 'string') {
+        throw makeNodeError('ERR_INVALID_ARG_TYPE', 'The "sql" argument must be of type string.', TypeError);
+      }
+      callNode(__sqlite_exec, this.#id, sql);
+    }
+    prepare(sql) {
+      if (!this.#id) {
+        throw makeNodeError('ERR_INVALID_STATE', 'database is not open');
+      }
+      if (typeof sql !== 'string') {
+        throw makeNodeError('ERR_INVALID_ARG_TYPE', 'The "sql" argument must be of type string.', TypeError);
+      }
+      return new StatementSync(
+        stmtToken,
+        this,
+        this.#id,
+        sql,
+        this.#readBigInts,
+        this.#allowBareNamedParameters,
+        this.#allowUnknownNamedParameters,
+        this.#returnArrays,
+      );
+    }
+    location(dbName = 'main') {
+      if (!this.#id) {
+        throw makeNodeError('ERR_INVALID_STATE', 'database is not open');
+      }
+      if (typeof dbName !== 'string') {
+        throw makeNodeError(
+          'ERR_INVALID_ARG_TYPE',
+          'The "dbName" argument must be of type string.',
+          TypeError,
+        );
+      }
+      const answer = JSON.parse(callNode(__sqlite_run, this.#id, 'PRAGMA database_list', '[]'));
+      const row = answer.rows.find((entry) => entry[1] === dbName);
+      return row && typeof row[2] === 'string' && row[2].length > 0 ? row[2] : null;
+    }
+    [Symbol.dispose]() {
+      if (this.#id) this.close();
+    }
+  }
+
+  globalThis.__node_sqlite_module = { DatabaseSync, StatementSync, constants: nodeConstants };
+  if (
+    globalThis.__module_module &&
+    Array.isArray(globalThis.__module_module.builtinModules) &&
+    !globalThis.__module_module.builtinModules.includes('node:sqlite')
+  ) {
+    globalThis.__module_module.builtinModules.push('node:sqlite');
+  }
 })();

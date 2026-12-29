@@ -913,7 +913,7 @@ pub fn wrap(
          if(k[0]!=='/'&&k[1]!==':'){{const c=__rt.builtin(s);return c!==__rt.miss?c:(ns.default??ns)}}\
          return __rt.load(k,__m,ns,s)}};\
          require.resolve=s=>{{const k=String(s);\
-         if(globalThis.__module_module&&globalThis.__module_module.isBuiltin(k))return k.replace(/^node:/,'');\
+         if(globalThis.__module_module&&globalThis.__module_module.isBuiltin(k))return globalThis.__module_module.builtinModules.includes(k)?k:k.replace(/^node:/,'');\
          try{{return __xmas_require_resolve({quoted},k);}}catch(e){{throw Object.assign(new Error(e&&e.message?e.message:`Cannot resolve '${{k}}'`),{{code:'MODULE_NOT_FOUND'}});}}}};\
          require.cache=__rt.cache;\
          Object.defineProperty(require,'main',{{get:__rt.main,enumerable:true,configurable:true}});\
