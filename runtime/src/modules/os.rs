@@ -197,6 +197,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "arch",
         "type",
         "release",
+        "version",
         "machine",
         "hostname",
         "homedir",
@@ -282,6 +283,8 @@ fn snapshot(env: &Env) -> String {
     out.push_str(&quote("XmasJS"));
     out.push_str(",\"release\":");
     out.push_str(&quote(env!("CARGO_PKG_VERSION")));
+    out.push_str(",\"version\":");
+    out.push_str(&quote(&os_version()));
     out.push_str(",\"machine\":");
     out.push_str(&quote(node_arch()));
     out.push_str(",\"hostname\":");
@@ -314,4 +317,110 @@ fn signals_json() -> String {
 #[cfg(not(unix))]
 fn signals_json() -> String {
     "{\"SIGHUP\":1,\"SIGINT\":2,\"SIGILL\":4,\"SIGABRT\":22,\"SIGFPE\":8,\"SIGKILL\":9,\"SIGSEGV\":11,\"SIGTERM\":15}".to_string()
+}
+
+#[cfg(unix)]
+fn os_version() -> String {
+    // SAFETY: `libc::utsname` is a plain C struct; zero-initializing ensures all bytes are
+    // initialized, and on success `libc::uname` writes a NUL-terminated string into `version`.
+    let version = unsafe {
+        let mut info: libc::utsname = std::mem::zeroed();
+        if libc::uname(&mut info) == 0 {
+            let len = info
+                .version
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.version.len());
+            let bytes = std::slice::from_raw_parts(info.version.as_ptr().cast::<u8>(), len);
+            String::from_utf8_lossy(bytes).trim().to_owned()
+        } else {
+            String::new()
+        }
+    };
+    if version.is_empty() {
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+    } else {
+        version
+    }
+}
+
+#[cfg(windows)]
+fn windows_product_name() -> Option<String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    };
+
+    let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "ProductName\0".encode_utf16().collect();
+    let mut size: u32 = 0;
+    // SAFETY: Querying required byte size; `subkey` and `value` are NUL-terminated UTF-16
+    // strings that outlive the call.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS || size < 2 {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+    let mut out_size = (buf.len() * 2) as u32;
+    // SAFETY: `buf` has `out_size` writable bytes and outlives the call.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut out_size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let units = ((out_size as usize) / 2).min(buf.len());
+    let slice = &buf[..units];
+    let len = slice.iter().position(|&unit| unit == 0).unwrap_or(slice.len());
+    let text = String::from_utf16_lossy(&slice[..len]).trim().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(windows)]
+fn os_version() -> String {
+    use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+    use windows_sys::Win32::Foundation::STATUS_SUCCESS;
+    use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    if let Some(product) = windows_product_name() {
+        return product;
+    }
+    // SAFETY: `OSVERSIONINFOW` is a plain C struct; `dwOSVersionInfoSize` is set before
+    // calling `RtlGetVersion` as required by the API.
+    let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+    let status = unsafe { RtlGetVersion(&mut info) };
+    if status == STATUS_SUCCESS {
+        format!(
+            "Windows {}.{}.{}",
+            info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber
+        )
+    } else {
+        "Windows".to_string()
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_version() -> String {
+    format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
 }
