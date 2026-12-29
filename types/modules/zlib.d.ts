@@ -1,10 +1,13 @@
 // node:zlib, as runtime/js/zlib.js builds it over src/modules/zlib.rs and zstd.rs.
 //
-// One-shot calls only: every algorithm has a callback form (work runs off the realm thread) and a
-// *Sync form. There are no promise forms and no streaming classes (createGzip, createDeflate, ...)
-// except `createZstdDecompress`. Options other than `level` and `maxOutputLength` are accepted and
-// ignored. Failures are an Error with `code: 'Z_DATA_ERROR'` (errno Z_DATA_ERROR), or a RangeError
-// with `code: 'ERR_BUFFER_TOO_LARGE'` when `maxOutputLength` is exceeded.
+// One-shot calls (callback off the realm thread + *Sync) and true incremental streaming Transform
+// factories (`createGzip`, `createGunzip`, `createDeflate`, `createInflate`, `createDeflateRaw`,
+// `createInflateRaw`, `createUnzip`, `createBrotliCompress`, `createBrotliDecompress`), plus
+// `createZstdDecompress` (flush-time). Options read are `level`, `maxOutputLength`, `highWaterMark`
+// and `chunkSize` (used as fallback `highWaterMark` for streams). Failures are an Error with
+// `code: 'Z_DATA_ERROR'` (errno Z_DATA_ERROR), `code: 'Z_BUF_ERROR'` (errno Z_BUF_ERROR) on
+// truncated streams, or a RangeError with `code: 'ERR_BUFFER_TOO_LARGE'` when `maxOutputLength` is
+// exceeded.
 
 declare module "node:zlib" {
     import type { Transform } from "node:stream";
@@ -18,6 +21,8 @@ declare module "node:zlib" {
         level?: number;
         /** Fail with a RangeError rather than produce more than this many bytes. */
         maxOutputLength?: number;
+        /** Stream buffer high-water mark (bytes) for `create*` Transforms. */
+        highWaterMark?: number;
         /** Accepted, ignored. */
         windowBits?: number;
         /** Accepted, ignored. */
@@ -30,7 +35,7 @@ declare module "node:zlib" {
         flush?: number;
         /** Accepted, ignored. */
         finishFlush?: number;
-        /** Accepted, ignored. */
+        /** Fallback `highWaterMark` for `create*` Transforms; ignored by one-shot calls. */
         chunkSize?: number;
     }
 
@@ -38,14 +43,18 @@ declare module "node:zlib" {
         /** Not Node's: brotli's quality (0-11) is taken from `level`; -1 is the default (11). */
         level?: number;
         maxOutputLength?: number;
+        /** Stream buffer high-water mark (bytes) for `createBrotli*` Transforms. */
+        highWaterMark?: number;
         /** Accepted, ignored (BROTLI_PARAM_QUALITY included -- use `level`). */
         params?: { [key: number]: number | boolean };
-        /** Accepted, ignored. */
+        /** Fallback `highWaterMark` for `createBrotli*` Transforms; ignored by one-shot calls. */
         chunkSize?: number;
     }
 
     export interface ZstdOptions {
         maxOutputLength?: number;
+        /** Stream buffer high-water mark (bytes). */
+        highWaterMark?: number;
         /** Accepted, ignored. */
         params?: { [key: number]: number | boolean };
         /** Accepted, ignored. */
@@ -96,8 +105,26 @@ declare module "node:zlib" {
     export function zstdDecompress(buffer: InputType, callback: CompressCallback): void;
     export function zstdDecompress(buffer: InputType, options: ZstdOptions | undefined, callback: CompressCallback): void;
     export function zstdDecompressSync(buffer: InputType, options?: ZstdOptions): Buffer;
+    /** Incremental streaming gzip compressor. */
+    export function createGzip(options?: ZlibOptions): Transform;
+    /** Incremental streaming gzip decompressor (multi-member aware). */
+    export function createGunzip(options?: ZlibOptions): Transform;
+    /** Incremental streaming zlib-wrapped deflate compressor. */
+    export function createDeflate(options?: ZlibOptions): Transform;
+    /** Incremental streaming zlib-wrapped deflate decompressor. */
+    export function createInflate(options?: ZlibOptions): Transform;
+    /** Incremental streaming raw deflate compressor. */
+    export function createDeflateRaw(options?: ZlibOptions): Transform;
+    /** Incremental streaming raw deflate decompressor. */
+    export function createInflateRaw(options?: ZlibOptions): Transform;
+    /** Incremental streaming decompressor that auto-detects gzip vs zlib from the first 2 bytes. */
+    export function createUnzip(options?: ZlibOptions): Transform;
+    /** Incremental streaming brotli compressor (quality from `level`). */
+    export function createBrotliCompress(options?: BrotliOptions): Transform;
+    /** Incremental streaming brotli decompressor. */
+    export function createBrotliDecompress(options?: BrotliOptions): Transform;
     /**
-     * The only streaming class: a Transform that collects every written chunk and decompresses
+     * Streaming Transform for zstd decompression: collects every written chunk and decompresses
      * them in one go when the input ends (so nothing comes out before then).
      */
     export function createZstdDecompress(options?: ZstdOptions): Transform;

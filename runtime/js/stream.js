@@ -52,8 +52,12 @@
       this._ended = false;
       this._endEmitted = false;
       this._destroyed = false;
+      this.destroyed = false;
+      this._destroyFn = typeof settings.destroy === 'function' ? settings.destroy : null;
       this._flowing = false;
       this._reading = false;
+      this._pushed = false;
+      this._resumeScheduled = false;
       this._flushing = false;
       this._error = null;
       this._waiters = [];
@@ -115,6 +119,7 @@
 
     push(chunk) {
       if (this._destroyed) return false;
+      this._pushed = true;
       if (chunk === null) {
         this._ended = true;
         __stream_end(this._stream);
@@ -164,6 +169,7 @@
       if (chunk === null) return null;
       const value = wrap(chunk);
       this._buffered -= sizeOf(this, value);
+      this._maybeDrain();
       const out = this._encoding ? this._decodeChunk(value, false) : value;
       this.readableDidRead = true;
       this._flush();
@@ -173,7 +179,13 @@
     resume() {
       this._flowing = true;
       this.readableFlowing = true;
-      this._flush();
+      if (!this._resumeScheduled) {
+        this._resumeScheduled = true;
+        Promise.resolve().then(() => {
+          this._resumeScheduled = false;
+          if (this._flowing && !this._destroyed) this._flush();
+        });
+      }
       return this;
     }
 
@@ -190,47 +202,115 @@
     pipe(destination, options) {
       const settings = options || {};
       const onData = (chunk) => {
+        if (destination._destroyed || destination.writable === false) {
+          cleanup();
+          return;
+        }
         if (destination.write(chunk) === false) this.pause();
       };
       const onDrain = () => this.resume();
       const onEnd = () => {
-        if (settings.end !== false) destination.end();
+        cleanup();
+        if (settings.end !== false && !destination._destroyed && !destination.writableEnded) {
+          destination.end();
+        }
       };
       const onError = (error) => {
         cleanup();
         if (destination.destroy) destination.destroy(error);
         else destination.emit('error', error);
       };
+      const onDestClose = () => {
+        cleanup();
+        this.pause();
+      };
       const cleanup = () => {
         this.removeListener('data', onData);
         this.removeListener('end', onEnd);
         this.removeListener('error', onError);
-        destination.removeListener('drain', onDrain);
+        if (destination.removeListener) {
+          destination.removeListener('drain', onDrain);
+          destination.removeListener('close', onDestClose);
+        }
       };
-      this.on('data', onData);
       this.once('end', onEnd);
       this.once('error', onError);
       if (destination.on) destination.on('drain', onDrain);
+      if (destination.once) destination.once('close', onDestClose);
+      this.on('data', onData);
       return destination;
+    }
+
+    _destroy(error, callback) {
+      if (this._destroyFn) {
+        this._destroyFn(error, callback);
+      } else {
+        callback(error);
+      }
     }
 
     destroy(error) {
       if (this._destroyed) return this;
       this._destroyed = true;
+      this.destroyed = true;
       this.readable = false;
+      if ('writable' in this) this.writable = false;
       this._ended = true;
-      try {
-        if (error) {
-          this._error = error;
+      const finalError = error || null;
+      let finalized = false;
+      const finalize = (err) => {
+        if (finalized) return;
+        finalized = true;
+        const effective = err || null;
+        try {
           const waiters = this._waiters.splice(0);
-          for (const waiter of waiters) waiter.reject(error);
-          this.emit('error', error);
+          if (effective) {
+            this._error = effective;
+            for (const waiter of waiters) waiter.reject(effective);
+            this.emit('error', effective);
+          } else {
+            for (const waiter of waiters) waiter.resolve(null);
+          }
+        } finally {
+          this.emit('close');
+          __stream_close(this._stream);
         }
-      } finally {
-        this.emit('close');
-        __stream_close(this._stream);
+      };
+      let syncPhase = true;
+      let syncSettled = false;
+      let syncError = finalError;
+      let thrownInDestroy = null;
+      try {
+        this._destroy(finalError, (cbError) => {
+          if (syncPhase) {
+            syncSettled = true;
+            syncError = cbError !== undefined ? cbError : finalError;
+          } else {
+            finalize(cbError !== undefined ? cbError : finalError);
+          }
+        });
+      } catch (caught) {
+        thrownInDestroy = caught;
+      }
+      syncPhase = false;
+      if (thrownInDestroy !== null) {
+        finalize(thrownInDestroy);
+      } else if (syncSettled) {
+        finalize(syncError);
       }
       return this;
+    }
+
+    _maybeDrain() {
+      if (
+        this._needDrain &&
+        !this._destroyed &&
+        this._pending < this.highWaterMark &&
+        this._buffered < this.highWaterMark
+      ) {
+        this._needDrain = false;
+        this.emit('drain');
+      }
     }
 
     _pull() {
@@ -251,10 +331,11 @@
       this._flushing = true;
       for (;;) {
         let moved = false;
-        if (this._error) break;
+        if (this._destroyed || this._error) break;
         while (this._flowing && this._waiters.length === 0 && this._buffered > 0) {
           const raw = wrap(__stream_read(this._stream, -1));
           this._buffered -= sizeOf(this, raw);
+          this._maybeDrain();
           moved = true;
           const out = this._encoding ? this._decodeChunk(raw, false) : raw;
           if (!this._encoding || out !== '') {
@@ -263,12 +344,14 @@
           }
           if (this._destroyed || this._error) break;
         }
+        if (this._destroyed || this._error) break;
         while (this._waiters.length && (this._buffered > 0 || (this._ended && this._utf8Tail && this._utf8Tail.length > 0) || this._ended)) {
           const waiter = this._waiters.shift();
           moved = true;
           if (this._buffered > 0) {
             const raw = wrap(__stream_read(this._stream, -1));
             this._buffered -= sizeOf(this, raw);
+            this._maybeDrain();
             this.readableDidRead = true;
             waiter.resolve(this._encoding ? this._decodeChunk(raw, false) : raw);
           } else if (this._utf8Tail && this._utf8Tail.length > 0) {
@@ -280,6 +363,7 @@
             waiter.resolve(null);
           }
         }
+        if (this._destroyed || this._error) break;
         if (this._ended && this._buffered <= 0 && !this._endEmitted) {
           if (this._utf8Tail && this._utf8Tail.length > 0) {
             const tail = this._utf8Tail.toString('utf8');
@@ -296,10 +380,10 @@
           this.emit('end');
           this.emit('close');
         }
-        if (!this._ended && this._buffered <= 0 && !this._reading) {
-          const before = this._buffered;
+        if ((this._flowing || this._waiters.length > 0) && !this._ended && this._buffered <= 0 && !this._reading) {
+          this._pushed = false;
           this._pull();
-          if (this._buffered !== before) moved = true;
+          if (this._pushed || this._ended || this._buffered > 0) moved = true;
         }
         if (!moved) break;
       }
@@ -311,6 +395,7 @@
       if (this._buffered > 0) {
         const raw = wrap(__stream_read(this._stream, -1));
         this._buffered -= sizeOf(this, raw);
+        this._maybeDrain();
         this.readableDidRead = true;
         return Promise.resolve(this._encoding ? this._decodeChunk(raw, false) : raw);
       }
@@ -329,13 +414,36 @@
 
     [Symbol.asyncIterator]() {
       const stream = this;
+      let detached = false;
+      const onError = () => {};
+      const detach = () => {
+        if (detached) return;
+        detached = true;
+        stream.removeListener('error', onError);
+        stream.removeListener('close', detach);
+        stream.removeListener('end', detach);
+      };
+      stream.on('error', onError);
+      stream.once('close', detach);
+      stream.once('end', detach);
       return {
         next() {
-          return stream._nextChunk().then((chunk) => (
-            chunk === null ? { value: undefined, done: true } : { value: chunk, done: false }
-          ));
+          return stream._nextChunk().then(
+            (chunk) => {
+              if (chunk === null) {
+                detach();
+                return { value: undefined, done: true };
+              }
+              return { value: chunk, done: false };
+            },
+            (error) => {
+              detach();
+              throw error;
+            },
+          );
         },
         return() {
+          detach();
           stream.destroy();
           return Promise.resolve({ value: undefined, done: true });
         },
@@ -396,16 +504,24 @@
     if (error) {
       target.writable = false;
       if (callback) callback(error);
-      target.emit('error', error);
+      if (typeof target.destroy === 'function') target.destroy(error);
+      else target.emit('error', error);
       return;
     }
     try {
       if (callback) callback(null);
     } catch (caught) {
-      target.emit('error', caught);
+      if (typeof target.destroy === 'function') target.destroy(caught);
+      else target.emit('error', caught);
+      return;
     }
     // Node only fires drain after a write that came back false once.
-    if (target._needDrain && target._pending < target.highWaterMark) {
+    if (
+      target._needDrain &&
+      !target._destroyed &&
+      target._pending < target.highWaterMark &&
+      !(typeof target._buffered === 'number' && target._buffered >= target.highWaterMark)
+    ) {
       target._needDrain = false;
       target.emit('drain');
     }
@@ -418,6 +534,13 @@
       if (typeof encoding === 'function') {
         callback = encoding;
         encoding = undefined;
+      }
+      if (this._destroyed) {
+        const error = new Error('Cannot call write after a stream was destroyed');
+        error.code = 'ERR_STREAM_DESTROYED';
+        if (callback) defer(() => callback(error));
+        else this.emit('error', error);
+        return false;
       }
       if (this.writableEnded) {
         const error = new Error('write after end');
@@ -437,8 +560,11 @@
         this._callbacks.push(callback || null);
         if (!this._corked) this._drainWrites();
       }
-      const writable = this._pending < this.highWaterMark;
-      if (!writable) this._needDrain = true;
+      const writable =
+        !this._destroyed &&
+        this._pending < this.highWaterMark &&
+        !(typeof this._buffered === 'number' && this._buffered >= this.highWaterMark);
+      if (!writable && !this._destroyed) this._needDrain = true;
       return writable;
     },
 
@@ -450,7 +576,9 @@
         callback = encoding;
         encoding = undefined;
       }
+      if (this._destroyed) return this;
       if (chunk !== undefined && chunk !== null) this.write(chunk, encoding);
+      if (this._destroyed) return this;
       this.writableEnded = true;
       this._ending = true;
       if (callback) this.once('finish', callback);
@@ -529,10 +657,11 @@
     },
 
     _finishIfDone() {
-      if (!this._ending || this._finishing || this._writing) return;
+      if (this._destroyed || !this._ending || this._finishing || this._writing) return;
       if (this._callbacks.length > 0 || this._pending > 0) return;
       this._finishing = true;
       const finish = () => {
+        if (this._destroyed) return;
         this.writable = false;
         this.writableFinished = true;
         this.emit('finish');
@@ -544,11 +673,16 @@
       }
       try {
         this._finalFn((error) => {
-          if (error) this.emit('error', error);
-          else finish();
+          if (error) {
+            if (typeof this.destroy === 'function') this.destroy(error);
+            else this.emit('error', error);
+          } else {
+            finish();
+          }
         });
       } catch (error) {
-        this.emit('error', error);
+        if (typeof this.destroy === 'function') this.destroy(error);
+        else this.emit('error', error);
       }
     },
   };
