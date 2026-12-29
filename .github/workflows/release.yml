@@ -124,7 +124,7 @@ jobs:
           - target: x86_64-apple-darwin
             os: macos-15-intel
           - target: aarch64-apple-darwin
-            os: macos-15
+            os: macos-latest
           - target: x86_64-pc-windows-msvc
             os: windows-latest
     steps:
@@ -150,11 +150,19 @@ jobs:
       - name: Build
         shell: bash
         env:
+          TARGET: ${{ matrix.target }}
           VARIANT: ${{ matrix.variant }}
           # Built into the binary: `xmas compile` downloads its stubs (the full-embed and
           # small-embed assets) from the release of this tag.
           XMAS_RELEASE_TAG: ${{ needs.version.outputs.name }}
-        run: cargo build --release --target ${{ matrix.target }} --no-default-features --features "$VARIANT"
+        run: |
+          set -euo pipefail
+          # macos-latest runs macOS 26; pin the deployment target so C dependencies (rusqlite,
+          # libffi-sys) and Mach-O LC_BUILD_VERSION stay compatible with macOS 11+.
+          if [ "$TARGET" = "aarch64-apple-darwin" ]; then
+            export MACOSX_DEPLOYMENT_TARGET=11.0
+          fi
+          cargo build --release --target "$TARGET" --no-default-features --features "$VARIANT"
 
       - name: Smoke test
         shell: bash
@@ -170,6 +178,11 @@ jobs:
             *"($VARIANT)") ;;
             *) echo "::error::the $VARIANT build does not say ($VARIANT): $version"; exit 1 ;;
           esac
+          if [ "$TARGET" = "aarch64-apple-darwin" ]; then
+            lc_build=$(otool -l "$xmas" | grep -A3 LC_BUILD_VERSION)
+            echo "$lc_build"
+            echo "$lc_build" | grep -q 'minos 11\.0' || { echo "::error::unexpected minos for $TARGET"; exit 1; }
+          fi
           mkdir -p smoke
           # standalone and full-embed call into the platform's C library once; small-embed must refuse.
           cat > smoke/ffi.mjs <<'JS'
