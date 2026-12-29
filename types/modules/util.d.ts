@@ -158,6 +158,13 @@ declare module "node:util" {
     /** The message for a negative errno; throws RangeError for one not in the table. */
     export function getSystemErrorMessage(errno: number): string;
 
+    /** The global `TextDecoder` class (same constructor as `globalThis.TextDecoder`). */
+    export var TextDecoder: typeof globalThis.TextDecoder;
+    export type TextDecoder = globalThis.TextDecoder;
+    /** The global `TextEncoder` class (same constructor as `globalThis.TextEncoder`). */
+    export var TextEncoder: typeof globalThis.TextEncoder;
+    export type TextEncoder = globalThis.TextEncoder;
+
     /** Resolves when `signal` aborts (immediately if it already has). `resource` is ignored. */
     export function aborted(signal: AbortSignal, resource: unknown): Promise<void>;
 
@@ -256,6 +263,8 @@ declare module "node:util" {
         getSystemErrorMap: typeof getSystemErrorMap;
         getSystemErrorName: typeof getSystemErrorName;
         getSystemErrorMessage: typeof getSystemErrorMessage;
+        TextDecoder: typeof TextDecoder;
+        TextEncoder: typeof TextEncoder;
     };
     export default util;
 }

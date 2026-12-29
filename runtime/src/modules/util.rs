@@ -113,6 +113,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "getSystemErrorMap",
         "getSystemErrorName",
         "getSystemErrorMessage",
+        "TextDecoder",
+        "TextEncoder",
     ];
     let mut exports = vec![("default".to_string(), util.clone())];
     exports.extend(super::collect(driver, &util, &names)?);

@@ -724,6 +724,41 @@ fn export_name(name: &str) -> String {
     if identifier { name.to_owned() } else { quote(name) }
 }
 
+fn is_local_or_unprovided_scheme(spec: &str) -> bool {
+    if spec == "."
+        || spec == ".."
+        || spec.starts_with("./")
+        || spec.starts_with("../")
+        || spec.starts_with(".\\")
+        || spec.starts_with("..\\")
+    {
+        return true;
+    }
+    let bytes = spec.as_bytes();
+    if matches!(bytes.first(), Some(b'/' | b'\\'))
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'/' | b'\\'))
+        || spec.starts_with("file:")
+    {
+        return true;
+    }
+    if let Some((scheme, _)) = spec.split_once(':') {
+        let mut chars = scheme.bytes();
+        let valid_scheme = chars.next().is_some_and(|b| b.is_ascii_alphabetic())
+            && chars.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+        if valid_scheme
+            && !scheme.eq_ignore_ascii_case("http")
+            && !scheme.eq_ignore_ascii_case("https")
+            && !scheme.eq_ignore_ascii_case("data")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
 }
@@ -820,10 +855,16 @@ pub fn wrap(
                 }
                 // Declared optional by the package that wrote it: nothing is installed for it and
                 // nothing is linked, because the require is allowed to fail. A '#name' the package's
-                // imports do not define, or an unshipped 'node:*' builtin, is the same: a conditional
-                // `try { require('node:sqlite') } catch {}` rejects with the proper Node error code at
-                // call time rather than failing static module linking.
-                Err(reason) if optional(spec) || spec.starts_with('#') || spec.starts_with("node:") => {
+                // imports do not define, an unshipped 'node:*' builtin, a missing local path, or an
+                // unprovided non-remote scheme (e.g. 'bun:sqlite') is the same: a conditional
+                // `try { require(...) } catch {}` or unused helper rejects at call time rather than
+                // failing static module linking.
+                Err(reason)
+                    if optional(spec)
+                        || spec.starts_with('#')
+                        || spec.starts_with("node:")
+                        || is_local_or_unprovided_scheme(spec) =>
+                {
                     if !absent.iter().any(|entry: &(String, String)| &entry.0 == spec) {
                         absent.push((spec.clone(), reason));
                     }
@@ -944,4 +985,46 @@ pub fn wrap(
          }}\n",
     );
     Some(shell)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local_or_unprovided_scheme;
+
+    #[test]
+    fn classifies_local_paths_and_non_remote_schemes() {
+        for spec in [
+            ".",
+            "..",
+            "./absent.cjs",
+            "../absent.cjs",
+            ".\\absent.cjs",
+            "..\\absent.cjs",
+            "/abs/absent.cjs",
+            "\\abs\\absent.cjs",
+            "C:/abs/absent.cjs",
+            "Z:\\abs\\absent.cjs",
+            "file:///abs/absent.cjs",
+            "bun:sqlite",
+            "deno:std",
+            "cloudflare:workers",
+            "xmas:nonexistent",
+            "custom+proto:foo",
+        ] {
+            assert!(is_local_or_unprovided_scheme(spec), "expected true for {spec}");
+        }
+        for spec in [
+            "lodash",
+            "@scope/pkg",
+            "@scope/pkg/subpath",
+            "http://example.com/a.js",
+            "https://example.com/a.js",
+            "HTTPS://example.com/a.js",
+            "data:text/javascript,export default 1",
+            "DATA:text/javascript,export default 1",
+            "",
+        ] {
+            assert!(!is_local_or_unprovided_scheme(spec), "expected false for {spec}");
+        }
+    }
 }

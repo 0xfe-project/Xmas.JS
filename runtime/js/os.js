@@ -27,6 +27,7 @@
     arch: () => facts.arch,
     type: () => facts.type,
     release: () => facts.release,
+    version: () => facts.version,
     machine: () => facts.machine,
     hostname: () => facts.hostname,
     homedir: () => facts.homedir,

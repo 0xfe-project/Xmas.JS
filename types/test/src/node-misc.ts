@@ -2,7 +2,7 @@ import path, { join, resolve, posix, win32, type ParsedPath, type PlatformPath }
 import * as barePath from "path";
 import win32Default, { sep as win32Sep } from "node:path/win32";
 import posixPath from "path/posix";
-import os, { EOL, cpus, networkInterfaces, userInfo, constants } from "node:os";
+import os, { EOL, cpus, networkInterfaces, userInfo, constants, version } from "node:os";
 import bareOs from "os";
 import url, { URL as NodeURL, fileURLToPath, pathToFileURL, urlToHttpOptions, domainToASCII, format as formatUrl } from "node:url";
 import { URLSearchParams as BareURLSearchParams } from "url";
@@ -30,6 +30,8 @@ path.cwd();
 
 // os
 const eol: string = EOL;
+const osVer: string = version() + os.version() + bareOs.version();
+void osVer;
 const threads: number = cpus().length;
 for (const [name, entries] of Object.entries(networkInterfaces())) {
     for (const entry of entries) {

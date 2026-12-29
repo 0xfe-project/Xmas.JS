@@ -427,6 +427,8 @@
     getSystemErrorMap,
     getSystemErrorName,
     getSystemErrorMessage,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
   };
 
   globalThis.__util_module = utils;
