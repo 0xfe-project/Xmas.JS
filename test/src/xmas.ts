@@ -4,6 +4,7 @@
 import { $ as shell$, ProcessOutput as Output, glob as shellGlob, fs as shellFs, chalk as shellChalk } from "xmas:shell";
 import { Database, SQLiteError, constants as sqliteConstants } from "xmas:sqlite";
 import DefaultDatabase from "xmas:sqlite";
+import nodeSqlite, { DatabaseSync, StatementSync, constants as nodeSqliteConstants } from "node:sqlite";
 import { Image } from "xmas:image";
 import createRealmDefault, { createRealm, Realm } from "xmas:realm";
 import { spawn as spawnPty, type Pty, type PtyExit } from "xmas:pty";
@@ -141,6 +142,41 @@ function sqlite(): void {
     void [id, name, rows, named, count];
 }
 
+function nodeSqliteUse(): void {
+    using db = new DatabaseSync(":memory:", {
+        open: false,
+        readOnly: false,
+        readBigInts: true,
+        enableForeignKeyConstraints: true,
+        allowBareNamedParameters: true,
+        allowUnknownNamedParameters: false,
+        timeout: 1000,
+    });
+    const opened: boolean = db.isOpen;
+    db.open();
+    const loc: string | null = db.location();
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)");
+    const stmt: StatementSync = db.prepare("INSERT INTO items (name) VALUES (:name)");
+    const sql: string = stmt.sourceSQL;
+    stmt.setReadBigInts(true);
+    stmt.setAllowBareNamedParameters(true);
+    stmt.setAllowUnknownNamedParameters(false);
+    stmt.setReturnArrays(false);
+    const changed = stmt.run({ name: "a" });
+    const changes: number | bigint = changed.changes;
+    const rowid: number | bigint = changed.lastInsertRowid;
+    const query = db.prepare("SELECT id, name FROM items WHERE id = ?");
+    const one = query.get(1);
+    const all = query.all(1);
+    for (const row of query.iterate(1)) {
+        void row;
+    }
+    const ro = new nodeSqlite.DatabaseSync(new URL("file:///tmp/test.db?mode=ro"), { readOnly: true });
+    ro.close();
+    const okConst: 0 = nodeSqliteConstants.SQLITE_OK;
+    void [opened, loc, sql, changes, rowid, one, all, okConst];
+}
+
 async function image(bytes: Uint8Array): Promise<void> {
     const img = new Image(bytes);
     const { width, height } = await img.metadata();
@@ -235,8 +271,12 @@ read;
 import { fetch as shellFetch } from "xmas:shell";
 // @ts-expect-error xmas:entry is internal and not importable.
 import * as entry from "xmas:entry";
+// @ts-expect-error node:sqlite is prefix-only; bare "sqlite" is not declared.
+import * as bareSqlite from "sqlite";
+// @ts-expect-error bun:sqlite is not aliased or declared.
+import * as bunSqlite from "bun:sqlite";
 
-void [shellModule, shellGlobals, ptyUse, sqlite, image, realm, semverUse, testing, shellFetch, entry];
+void [shellModule, shellGlobals, ptyUse, sqlite, nodeSqliteUse, image, realm, semverUse, testing, shellFetch, entry, bareSqlite, bunSqlite];
 const compatUtilDec: typeof globalThis.TextDecoder = NodeUtilTextDecoder;
 const compatUtilEnc: typeof globalThis.TextEncoder = NodeUtilTextEncoder;
 const compatDefaultDec: typeof globalThis.TextDecoder = nodeUtil.TextDecoder;

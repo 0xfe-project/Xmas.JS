@@ -144,3 +144,154 @@ declare module "xmas:sqlite" {
     /** The Database class. */
     export default Database;
 }
+
+/**
+ * Node 24-compatible `node:sqlite` module (`DatabaseSync`, `StatementSync`, `constants`).
+ *
+ * Prefix-only (never exposed as bare `"sqlite"` or `"bun:sqlite"`), and exists only in builds
+ * with the `sqlite` cargo feature (on by default; omitted in `small-embed`).
+ */
+declare module "node:sqlite" {
+    /** A value that may be bound to a SQLite parameter. */
+    export type SQLInputValue =
+        | null
+        | number
+        | bigint
+        | string
+        | boolean
+        | undefined
+        | ArrayBuffer
+        | ArrayBufferView;
+
+    /** A value returned from a SQLite column. */
+    export type SQLOutputValue = null | number | bigint | string | Uint8Array;
+
+    /** Alias for supported bound values. */
+    export type SupportedValueType = SQLInputValue;
+
+    /** What `StatementSync.run()` returns. */
+    export interface StatementResultingChanges {
+        /** Number of rows modified, inserted, or deleted. */
+        changes: number | bigint;
+        /** Rowid of the most recent successful INSERT. */
+        lastInsertRowid: number | bigint;
+    }
+
+    /** Options accepted by `new DatabaseSync(location, options?)`. */
+    export interface DatabaseSyncOptions {
+        /** Whether to open the database immediately in the constructor (default `true`). */
+        open?: boolean;
+        /** Open the database in read-only mode (default `false`). */
+        readOnly?: boolean;
+        /** Return SQLite integers, `changes`, and `lastInsertRowid` as `bigint` (default `false`). */
+        readBigInts?: boolean;
+        /** Enable foreign key constraints via `PRAGMA foreign_keys` (default `true`). */
+        enableForeignKeyConstraints?: boolean;
+        /** Allow binding named parameters without their `:`, `$`, or `@` prefix (default `true`). */
+        allowBareNamedParameters?: boolean;
+        /** Ignore unknown named parameter keys instead of throwing (default `false`). */
+        allowUnknownNamedParameters?: boolean;
+        /** Return rows as arrays instead of null-prototype objects (default `false`). */
+        returnArrays?: boolean;
+        /** Busy timeout in milliseconds (`PRAGMA busy_timeout`). */
+        timeout?: number;
+    }
+
+    /** Constants exported by `node:sqlite` (aligned with Node 24). */
+    export const constants: {
+        readonly SQLITE_CHANGESET_OMIT: 0;
+        readonly SQLITE_CHANGESET_REPLACE: 1;
+        readonly SQLITE_CHANGESET_ABORT: 2;
+        readonly SQLITE_CHANGESET_DATA: 1;
+        readonly SQLITE_CHANGESET_NOTFOUND: 2;
+        readonly SQLITE_CHANGESET_CONFLICT: 3;
+        readonly SQLITE_CHANGESET_CONSTRAINT: 4;
+        readonly SQLITE_CHANGESET_FOREIGN_KEY: 5;
+        readonly SQLITE_OK: 0;
+        readonly SQLITE_DENY: 1;
+        readonly SQLITE_IGNORE: 2;
+        readonly SQLITE_CREATE_INDEX: 1;
+        readonly SQLITE_CREATE_TABLE: 2;
+        readonly SQLITE_CREATE_TEMP_INDEX: 3;
+        readonly SQLITE_CREATE_TEMP_TABLE: 4;
+        readonly SQLITE_CREATE_TEMP_TRIGGER: 5;
+        readonly SQLITE_CREATE_TEMP_VIEW: 6;
+        readonly SQLITE_CREATE_TRIGGER: 7;
+        readonly SQLITE_CREATE_VIEW: 8;
+        readonly SQLITE_DELETE: 9;
+        readonly SQLITE_DROP_INDEX: 10;
+        readonly SQLITE_DROP_TABLE: 11;
+        readonly SQLITE_DROP_TEMP_INDEX: 12;
+        readonly SQLITE_DROP_TEMP_TABLE: 13;
+        readonly SQLITE_DROP_TEMP_TRIGGER: 14;
+        readonly SQLITE_DROP_TEMP_VIEW: 15;
+        readonly SQLITE_DROP_TRIGGER: 16;
+        readonly SQLITE_DROP_VIEW: 17;
+        readonly SQLITE_INSERT: 18;
+        readonly SQLITE_PRAGMA: 19;
+        readonly SQLITE_READ: 20;
+        readonly SQLITE_SELECT: 21;
+        readonly SQLITE_TRANSACTION: 22;
+        readonly SQLITE_UPDATE: 23;
+        readonly SQLITE_ATTACH: 24;
+        readonly SQLITE_DETACH: 25;
+        readonly SQLITE_ALTER_TABLE: 26;
+        readonly SQLITE_REINDEX: 27;
+        readonly SQLITE_ANALYZE: 28;
+        readonly SQLITE_CREATE_VTABLE: 29;
+        readonly SQLITE_DROP_VTABLE: 30;
+        readonly SQLITE_FUNCTION: 31;
+        readonly SQLITE_SAVEPOINT: 32;
+        readonly SQLITE_COPY: 0;
+        readonly SQLITE_RECURSIVE: 33;
+    };
+
+    /** A synchronous SQLite prepared statement. Cannot be constructed directly. */
+    export class StatementSync {
+        private constructor();
+        /** The SQL text passed to `db.prepare()`. */
+        readonly sourceSQL: string;
+        /** Return all matching rows (null-prototype objects by default, or arrays if `setReturnArrays(true)`). */
+        all(...parameters: SQLInputValue[] | [Record<string, SQLInputValue>, ...SQLInputValue[]]): Record<string, SQLOutputValue>[] | SQLOutputValue[][];
+        /** Return the first matching row, or `undefined` if no row matched. */
+        get(...parameters: SQLInputValue[] | [Record<string, SQLInputValue>, ...SQLInputValue[]]): Record<string, SQLOutputValue> | SQLOutputValue[] | undefined;
+        /** Execute the statement and return `{ changes, lastInsertRowid }`. */
+        run(...parameters: SQLInputValue[] | [Record<string, SQLInputValue>, ...SQLInputValue[]]): StatementResultingChanges;
+        /** Iterate over matching rows. */
+        iterate(...parameters: SQLInputValue[] | [Record<string, SQLInputValue>, ...SQLInputValue[]]): IterableIterator<Record<string, SQLOutputValue> | SQLOutputValue[]>;
+        /** Toggle reading SQLite integers, `changes`, and `lastInsertRowid` as `bigint`. */
+        setReadBigInts(enabled: boolean): void;
+        /** Toggle matching bare named parameter keys against `:name`, `$name`, or `@name`. */
+        setAllowBareNamedParameters(enabled: boolean): void;
+        /** Toggle ignoring unknown named parameter keys. */
+        setAllowUnknownNamedParameters(enabled: boolean): void;
+        /** Toggle returning rows as arrays instead of null-prototype objects. */
+        setReturnArrays(enabled: boolean): void;
+    }
+
+    /** A synchronous SQLite database connection (Node 24 `DatabaseSync`). */
+    export class DatabaseSync implements Disposable {
+        /**
+         * @param location `":memory:"`, a file path, a `file:` URI string, a `file:` `URL`, or a `Buffer`/`Uint8Array`.
+         */
+        constructor(location: string | URL | ArrayBufferView, options?: DatabaseSyncOptions);
+        /** Whether the connection is currently open. */
+        readonly isOpen: boolean;
+        /** Open the connection (throws `ERR_INVALID_STATE` if already open). */
+        open(): void;
+        /** Close the connection (throws `ERR_INVALID_STATE` if not open). */
+        close(): void;
+        /** Execute one or more SQL statements without returning rows. */
+        exec(sql: string): void;
+        /** Compile a SQL statement into a reusable `StatementSync`. */
+        prepare(sql: string): StatementSync;
+        /** Path of the database file for `dbName` (default `"main"`), or `null` for in-memory databases. */
+        location(dbName?: string): string | null;
+        /** Close the connection if open. */
+        [Symbol.dispose](): void;
+    }
+
+    /** A plain object holding `DatabaseSync`, `StatementSync`, and `constants`. */
+    const sqlite: Omit<typeof import("node:sqlite"), "default">;
+    export default sqlite;
+}
