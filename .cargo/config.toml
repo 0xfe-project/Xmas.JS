@@ -1,0 +1,9 @@
+# Work around an LLVM 23.1.8 (rustc 1.101.0) AArch64 MachineOutliner miscompilation on
+# aarch64-apple-darwin under opt-level = "z" (Apple AArch64 enables MachineOutliner by
+# default at -Oz). In tsrs_binder::Binder::create_flow_call, the outliner emits
+# `mov x1, x30; bl _OUTLINED_FUNCTION_*` to save LR in x1 even though the outlined
+# sequence immediately reads x1 (`ubfiz x8, x1, #3, #32`), causing SIGBUS (138).
+# Disabling the outliner on aarch64-apple-darwin keeps fat LTO and -Oz intact while
+# matching aarch64-unknown-linux-gnu and x86_64-apple-darwin (neither enables it by default).
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "llvm-args=-enable-machine-outliner=never"]

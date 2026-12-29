@@ -105,13 +105,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # TEMPORARY diagnostic matrix — restore all 5 platforms x 3 variants before final PR.
+        # Three builds per target, each its own job: three times the runner time, the same wall time.
         target:
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
           - aarch64-apple-darwin
-        variant: [small-embed, full-embed]
+          - x86_64-pc-windows-msvc
+        variant: [standalone, full-embed, small-embed]
         include:
+          # Every target is built on a runner of its own kind: no cross, no foreign linker. The
+          # linux runners are the oldest ubuntu GitHub still offers, so the binary asks for the
+          # oldest glibc it can.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
           - target: aarch64-apple-darwin
             os: macos-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     steps:
       # Every dependency, the engine and wnjr included, is a registry or pinned git dependency,
       # so the repository builds on its own: nothing has to be checked out beside it.
@@ -135,16 +150,15 @@ jobs:
       - name: Build
         shell: bash
         env:
-          VARIANT: ${{ matrix.variant }}
           TARGET: ${{ matrix.target }}
+          VARIANT: ${{ matrix.variant }}
           # Built into the binary: `xmas compile` downloads its stubs (the full-embed and
           # small-embed assets) from the release of this tag.
           XMAS_RELEASE_TAG: ${{ needs.version.outputs.name }}
-          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-          CARGO_PROFILE_RELEASE_STRIP: none
-          CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO: packed
         run: |
           set -euo pipefail
+          # macos-latest runs macOS 26; pin the deployment target so C dependencies (rusqlite,
+          # libffi-sys) and Mach-O LC_BUILD_VERSION stay compatible with macOS 11+.
           if [ "$TARGET" = "aarch64-apple-darwin" ]; then
             export MACOSX_DEPLOYMENT_TARGET=11.0
           fi
@@ -155,31 +169,20 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
           VARIANT: ${{ matrix.variant }}
-          XMAS_RELEASE_TAG: ${{ needs.version.outputs.name }}
         run: |
           set -euo pipefail
           xmas=./target/$TARGET/release/xmas
-          echo "=== Runner & binary metadata ==="
-          uname -a
-          sw_vers
-          clang --version | head -n 2
-          rustc --version --verbose
-          echo "--- LC_BUILD_VERSION ---"
-          otool -l "$xmas" | grep -A4 LC_BUILD_VERSION || true
-          echo "--- otool -L ---"
-          otool -L "$xmas" || true
-          echo "--- codesign ---"
-          codesign -dvvv "$xmas" 2>&1 || true
-          echo "--- files ---"
-          ls -ldh "$xmas" "$xmas.dSYM" 2>&1 || true
-
           version=$("$xmas" --version | tr -d '\r')
-          echo "version: $version"
+          echo "$version"
           case "$version" in
             *"($VARIANT)") ;;
             *) echo "::error::the $VARIANT build does not say ($VARIANT): $version"; exit 1 ;;
           esac
-
+          if [ "$TARGET" = "aarch64-apple-darwin" ]; then
+            lc_build=$(otool -l "$xmas" | grep -A3 LC_BUILD_VERSION)
+            echo "$lc_build"
+            echo "$lc_build" | grep -q 'minos 11\.0' || { echo "::error::unexpected minos for $TARGET"; exit 1; }
+          fi
           mkdir -p smoke
           # standalone and full-embed call into the platform's C library once; small-embed must refuse.
           cat > smoke/ffi.mjs <<'JS'
@@ -194,137 +197,27 @@ jobs:
             console.log(`no ffi: ${error.message}`);
           }
           JS
-
-          collect_crash() {
-            echo "=== lldb crash capture for: $* ==="
-            lldb --batch \
-              -o "run" \
-              -o "bt 60" \
-              -o "thread backtrace all" \
-              -o "register read" \
-              -o "disassemble --pc -c 20" \
-              -o 'memory region $pc' \
-              -- "$xmas" "$@" || true
-            sleep 3
-            echo "=== DiagnosticReports ==="
-            python3 - "$xmas" <<'PY'
-          import glob, json, os, subprocess, sys
-
-          xmas_path = sys.argv[1]
-          candidates = []
-          for pattern in (
-              os.path.expanduser("~/Library/Logs/DiagnosticReports/xmas*.ips"),
-              "/Library/Logs/DiagnosticReports/xmas*.ips",
-          ):
-              candidates.extend(glob.glob(pattern))
-          if not candidates:
-              print("No xmas*.ips reports found")
-              sys.exit(0)
-          candidates.sort(key=os.path.getmtime, reverse=True)
-          latest = candidates[0]
-          print(f"Latest IPS: {latest}")
-          with open(latest, "r", encoding="utf-8", errors="replace") as f:
-              text = f.read()
-          lines = text.splitlines()
-          if not lines:
-              print("Empty IPS file")
-              sys.exit(0)
-          print("--- IPS header ---")
-          print(lines[0])
-          try:
-              body = json.loads("\n".join(lines[1:]))
-          except Exception as exc:
-              print(f"Failed to parse IPS JSON body: {exc}")
-              print("\n".join(lines[1:120]))
-              sys.exit(0)
-          for k in ("exception", "termination", "faultingThread", "asi", "vmRegionInfo"):
-              if k in body:
-                  print(f"--- {k} ---")
-                  print(json.dumps(body[k], indent=2))
-          used = body.get("usedImages", [])
-          load_addr = None
-          if used:
-              img0 = used[0]
-              print("--- usedImages[0] ---")
-              print(json.dumps(img0, indent=2))
-              base = img0.get("base")
-              if isinstance(base, int):
-                  load_addr = hex(base)
-          ft = body.get("faultingThread")
-          threads = body.get("threads", [])
-          if isinstance(ft, int) and 0 <= ft < len(threads):
-              t = threads[ft]
-              print(f"--- threads[{ft}] ---")
-              frames = t.get("frames", [])
-              print(json.dumps(frames[:60], indent=2))
-              if "threadState" in t:
-                  print(f"--- threads[{ft}].threadState ---")
-                  print(json.dumps(t["threadState"], indent=2))
-              if load_addr is not None and isinstance(used[0].get("base"), int):
-                  img_base = used[0]["base"]
-                  addrs = []
-                  for fr in frames[:60]:
-                      if fr.get("imageIndex") == 0 and isinstance(fr.get("imageOffset"), int):
-                          addrs.append(hex(img_base + fr["imageOffset"]))
-                  if addrs:
-                      print(f"--- atos -o {xmas_path} -l {load_addr} ---")
-                      out = subprocess.run(
-                          ["atos", "-o", xmas_path, "-l", load_addr, *addrs],
-                          capture_output=True,
-                          text=True,
-                          check=False,
-                      )
-                      print(out.stdout)
-                      if out.stderr:
-                          print("atos stderr:", out.stderr)
-          PY
-          }
-
-          run_diag_suite() {
-            local label="$1"
-            echo "=== Diagnostic suite: $label ==="
+          out=$("$xmas" smoke/ffi.mjs | tr -d '\r')
+          echo "$out"
+          case "$VARIANT:$out" in
+            standalone:'ffi: strlen("xmas") = 4' | full-embed:'ffi: strlen("xmas") = 4') ;;
+            small-embed:"no ffi: 'xmas:ffi' is not in this build"*) ;;
+            *) echo "::error::unexpected FFI smoke output for the $VARIANT build"; exit 1 ;;
+          esac
+          # Only standalone has the bundler; the embed builds say so and exit 2.
+          printf 'import { sep } from "node:path";\nconst { hello } = await import("./lib.ts");\nconsole.log(hello(sep.length));\n' > smoke/main.ts
+          printf 'export const hello = (n: number): string => `bundled ${n}`;\n' > smoke/lib.ts
+          if [ "$VARIANT" = standalone ]; then
+            "$xmas" bundle smoke/main.ts -o smoke/dist
+            out=$("$xmas" smoke/dist/main.js | tr -d '\r')
+            echo "$out"
+            [ "$out" = "bundled 1" ] || { echo "::error::the bundle did not run: $out"; exit 1; }
+          else
             set +e
-            echo "--- Test A: -e 'console.log(1)' ---"
-            "$xmas" -e 'console.log(1)'
-            ec_eval=$?
-            echo "ec_eval=$ec_eval"
-
-            echo "--- Test B: smoke/ffi.mjs ---"
-            "$xmas" smoke/ffi.mjs
-            ec_ffi=$?
-            echo "ec_ffi=$ec_ffi"
-
-            if [ "$ec_eval" = 0 ] && [ "$ec_ffi" != 0 ] && [ "$VARIANT" = "full-embed" ]; then
-              echo "--- Bisect B1: import('xmas:ffi') ---"
-              "$xmas" -e "const m = await import('xmas:ffi'); console.log('imported', Object.keys(m).length);"
-              echo "ec_b1=$?"
-              echo "--- Bisect B2: dlopen + close ---"
-              "$xmas" -e "const { dlopen } = await import('xmas:ffi'); const lib = dlopen('/usr/lib/libSystem.B.dylib', { strlen: { args: ['cstring'], returns: 'usize' } }); console.log('dlopened'); lib.close();"
-              echo "ec_b2=$?"
-            fi
+            "$xmas" bundle smoke/main.ts -o smoke/dist
+            code=$?
             set -e
-
-            if [ "$ec_eval" != 0 ]; then
-              collect_crash -e 'console.log(1)'
-              return 1
-            fi
-            if [ "$ec_ffi" != 0 ]; then
-              collect_crash smoke/ffi.mjs
-              return 1
-            fi
-            return 0
-          }
-
-          if run_diag_suite "line-tables-only + strip=none + split-debuginfo=packed"; then
-            echo "=== NOTE: BOTH tests passed with DEBUG=line-tables-only STRIP=none! Rebuilding with default Cargo.toml release profile ==="
-            unset CARGO_PROFILE_RELEASE_DEBUG CARGO_PROFILE_RELEASE_STRIP CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO
-            if [ "$TARGET" = "aarch64-apple-darwin" ]; then
-              export MACOSX_DEPLOYMENT_TARGET=11.0
-            fi
-            cargo build --release --target "$TARGET" --no-default-features --features "$VARIANT"
-            ls -ldh "$xmas" 2>&1 || true
-            otool -l "$xmas" | grep -A4 LC_BUILD_VERSION || true
-            run_diag_suite "default Cargo.toml release profile"
+            [ "$code" = 2 ] || { echo "::error::xmas bundle in the $VARIANT build exited $code, not 2"; exit 1; }
           fi
 
       - name: Size
