@@ -324,9 +324,20 @@ pub fn evaluate_named(driver: &mut Driver, name: &str, source: &str) -> Result<V
     }
 
     // Module evaluation is promise-driven, so a throw at the top level of the entry arrives as a
-    // rejected promise rather than an error above. Drain the jobs it queued and report it here:
-    // otherwise the entry merely looks handler-less and the reason it failed is lost.
-    driver.slice()?;
+    // rejected promise rather than an error above. Drain the microtask jobs it queued (not just a
+    // single 200us slice, which on debug builds under load can stop before a resolved top-level
+    // await assigns `globalThis.__xmas_entry`) and report any rejection here: otherwise the entry
+    // merely looks handler-less and the reason it failed is lost.
+    for _ in 0..1024 {
+        driver.slice()?;
+        let pending = driver
+            .runtime()
+            .is_job_pending()
+            .map_err(|error| format!("{error}"))?;
+        if !pending {
+            break;
+        }
+    }
     let (mut rejections, _dispatched) = driver.dispatch_rejections()?;
     if !rejections.is_empty() {
         let reason = rejections.remove(0);
