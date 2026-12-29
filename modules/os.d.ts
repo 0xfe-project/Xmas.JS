@@ -63,6 +63,8 @@ declare module "node:os" {
     export function type(): string;
     /** The Xmas.JS runtime version, not the kernel release. */
     export function release(): string;
+    /** The host operating system version string (uname version on Unix, Windows OS version on Windows). */
+    export function version(): string;
     /**
      * The target architecture, known at compile time, in Node's `arch()` spelling (`"x64"`,
      * `"arm64"`), not uname's (`"x86_64"`, `"aarch64"`) as Node reports it.

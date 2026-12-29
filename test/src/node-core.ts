@@ -4,8 +4,8 @@ import EventEmitterDefault, { EventEmitter, once, on, errorMonitor, addAbortList
 import { EventEmitter as BareEventEmitter } from "events";
 import processDefault, { argv, cpuUsage, env, hrtime, memoryUsage, platform, stdout, cwd } from "node:process";
 import { nextTick } from "process";
-import util, { format, inspect, promisify, styleText, parseArgs, types } from "node:util";
-import { isDeepStrictEqual } from "util";
+import util, { format, inspect, promisify, styleText, parseArgs, types, TextDecoder as UtilTextDecoder, TextEncoder as UtilTextEncoder } from "node:util";
+import { isDeepStrictEqual, TextDecoder as BareUtilTextDecoder, TextEncoder as BareUtilTextEncoder } from "util";
 import * as utilTypes from "node:util/types";
 import utilTypesDefault from "util/types";
 import assert, { strictEqual, AssertionError, rejects } from "node:assert";
@@ -101,8 +101,13 @@ const isDate: boolean = types.isDate(new Date()) && util.types.isMap(new Map());
 const deep: boolean = isDeepStrictEqual({ a: 1 }, { a: 1 });
 const isU8: boolean = utilTypes.isUint8Array(b1) && utilTypesDefault.isProxy({}) === false;
 const globalUtil: typeof util = globalThis.util;
-// @ts-expect-error -- node:util has no TextEncoder export in Xmas.JS
-util.TextEncoder;
+const sameTextDecoder: typeof globalThis.TextDecoder = UtilTextDecoder;
+const sameTextEncoder: typeof globalThis.TextEncoder = UtilTextEncoder;
+const sameBareTextDecoder: typeof globalThis.TextDecoder = BareUtilTextDecoder;
+const sameBareTextEncoder: typeof globalThis.TextEncoder = BareUtilTextEncoder;
+const sameDefaultTextDecoder: typeof globalThis.TextDecoder = util.TextDecoder;
+const sameDefaultTextEncoder: typeof globalThis.TextEncoder = util.TextEncoder;
+void [sameTextDecoder, sameTextEncoder, sameBareTextDecoder, sameBareTextEncoder, sameDefaultTextDecoder, sameDefaultTextEncoder];
 // @ts-expect-error -- styleText rejects unknown styles
 styleText("sparkly", "x");
 

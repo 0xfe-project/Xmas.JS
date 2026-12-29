@@ -9,6 +9,8 @@ import createRealmDefault, { createRealm, Realm } from "xmas:realm";
 import { spawn as spawnPty, type Pty, type PtyExit } from "xmas:pty";
 import semver, { order } from "xmas:semver";
 import { describe, test, it, expect, beforeEach, mock, spyOn, jest, vi, setDefaultTimeout, type Mock } from "xmas:test";
+import nodeUtil, { TextDecoder as NodeUtilTextDecoder, TextEncoder as NodeUtilTextEncoder } from "node:util";
+import nodeOs, { version as nodeOsVersion } from "node:os";
 
 async function shellModule(): Promise<void> {
     const head: Output = await shell$`git rev-parse --short HEAD`;
@@ -96,6 +98,7 @@ async function shellGlobals(): Promise<void> {
     const text: string = fs.readFileSync("a.txt", "utf8");
     const textAsync: string = await fs.readFile("a.txt", "utf8");
     const home: string = os.homedir();
+    const osVersion: string = os.version();
     const joined: string = path.join("a", "b");
     const quoted: string = quote("it's") + quotePowerShell("x");
     useBash();
@@ -107,7 +110,7 @@ async function shellGlobals(): Promise<void> {
     const viaClass = new ProcessOutput("out", "", 0, null);
     const isErr: boolean = new Error() instanceof ProcessError;
     void [p, answer, input, value, value2, next, spun, git, maybe, dir, file, rest, port, env, firstPid];
-    void [text, textAsync, home, joined, quoted, version, coloured, viaClass, isErr];
+    void [text, textAsync, home, osVersion, joined, quoted, version, coloured, viaClass, isErr];
 }
 
 function sqlite(): void {
@@ -234,4 +237,10 @@ import { fetch as shellFetch } from "xmas:shell";
 import * as entry from "xmas:entry";
 
 void [shellModule, shellGlobals, ptyUse, sqlite, image, realm, semverUse, testing, shellFetch, entry];
+const compatUtilDec: typeof globalThis.TextDecoder = NodeUtilTextDecoder;
+const compatUtilEnc: typeof globalThis.TextEncoder = NodeUtilTextEncoder;
+const compatDefaultDec: typeof globalThis.TextDecoder = nodeUtil.TextDecoder;
+const compatDefaultEnc: typeof globalThis.TextEncoder = nodeUtil.TextEncoder;
+const compatOsVer: string = nodeOsVersion() + nodeOs.version();
+void [compatUtilDec, compatUtilEnc, compatDefaultDec, compatDefaultEnc, compatOsVer];
 export {};
