@@ -435,10 +435,47 @@ fn the_shipped_builtins_are_what_the_runtime_answers() {
     write(
         &root,
         "probe.mjs",
-        &format!("const ok = [];\nfor (const n of {names}) {{ try {{ await import('node:' + n); ok.push(n); }} catch {{}} }}\nconsole.log(ok.join(','));\n"),
+        &format!(
+            "const ok = [];\nfor (const n of {names}) {{ try {{ await import('node:' + n); ok.push(n); }} catch {{}} }}\nconsole.log(ok.join(','));\n"
+        ),
     );
     let shipped = run(&root, "probe.mjs");
     assert_eq!(shipped.trim(), xmas_runtime::bundle::SHIPPED_NODE_BUILTINS.join(","));
+
+    // Prefix-only builtins are importable only with the `node:` prefix.
+    write(
+        &root,
+        "prefix.mjs",
+        "const prefixed = [];\nfor (const n of ['sqlite']) { try { await import('node:' + n); prefixed.push(n); } catch {} }\nlet bare = false;\ntry { await import('sqlite'); bare = true; } catch {}\nconsole.log(prefixed.join(',') + '|' + bare);\n",
+    );
+    let prefix_out = run(&root, "prefix.mjs");
+    assert_eq!(
+        prefix_out.trim(),
+        format!("{}|false", xmas_runtime::bundle::SHIPPED_PREFIX_ONLY_NODE_BUILTINS.join(","))
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn node_sqlite_stays_external_in_bundle_and_runs() {
+    let root = scratch("node-sqlite");
+    write(
+        &root,
+        "main.ts",
+        r#"import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(":memory:");
+try {
+  const row = db.prepare("SELECT 42 AS answer").get() as { answer: number };
+  console.log(row.answer);
+} finally {
+  db.close();
+}
+"#,
+    );
+    bundle(&root, &["main.ts"]);
+    let code = read(&root, "dist/main.js");
+    assert!(imports(&code, "node:sqlite"), "{code}");
+    assert_eq!(run(&root, "dist/main.js"), "42\n");
 }
 
 fn serde_json_list(names: &[&str]) -> String {

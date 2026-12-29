@@ -123,15 +123,27 @@ pub const SHIPPED_NODE_BUILTINS: &[&str] = &[
     "timers/promises", "tls", "tty", "url", "util", "util/types", "worker_threads", "zlib",
 ];
 
+/// Node modules that are prefix-only (`node:sqlite` is never bare `sqlite`) and shipped by this build.
+pub const SHIPPED_PREFIX_ONLY_NODE_BUILTINS: &[&str] = &[
+    #[cfg(feature = "sqlite")]
+    "sqlite",
+];
+
 /// A node module the runtime does not ship, by the name it was asked for: `node:http2`, `http2`,
-/// `node:sqlite`. `None` for one it ships, and for anything that is not a node module.
+/// or `node:sqlite` when compiled without the `sqlite` feature. `None` for one it ships, and for
+/// anything that is not a node module.
 pub fn missing_node_builtin(specifier: &str) -> Option<&str> {
-    let name = match specifier.strip_prefix("node:") {
-        Some(name) => name,
-        None if NODE_BUILTINS.contains(&specifier) => specifier,
-        None => return None,
-    };
-    (!SHIPPED_NODE_BUILTINS.contains(&name)).then_some(name)
+    match specifier.strip_prefix("node:") {
+        Some(name) => {
+            let shipped = SHIPPED_NODE_BUILTINS.contains(&name)
+                || SHIPPED_PREFIX_ONLY_NODE_BUILTINS.contains(&name);
+            (!shipped).then_some(name)
+        }
+        None if NODE_BUILTINS.contains(&specifier) => {
+            (!SHIPPED_NODE_BUILTINS.contains(&specifier)).then_some(specifier)
+        }
+        None => None,
+    }
 }
 
 /// The id of the module that stands in for a node module the runtime does not ship.
@@ -211,8 +223,12 @@ struct BuiltinNamespaces;
 
 /// Whether an import of `source` is of a node module this runtime ships.
 fn is_shipped_builtin(source: &str) -> bool {
-    let name = source.strip_prefix("node:").unwrap_or(source);
-    (source.starts_with("node:") || NODE_BUILTINS.contains(&source)) && SHIPPED_NODE_BUILTINS.contains(&name)
+    if let Some(name) = source.strip_prefix("node:") {
+        SHIPPED_NODE_BUILTINS.contains(&name)
+            || SHIPPED_PREFIX_ONLY_NODE_BUILTINS.contains(&name)
+    } else {
+        NODE_BUILTINS.contains(&source) && SHIPPED_NODE_BUILTINS.contains(&source)
+    }
 }
 
 /// The edits [`BuiltinNamespaces`] makes to a chunk: each a span of an import declaration and what
@@ -223,7 +239,11 @@ pub fn builtin_namespace_edits(code: &str) -> Vec<(u32, u32, String)> {
     use oxc::parser::{ParseOptions, Parser};
     use oxc::span::SourceType;
 
-    if !NODE_BUILTINS.iter().any(|name| code.contains(name)) {
+    if !NODE_BUILTINS.iter().any(|name| code.contains(name))
+        && !SHIPPED_PREFIX_ONLY_NODE_BUILTINS
+            .iter()
+            .any(|name| code.contains(name))
+    {
         return Vec::new();
     }
     let allocator = Allocator::default();
@@ -987,11 +1007,29 @@ mod tests {
 
     #[test]
     fn builtins() {
-        for name in ["fs", "fs/promises", "node:fs", "node:anything", "xmas:ffi", "bun:sqlite", "path/posix"] {
+        for name in ["fs", "fs/promises", "node:fs", "node:anything", "xmas:ffi", "bun:sqlite", "path/posix", "node:sqlite"] {
             assert!(is_builtin(name), "{name}");
         }
-        for name in ["fsx", "fs/other", "lodash", "./fs"] {
+        for name in ["fsx", "fs/other", "lodash", "./fs", "sqlite"] {
             assert!(!is_builtin(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn sqlite_prefix_only_matches_feature() {
+        assert_eq!(missing_node_builtin("sqlite"), None);
+        assert!(!is_shipped_builtin("sqlite"));
+        #[cfg(feature = "sqlite")]
+        {
+            assert_eq!(missing_node_builtin("node:sqlite"), None);
+            assert!(is_shipped_builtin("node:sqlite"));
+            let edits = builtin_namespace_edits(r#"import { DatabaseSync } from "node:sqlite";"#);
+            assert_eq!(edits.len(), 1);
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            assert_eq!(missing_node_builtin("node:sqlite"), Some("sqlite"));
+            assert!(!is_shipped_builtin("node:sqlite"));
         }
     }
 }
