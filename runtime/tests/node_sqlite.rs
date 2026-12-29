@@ -49,6 +49,17 @@ fn assert_pass(name: &str, file: &str, source: &str) -> Harness {
     let mut h = Harness::with_modules();
     h.import_file(&entry)
         .unwrap_or_else(|err| panic!("{name} ({file}) failed: {err}"));
+    h.driver()
+        .run_until_idle_blocking()
+        .unwrap_or_else(|err| panic!("{name} ({file}) event loop failed: {err}"));
+    let (rejected, _) = h
+        .driver()
+        .dispatch_rejections()
+        .unwrap_or_else(|err| panic!("{name} ({file}) dispatch_rejections failed: {err}"));
+    assert!(
+        rejected.is_empty(),
+        "{name} ({file}) had unhandled rejections: {rejected:?}"
+    );
     let out = h.host().console.take();
     assert_eq!(out.trim(), "PASS", "{name} ({file}) output: {out:?}");
     h
