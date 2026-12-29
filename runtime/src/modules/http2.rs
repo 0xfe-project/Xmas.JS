@@ -784,6 +784,66 @@ fn post(mailbox: &Mailbox, event: SessionEvent) {
     mailbox.post(Box::new(event));
 }
 
+/// Wrapper around `TcpStream` that treats `ENOTCONN` on `poll_shutdown` as `Ok(())`.
+///
+/// On macOS/BSD, calling `shutdown(SHUT_WR)` after the peer has already closed returns
+/// `ENOTCONN`, which would otherwise cause `h2` in `State::Closing` to bail out before
+/// surfacing a received remote `GOAWAY`. This matches `tokio-rustls`.
+struct H2TcpStream(TcpStream);
+
+impl tokio::io::AsyncRead for H2TcpStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl tokio::io::AsyncWrite for H2TcpStream {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match std::pin::Pin::new(&mut self.0).poll_shutdown(cx) {
+            std::task::Poll::Ready(Err(err))
+                if err.kind() == std::io::ErrorKind::NotConnected =>
+            {
+                std::task::Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+
+    fn poll_write_vectored(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.0).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.0.is_write_vectored()
+    }
+}
+
 async fn run_session(
     host: String,
     port: u16,
@@ -834,7 +894,7 @@ async fn run_session(
                 .map_err(|error| format!("connect {host}:{port}: {error}"))?;
             let _ = tcp.set_nodelay(true);
             builder
-                .handshake(tcp)
+                .handshake(H2TcpStream(tcp))
                 .await
                 .map_err(|error| format!("h2 handshake {host}:{port}: {error}"))
         };

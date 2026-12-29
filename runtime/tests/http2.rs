@@ -321,6 +321,35 @@ async fn handle_request(
     }
 }
 
+async fn serve_h2_conn<T>(mut conn: server::Connection<T, Bytes>, counters: ServerCounters)
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    let mut goaway_at: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+    loop {
+        tokio::select! {
+            _ = async {
+                if let Some(sleep) = goaway_at.as_mut() {
+                    sleep.await;
+                }
+            }, if goaway_at.is_some() => {
+                goaway_at = None;
+                conn.abrupt_shutdown(Reason::ENHANCE_YOUR_CALM);
+            }
+            next = conn.accept() => {
+                let Some(Ok((req, respond))) = next else {
+                    break;
+                };
+                let is_goaway = req.uri().path() == "/goaway";
+                tokio::spawn(handle_request(req, respond, counters.clone()));
+                if is_goaway && goaway_at.is_none() {
+                    goaway_at = Some(Box::pin(tokio::time::sleep(Duration::from_millis(50))));
+                }
+            }
+        }
+    }
+}
+
 fn spawn_h2_server(acceptor: Option<TlsAcceptor>, counters: ServerCounters) -> TestServer {
     let rt = test_runtime();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
@@ -340,25 +369,11 @@ fn spawn_h2_server(acceptor: Option<TlsAcceptor>, counters: ServerCounters) -> T
                     tokio::spawn(async move {
                         if let Some(acceptor) = acceptor {
                             let Ok(tls) = acceptor.accept(tcp).await else { return };
-                            let Ok(mut conn) = server::handshake(tls).await else { return };
-                            while let Some(Ok((req, respond))) = conn.accept().await {
-                                let is_goaway = req.uri().path() == "/goaway";
-                                tokio::spawn(handle_request(req, respond, counters.clone()));
-                                if is_goaway {
-                                    tokio::time::sleep(Duration::from_millis(20)).await;
-                                    conn.abrupt_shutdown(Reason::ENHANCE_YOUR_CALM);
-                                }
-                            }
+                            let Ok(conn) = server::handshake(tls).await else { return };
+                            serve_h2_conn(conn, counters).await;
                         } else {
-                            let Ok(mut conn) = server::handshake(tcp).await else { return };
-                            while let Some(Ok((req, respond))) = conn.accept().await {
-                                let is_goaway = req.uri().path() == "/goaway";
-                                tokio::spawn(handle_request(req, respond, counters.clone()));
-                                if is_goaway {
-                                    tokio::time::sleep(Duration::from_millis(20)).await;
-                                    conn.abrupt_shutdown(Reason::ENHANCE_YOUR_CALM);
-                                }
-                            }
+                            let Ok(conn) = server::handshake(tcp).await else { return };
+                            serve_h2_conn(conn, counters).await;
                         }
                     });
                 }
@@ -1044,36 +1059,60 @@ s.unref();
 #[test]
 fn server_goaway_emits_goaway_and_closes() {
     let h2c = spawn_h2_server(None, ServerCounters::default());
+    let tls_srv = spawn_h2_server(
+        Some(tls_acceptor(
+            &tls::ServerOptions {
+                cert: SERVER_CERT.into(),
+                key: SERVER_KEY.into(),
+                ..Default::default()
+            },
+            vec![b"h2".to_vec()],
+        )),
+        ServerCounters::default(),
+    );
     let script = format!(
         r#"
 import http2 from "node:http2";
 const {{ constants }} = http2;
+const TLS = {tls};
 
-(async () => {{
-  const session = http2.connect("http://127.0.0.1:{port}");
+async function runGoaway(url, opts) {{
+  const session = http2.connect(url, opts);
   let goawayCode = null;
+  let sessionError = null;
   let closed = false;
-  session.on("error", () => {{}});
+  session.on("error", (err) => {{ sessionError = String(err && err.message ? err.message : err); }});
   session.on("goaway", (code) => {{ goawayCode = code; }});
   const done = new Promise((r) => session.once("close", () => {{ closed = true; r(); }}));
   const req = session.request({{ ":path": "/goaway" }});
   req.on("error", () => {{}});
   req.on("data", () => {{}});
   await done;
-  console.log("REPORT " + JSON.stringify({{
+  return {{
     goawayCode,
     expectedCode: constants.NGHTTP2_ENHANCE_YOUR_CALM,
+    sessionError,
     closed,
     sessionClosed: session.closed,
     sessionDestroyed: session.destroyed,
-  }}));
+  }};
+}}
+
+(async () => {{
+  const h2cRes = await runGoaway("http://127.0.0.1:{h2c_port}", {{}});
+  const tlsRes = await runGoaway("https://127.0.0.1:{tls_port}", {{ ca: TLS.ca, servername: "localhost" }});
+  console.log("REPORT " + JSON.stringify({{ h2cRes, tlsRes }}));
 }})();
 "#,
-        port = h2c.port,
+        tls = tls_fixtures_js(),
+        h2c_port = h2c.port,
+        tls_port = tls_srv.port,
     );
     let seen = run_report(&script);
-    assert_eq!(seen["goawayCode"], seen["expectedCode"], "{seen}");
-    assert_eq!(seen["closed"], true, "{seen}");
-    assert_eq!(seen["sessionClosed"], true, "{seen}");
-    assert_eq!(seen["sessionDestroyed"], true, "{seen}");
+    for key in ["h2cRes", "tlsRes"] {
+        assert_eq!(seen[key]["goawayCode"], seen[key]["expectedCode"], "{seen}");
+        assert_eq!(seen[key]["closed"], true, "{seen}");
+        assert_eq!(seen[key]["sessionClosed"], true, "{seen}");
+        assert_eq!(seen[key]["sessionDestroyed"], true, "{seen}");
+    }
 }
