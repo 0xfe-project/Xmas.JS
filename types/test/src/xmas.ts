@@ -12,6 +12,15 @@ import semver, { order } from "xmas:semver";
 import { describe, test, it, expect, beforeEach, mock, spyOn, jest, vi, setDefaultTimeout, type Mock } from "xmas:test";
 import nodeUtil, { TextDecoder as NodeUtilTextDecoder, TextEncoder as NodeUtilTextEncoder } from "node:util";
 import nodeOs, { version as nodeOsVersion } from "node:os";
+import http2, {
+    connect as h2Connect,
+    constants as h2Constants,
+    getDefaultSettings as h2DefaultSettings,
+    sensitiveHeaders as h2SensitiveHeaders,
+    type ClientHttp2Session,
+    type ClientHttp2Stream,
+} from "node:http2";
+import { PassThrough } from "node:stream";
 
 async function shellModule(): Promise<void> {
     const head: Output = await shell$`git rev-parse --short HEAD`;
@@ -276,7 +285,51 @@ import * as bareSqlite from "sqlite";
 // @ts-expect-error bun:sqlite is not aliased or declared.
 import * as bunSqlite from "bun:sqlite";
 
-void [shellModule, shellGlobals, ptyUse, sqlite, nodeSqliteUse, image, realm, semverUse, testing, shellFetch, entry, bareSqlite, bunSqlite];
+async function http2Use(): Promise<void> {
+    const session: ClientHttp2Session = h2Connect("https://127.0.0.1:8443", {
+        rejectUnauthorized: false,
+        settings: h2DefaultSettings(),
+    });
+    const alpn: string | undefined = session.alpnProtocol;
+    const req: ClientHttp2Stream = session.request(
+        {
+            [h2Constants.HTTP2_HEADER_METHOD]: "POST",
+            [h2Constants.HTTP2_HEADER_PATH]: "/bidi",
+        },
+        { endStream: false },
+    );
+    req.on("response", (headers, flags) => {
+        const status: number | undefined = headers[":status"];
+        const sensitive: string[] | undefined = headers[h2SensitiveHeaders];
+        void [status, flags, sensitive];
+    });
+    req.on("trailers", (trailers, flags) => {
+        const grpcStatus = trailers["grpc-status"];
+        void [grpcStatus, flags];
+    });
+    req.on("aborted", () => {});
+    req.on("error", () => {});
+    req.pause();
+    req.resume();
+    req.pipe(new PassThrough());
+    req.write("chunk");
+    req.end();
+    for await (const chunk of req) {
+        void chunk;
+    }
+    const rst: number = req.rstCode;
+    const sent = req.sentHeaders;
+    session.ping(new Uint8Array(8), (err, duration, payload) => {
+        void [err, duration, payload];
+    });
+    session.ref().unref();
+    session.close(() => session.destroy());
+    const alt = http2.connect("http://127.0.0.1:8080");
+    alt.destroy();
+    void [alpn, rst, sent];
+}
+
+void [shellModule, shellGlobals, ptyUse, sqlite, nodeSqliteUse, image, realm, semverUse, testing, http2Use, shellFetch, entry, bareSqlite, bunSqlite];
 const compatUtilDec: typeof globalThis.TextDecoder = NodeUtilTextDecoder;
 const compatUtilEnc: typeof globalThis.TextEncoder = NodeUtilTextEncoder;
 const compatDefaultDec: typeof globalThis.TextDecoder = nodeUtil.TextDecoder;
