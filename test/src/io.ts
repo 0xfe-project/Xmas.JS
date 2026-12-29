@@ -96,12 +96,20 @@ function useZlib(): void {
     zlib.deflate(new Uint8Array(4), { level: 1 }, (_e, out: Buffer) => console.log(out));
     const z: Buffer = zlib.zstdDecompressSync(zlib.zstdCompressSync("data"));
     const t: Transform = zlib.createZstdDecompress();
+    const gz: Transform = zlib.createGzip({ level: 9, highWaterMark: 1024, chunkSize: 512 });
+    const guz: Transform = zlib.createGunzip({ maxOutputLength: 4096 });
+    const df: Transform = zlib.createDeflate({ level: 1 });
+    const inf: Transform = zlib.createInflate();
+    const dfr: Transform = zlib.createDeflateRaw();
+    const infr: Transform = zlib.createInflateRaw();
+    const uz: Transform = zlib.createUnzip();
+    const brc: Transform = zlib.createBrotliCompress({ level: 4, highWaterMark: 2048 });
+    const brd: Transform = zlib.createBrotliDecompress({ maxOutputLength: 8192 });
+    const gzDef: Transform = zlibDefault.createGunzip();
     const crc: number = zlib.crc32("abc", 0);
     const best: 9 = zlib.constants.Z_BEST_COMPRESSION;
-    console.log(z, t, crc, best);
+    console.log(z, t, gz, guz, df, inf, dfr, infr, uz, brc, brd, gzDef, crc, best);
 
-    // @ts-expect-error no streaming gzip in Xmas.JS
-    zlib.createGzip();
     // @ts-expect-error no zlib.promises
     zlib.promises;
 }
