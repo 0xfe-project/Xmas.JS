@@ -1,6 +1,6 @@
 //! Worker: a module in a realm of its own, on a thread of its own, talking through postMessage.
 
-use xmas_runtime::testkit::{Harness, text_of};
+use libxmasrt::testkit::{Harness, text_of};
 
 /// Runs `body` (which may `await`) in a module and returns what it returned, as text.
 fn run(name: &str, body: &str) -> String {

@@ -1,7 +1,7 @@
 //! node:child_process against real commands: the streams spawn hands back, the callbacks exec and
 //! execFile take, the blocking calls, a kill, and the input a child reads.
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 /// Drive the loop until this global reads "yes".
 fn run(h: &mut Harness, flag: &str) {

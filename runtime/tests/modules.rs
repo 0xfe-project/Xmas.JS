@@ -1,10 +1,10 @@
 //! console and timers, carried over from the probe.
 //! Each case mirrors behaviour the old modules/ implementation had.
 
-use xmas_runtime::testkit::{Harness, number_of, text_of};
+use libxmasrt::testkit::{Harness, number_of, text_of};
 
 fn idle(h: &mut Harness) {
-    xmas_runtime::host::block_on(async { h.driver().run_until_idle().await }).unwrap();
+    libxmasrt::host::block_on(async { h.driver().run_until_idle().await }).unwrap();
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn timers_module_by_name() {
         )
         .unwrap();
     let value = h.call(&namespace, "test", &[]).unwrap();
-    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
+    let settled = libxmasrt::host::block_on(h.settle(value)).unwrap();
     assert_eq!(text_of(&settled), Some("timeout".to_string()));
 }
 
@@ -146,7 +146,7 @@ fn timers_promises_module_by_name() {
         )
         .unwrap();
     let value = h.call(&namespace, "test", &[]).unwrap();
-    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
+    let settled = libxmasrt::host::block_on(h.settle(value)).unwrap();
     assert_eq!(text_of(&settled), Some("later".to_string()));
 }
 
@@ -1013,7 +1013,7 @@ fn process_memory_usage_reports_the_heap() {
     // The cap the process was built with, whatever it is: the flag, the environment or the default.
     assert_eq!(
         h.expect_number("usage.heapTotal"),
-        xmas_runtime::driver::heap_from_env() as f64
+        libxmasrt::driver::heap_from_env() as f64
     );
     assert!(h.expect_number("usage.rss") > 0.0);
 }
@@ -1066,27 +1066,27 @@ fn os_reports_the_machine() {
     assert_eq!(h.expect_text("String(os.tmpdir().length > 0)"), "true");
     assert_eq!(h.expect_text("typeof os.userInfo().username"), "string");
 
-    let custom_host = xmas_runtime::host::Host::capture();
+    let custom_host = libxmasrt::host::Host::capture();
     #[cfg(not(windows))]
     {
         custom_host.env.set("TMPDIR", "/tmp/xmas-tmpdir-test///");
         let mut custom = Harness::with_host(custom_host);
-        xmas_runtime::modules::install(custom.driver()).expect("install modules");
+        libxmasrt::modules::install(custom.driver()).expect("install modules");
         assert_eq!(custom.expect_text("os.tmpdir()"), "/tmp/xmas-tmpdir-test");
 
-        let unset_host = xmas_runtime::host::Host::capture();
+        let unset_host = libxmasrt::host::Host::capture();
         unset_host.env.remove("TMPDIR");
         unset_host.env.remove("TMP");
         unset_host.env.remove("TEMP");
         let mut unset = Harness::with_host(unset_host);
-        xmas_runtime::modules::install(unset.driver()).expect("install modules");
+        libxmasrt::modules::install(unset.driver()).expect("install modules");
         assert_eq!(unset.expect_text("os.tmpdir()"), "/tmp");
     }
     #[cfg(windows)]
     {
         custom_host.env.set("TEMP", r"C:\Temp\xmas-tmpdir-test\\\");
         let mut custom = Harness::with_host(custom_host);
-        xmas_runtime::modules::install(custom.driver()).expect("install modules");
+        libxmasrt::modules::install(custom.driver()).expect("install modules");
         assert_eq!(custom.expect_text("os.tmpdir()"), r"C:\Temp\xmas-tmpdir-test");
     }
 }
@@ -1268,7 +1268,7 @@ fn promisify_and_callbackify_turn_callbacks_around() {
     h.eval("globalThis.readishAsync = util.promisify(readish)")
         .unwrap();
     let value = h.eval("readishAsync(21)").unwrap();
-    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
+    let settled = libxmasrt::host::block_on(h.settle(value)).unwrap();
     assert_eq!(number_of(&settled), Some(42.0));
 
     h.eval("globalThis.writeish = async (value) => value + 1")
@@ -1278,13 +1278,13 @@ fn promisify_and_callbackify_turn_callbacks_around() {
     let value = h
         .eval("new Promise((resolve) => writeishCb(41, (error, value) => resolve(error ? 'error' : value)))")
         .unwrap();
-    let settled = xmas_runtime::host::block_on(h.settle(value)).unwrap();
+    let settled = libxmasrt::host::block_on(h.settle(value)).unwrap();
     assert_eq!(number_of(&settled), Some(42.0));
 
     h.eval("globalThis.failing = (callback) => callback(new Error('nope'))")
         .unwrap();
     let value = h.eval("util.promisify(failing)()").unwrap();
-    assert!(xmas_runtime::host::block_on(h.settle(value)).is_err());
+    assert!(libxmasrt::host::block_on(h.settle(value)).is_err());
 }
 
 #[test]
@@ -1382,13 +1382,13 @@ fn assert_throws_and_rejects() {
     let value = h
         .eval("assert.rejects(Promise.reject(new Error('no')), /no/)")
         .unwrap();
-    assert!(xmas_runtime::host::block_on(h.settle(value)).is_ok());
+    assert!(libxmasrt::host::block_on(h.settle(value)).is_ok());
     let value = h.eval("assert.rejects(Promise.resolve())").unwrap();
-    assert!(xmas_runtime::host::block_on(h.settle(value)).is_err());
+    assert!(libxmasrt::host::block_on(h.settle(value)).is_err());
     let value = h
         .eval("assert.rejects(Promise.reject(new Error('no')), TypeError)")
         .unwrap();
-    assert!(xmas_runtime::host::block_on(h.settle(value)).is_err());
+    assert!(libxmasrt::host::block_on(h.settle(value)).is_err());
     assert_eq!(
         h.expect_text("new assert.AssertionError({ message: 'm' }).name"),
         "AssertionError"
@@ -1641,7 +1641,7 @@ fn zlib_callback_form_runs_off_the_realm_thread() {
         )
         .unwrap();
     let promise = h.call(&ns, "same", &[]).unwrap();
-    let settled = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
+    let settled = libxmasrt::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&settled).as_deref(), Some("async payload"));
 }
 
@@ -1715,7 +1715,7 @@ fn perf_hooks_observer_sees_buffered_marks() {
         )
         .unwrap();
     let promise = h.call(&ns, "watch", &[]).unwrap();
-    let settled = xmas_runtime::host::block_on(h.settle(promise)).unwrap();
+    let settled = libxmasrt::host::block_on(h.settle(promise)).unwrap();
     assert_eq!(text_of(&settled).as_deref(), Some("early"));
 }
 

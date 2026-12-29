@@ -1222,7 +1222,7 @@ fn access_check(path: &str, mode: u32) -> Result<(), String> {
             Ok(_) => Ok(()),
         };
     }
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "libc"))]
     {
         let probe = std::ffi::CString::new(path)
             .map_err(|_| format!("EINVAL: path contains a NUL byte, access '{path}'"))?;
@@ -1233,7 +1233,7 @@ fn access_check(path: &str, mode: u32) -> Result<(), String> {
             Err(describe_path(&error, "access", path))
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "libc")))]
     {
         match std::fs::metadata(path) {
             Ok(meta) => {
@@ -1280,7 +1280,7 @@ fn os_error_code(raw: Option<i32>) -> &'static str {
     let Some(errno) = raw else {
         return "EIO";
     };
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "libc"))]
     {
         match errno {
             libc::ENOENT => "ENOENT",
@@ -1317,7 +1317,7 @@ fn os_error_code(raw: Option<i32>) -> &'static str {
             _ => "EIO",
         }
     }
-    #[cfg(not(any(unix, windows)))]
+    #[cfg(not(any(all(unix, feature = "libc"), windows)))]
     {
         let _ = errno;
         "EIO"
@@ -1359,11 +1359,11 @@ fn vfs_stat_json(meta: &crate::vfs::Meta) -> String {
 
 /// Whether open(2) bits ask only to read.
 fn is_read_only(bits: i32) -> bool {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "libc"))]
     {
         bits & (libc::O_WRONLY | libc::O_RDWR | libc::O_CREAT | libc::O_TRUNC | libc::O_APPEND) == 0
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "libc")))]
     {
         use descriptors::*;
         bits & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND) == 0
@@ -1503,12 +1503,12 @@ fn stat_json_with_id(meta: &std::fs::Metadata, id: Option<(u64, u64, u64)>) -> S
     )
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn last_error() -> std::io::Error {
     std::io::Error::last_os_error()
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn open_fd(path: &str, flags: i32, mode: u32) -> std::io::Result<i32> {
     let c_path = std::ffi::CString::new(path)
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
@@ -1516,42 +1516,42 @@ fn open_fd(path: &str, flags: i32, mode: u32) -> std::io::Result<i32> {
     if fd < 0 { Err(last_error()) } else { Ok(fd) }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn close_fd(fd: i32) -> std::io::Result<()> {
     if unsafe { libc::close(fd) } < 0 { Err(last_error()) } else { Ok(()) }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn sync_fd(fd: i32, data_only: bool) -> std::io::Result<()> {
     let result = if data_only { datasync(fd) } else { unsafe { libc::fsync(fd) } };
     if result < 0 { Err(last_error()) } else { Ok(()) }
 }
 
-#[cfg(all(unix, not(target_vendor = "apple")))]
+#[cfg(all(unix, feature = "libc", not(target_vendor = "apple")))]
 fn datasync(fd: i32) -> i32 {
     unsafe { libc::fdatasync(fd) }
 }
 
 /// Apple has no fdatasync. F_FULLFSYNC is what std's `sync_data` and libuv use there; a filesystem
 /// that does not support it gets a plain fsync, as libuv does.
-#[cfg(target_vendor = "apple")]
+#[cfg(all(target_vendor = "apple", feature = "libc"))]
 fn datasync(fd: i32) -> i32 {
     unsafe { if libc::fcntl(fd, libc::F_FULLFSYNC) == 0 { 0 } else { libc::fsync(fd) } }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn truncate_fd(fd: i32, length: u64) -> std::io::Result<()> {
     if unsafe { libc::ftruncate(fd, length as libc::off_t) } < 0 { Err(last_error()) } else { Ok(()) }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn with_fd<T>(fd: i32, job: impl FnOnce(&std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
     use std::os::unix::io::FromRawFd;
     let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
     job(&file)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> {
     let mut buffer = vec![0u8; length];
     let count = unsafe {
@@ -1568,7 +1568,7 @@ fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> {
     let count = unsafe {
         if position >= 0.0 {
@@ -1583,7 +1583,7 @@ fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> {
 /// Windows has no small-integer descriptors to hand JS, so this process keeps its own table: an
 /// open file under a number from 3 up, as libuv numbers them there. 0, 1 and 2 are the standard
 /// streams.
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 mod descriptors {
     use std::collections::HashMap;
     use std::fs::File;
@@ -1724,23 +1724,23 @@ mod descriptors {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn open_fd(path: &str, flags: i32, mode: u32) -> std::io::Result<i32> { descriptors::open(path, flags, mode) }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn close_fd(fd: i32) -> std::io::Result<()> { descriptors::close(fd) }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn with_fd<T>(fd: i32, job: impl FnOnce(&std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> { descriptors::with(fd, job) }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> { descriptors::read(fd, length, position) }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> { descriptors::write(fd, data, position) }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn sync_fd(fd: i32, data_only: bool) -> std::io::Result<()> { descriptors::sync(fd, data_only) }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn truncate_fd(fd: i32, length: u64) -> std::io::Result<()> { descriptors::truncate(fd, length) }
 
 /// Node's flag strings ('r', 'w+', 'ax', ...) or a number, as the platform's open(2) bits.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn flag_bits(flags: &str) -> std::io::Result<i32> {
     if let Ok(number) = flags.parse::<i32>() {
         return Ok(number);
@@ -1760,7 +1760,7 @@ fn flag_bits(flags: &str) -> std::io::Result<i32> {
     };
     Ok(bits)
 }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn flag_bits(flags: &str) -> std::io::Result<i32> {
     use descriptors::*;
     if let Ok(number) = flags.parse::<i32>() {
@@ -1783,7 +1783,7 @@ fn flag_bits(flags: &str) -> std::io::Result<i32> {
 }
 
 /// The platform's own values for fs.constants, as JSON.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn constants_json() -> String {
     format!(
         "{{\"F_OK\":{},\"R_OK\":{},\"W_OK\":{},\"X_OK\":{},\"O_RDONLY\":{},\"O_WRONLY\":{},\"O_RDWR\":{},\"O_CREAT\":{},\"O_EXCL\":{},\"O_TRUNC\":{},\"O_APPEND\":{},\"O_NOFOLLOW\":{},\"O_DIRECTORY\":{},\"S_IFMT\":{},\"S_IFREG\":{},\"S_IFDIR\":{},\"S_IFLNK\":{},\"COPYFILE_EXCL\":1}}",
@@ -1792,7 +1792,7 @@ fn constants_json() -> String {
         libc::S_IFMT, libc::S_IFREG, libc::S_IFDIR, libc::S_IFLNK
     )
 }
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn constants_json() -> String {
     "{\"F_OK\":0,\"R_OK\":4,\"W_OK\":2,\"X_OK\":1,\"O_RDONLY\":0,\"O_WRONLY\":1,\"O_RDWR\":2,\"O_APPEND\":8,\"O_CREAT\":256,\"O_TRUNC\":512,\"O_EXCL\":1024,\"S_IFMT\":61440,\"S_IFREG\":32768,\"S_IFDIR\":16384,\"S_IFLNK\":40960,\"COPYFILE_EXCL\":1}".to_string()
 }

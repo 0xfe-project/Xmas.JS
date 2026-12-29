@@ -16,8 +16,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use xmas_runtime::entry;
-use xmas_runtime::host::Host;
+use libxmasrt::entry;
+use libxmasrt::host::Host;
 
 const CA: &str = include_str!("tls/ca.pem");
 const SERVER_CERT: &str = include_str!("tls/server.pem");

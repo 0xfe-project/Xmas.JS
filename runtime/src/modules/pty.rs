@@ -24,7 +24,7 @@ fn parse_signal(signal: Option<&str>) -> Result<Option<i32>, String> {
     let Some(name) = signal else {
         return Ok(None);
     };
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "libc"))]
     {
         let num = match name {
             "SIGHUP" => libc::SIGHUP,
@@ -41,7 +41,7 @@ fn parse_signal(signal: Option<&str>) -> Result<Option<i32>, String> {
         };
         Ok(Some(num))
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "libc")))]
     {
         let _ = name;
         Ok(None)

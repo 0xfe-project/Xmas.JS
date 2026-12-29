@@ -6,7 +6,7 @@
 //! combination against Node when it runs; these tests pin the seam: the defaults, the option
 //! reading, the hour cycle, formatToParts and resolvedOptions.
 
-use xmas_runtime::testkit::{Harness, text_of};
+use libxmasrt::testkit::{Harness, text_of};
 
 const PRELUDE: &str = r#"const L = ['sv-SE', 'en-US', 'de-DE', 'fr-FR', 'ja-JP', 'zh-CN', 'en-GB'];
 const AT = [Date.UTC(2026, 9, 18, 9, 30, 5), Date.UTC(2027, 0, 3, 0, 7, 45)];

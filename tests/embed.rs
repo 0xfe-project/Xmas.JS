@@ -38,7 +38,7 @@ fn scratch(name: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    xmas_runtime::paths::canonicalize(&dir).unwrap()
+    libxmasrt::paths::canonicalize(&dir).unwrap()
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {

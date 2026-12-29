@@ -90,7 +90,7 @@ fn the_environment_has_no_prototype_and_cannot_be_written() {
 fn a_property_nothing_implements_stops_the_build() {
     // Silently answering undefined would be a program that runs and does the wrong thing later.
     let dir = tree(&[("app.ts", "export const r = import.meta.require;\n")]);
-    let error = xmas_runtime::entry::serve_app("127.0.0.1:0", 1, &dir.join("app.ts"))
+    let error = libxmasrt::entry::serve_app("127.0.0.1:0", 1, &dir.join("app.ts"))
         .err()
         .expect("an unimplemented property is a compile error");
     assert!(error.contains("import.meta.require"), "{error}");
@@ -131,7 +131,7 @@ fn every_module_reads_the_same_environment_object() {
 /// parse to find its `import.meta` -- every property it reads is one the loader hands over.
 #[test]
 fn a_plain_javascript_module_is_never_parsed_by_oxc() {
-    use xmas_runtime::testkit::Harness;
+    use libxmasrt::testkit::Harness;
     let dir = tree(&[
         (
             "main.js",
@@ -144,11 +144,11 @@ fn a_plain_javascript_module_is_never_parsed_by_oxc() {
         ("two.js", "export const two = 2;\n"),
     ]);
     let mut h = Harness::with_modules();
-    let before = xmas_runtime::compile::oxc_parses();
+    let before = libxmasrt::compile::oxc_parses();
     let namespace = h.import_file(dir.join("main.js")).expect("loads");
-    assert_eq!(xmas_runtime::compile::oxc_parses() - before, 0);
+    assert_eq!(libxmasrt::compile::oxc_parses() - before, 0);
     let all = h.property(&namespace, "all").expect("all");
-    let all = xmas_runtime::testkit::text_of(&all).expect("a string");
+    let all = libxmasrt::testkit::text_of(&all).expect("a string");
     let parts: Vec<&str> = all.split('|').collect();
     assert!(parts[0].starts_with("file://") && parts[0].ends_with("/main.js"), "{all}");
     assert!(parts[3] == "main.js" && parts[6] == "true", "{all}");

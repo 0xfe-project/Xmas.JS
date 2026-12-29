@@ -36,7 +36,7 @@ fn the_runtime_links_no_system_library() {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let manifest = env!("CARGO_MANIFEST_DIR");
     let output = Command::new(cargo)
-        .args(["tree", "--edges", "normal", "--package", "xmas-runtime"])
+        .args(["tree", "--edges", "normal", "--package", "libxmasrt"])
         .current_dir(manifest)
         .output()
         .expect("run cargo tree");

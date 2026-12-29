@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use xmas_runtime::entry;
-use xmas_runtime::host::Host;
+use libxmasrt::entry;
+use libxmasrt::host::Host;
 
 /// A realm running the given script, sliced until this is dropped.
 struct Running {

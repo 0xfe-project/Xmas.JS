@@ -4,7 +4,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener};
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 /// Accept one connection, upper-case everything that arrives, stop at EOF.
 fn echo() -> u16 {

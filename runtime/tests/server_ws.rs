@@ -10,7 +10,7 @@ use std::net::TcpStream;
 use std::time::Duration;
 
 use common::{find, start};
-use xmas_runtime::host::server::Server;
+use libxmasrt::host::server::Server;
 
 const KEY: &str = "dGhlIHNhbXBsZSBub25jZQ==";
 const ACCEPT: &str = "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=";
@@ -308,7 +308,7 @@ fn a_request_that_is_not_an_upgrade_is_still_http() {
 }
 
 fn run_client_script(script: &str) -> String {
-    let mut harness = xmas_runtime::testkit::Harness::with_modules();
+    let mut harness = libxmasrt::testkit::Harness::with_modules();
     let promise = harness
         .eval(script)
         .unwrap_or_else(|e| panic!("eval failed: {e}"));

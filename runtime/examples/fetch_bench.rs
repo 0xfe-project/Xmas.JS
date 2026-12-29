@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 /// Answer requests on one connection until the client goes away.
 fn serve(listener: TcpListener) {

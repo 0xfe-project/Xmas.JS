@@ -13,7 +13,7 @@ pub struct PtyExit {
 
 pub use imp::Pty;
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 mod imp {
     use std::ffi::CString;
     use std::os::unix::io::{FromRawFd, RawFd};
@@ -1132,7 +1132,7 @@ mod imp {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(any(all(unix, feature = "libc"), windows)))]
 mod imp {
     use super::PtyExit;
 

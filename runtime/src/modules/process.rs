@@ -531,7 +531,7 @@ fn memory(heap_used: &Rc<Cell<usize>>, cap: usize) -> String {
 }
 
 fn cpu_usage() -> String {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "libc"))]
     let (user, system) = {
         let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
         let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
@@ -587,6 +587,8 @@ fn cpu_usage() -> String {
             (0, 0)
         }
     };
+    #[cfg(not(any(all(unix, feature = "libc"), windows)))]
+    let (user, system) = (0u64, 0u64);
     #[cfg(not(any(unix, windows)))]
     let (user, system) = (0u64, 0u64);
     format!("{{\"user\":{user},\"system\":{system}}}")

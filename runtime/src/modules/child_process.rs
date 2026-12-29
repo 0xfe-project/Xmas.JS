@@ -26,7 +26,7 @@ const PRELUDE: &str = include_str!("../../js/child_process.js");
 const EOF: &str = "eof";
 
 /// A signal as the name Node takes ('SIGTERM', 'TERM'), a number, or nothing (which means SIGTERM).
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 fn signal_number(text: &str) -> Option<i32> {
     if text.is_empty() {
         return Some(libc::SIGTERM);
@@ -64,7 +64,7 @@ fn signal_number(text: &str) -> Option<i32> {
 
 /// Windows has no signals, but Node still takes the names it lists in `os.constants.signals` there
 /// (each of them ends the child) and refuses any other.
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "libc")))]
 fn signal_number(text: &str) -> Option<i32> {
     if text.is_empty() {
         return Some(15);

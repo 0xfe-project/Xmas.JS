@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use xmas_runtime::testkit::{Harness, number_of};
+use libxmasrt::testkit::{Harness, number_of};
 
 fn measure(harness: &mut Harness, label: &str, body: &str, calls: u32) {
     // once outside the clock: the work the loop repeats must be set up already

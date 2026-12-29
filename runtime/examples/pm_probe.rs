@@ -4,7 +4,7 @@
 //! package off npm works here: it goes through the same resolve, compile and link the runtime
 //! uses, then turns the loop until the module's top-level await has settled.
 
-use xmas_runtime::testkit;
+use libxmasrt::testkit;
 
 fn main() {
     let mut args = std::env::args().skip(1);

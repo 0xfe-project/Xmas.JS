@@ -140,6 +140,7 @@ pub struct Running {
     pub pid: u32,
     /// The child leads a process group of its own (on windows: is a shell whose tree `kill` ends),
     /// so `kill` can reach what it started.
+    #[cfg_attr(not(any(all(unix, feature = "libc"), windows)), allow(dead_code))]
     group: bool,
     pub stdout: PipeReader<Vec<u8>>,
     pub stderr: PipeReader<Vec<u8>>,
@@ -168,7 +169,7 @@ impl Running {
         if child.try_wait().map_err(|error| error.to_string())?.is_some() {
             return Ok(false);
         }
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "libc"))]
         {
             let pid = child.id() as libc::pid_t;
             if unsafe { libc::kill(pid, number) } < 0 {
@@ -180,7 +181,7 @@ impl Running {
             }
             Ok(true)
         }
-        #[cfg(not(unix))]
+        #[cfg(not(all(unix, feature = "libc")))]
         {
             if number == 0 {
                 return Ok(true);
@@ -215,7 +216,7 @@ impl Running {
             .child
             .lock()
             .map_err(|_| "the child's lock is poisoned".to_string())?;
-        #[cfg(unix)]
+        #[cfg(all(unix, feature = "libc"))]
         if self.group {
             // Once the child is reaped its own pid may be reused UNLESS an inherited stdout/stderr
             // pipe from this launch is still open (meaning at least one descendant in `group`
@@ -648,8 +649,7 @@ fn start(
     {
         use std::os::unix::process::CommandExt;
         if options.detached {
-            // `setsid` puts the child into its own session and process group (`pgid == pid`) so
-            // `process.kill(-pid)` reaches the entire process subtree even without a terminal.
+            #[cfg(feature = "libc")]
             unsafe {
                 builder.pre_exec(|| {
                     if libc::setsid() == -1 {
@@ -657,6 +657,10 @@ fn start(
                     }
                     Ok(())
                 });
+            }
+            #[cfg(not(feature = "libc"))]
+            {
+                builder.process_group(0);
             }
         } else if group {
             builder.process_group(0);

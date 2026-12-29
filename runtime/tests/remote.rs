@@ -55,7 +55,7 @@ fn a_data_url_can_be_imported_by_another() {
 
 #[test]
 fn a_data_url_says_what_it_is() {
-    let fetched = xmas_runtime::remote::body("data:text/javascript,export const x = 1").unwrap();
+    let fetched = libxmasrt::remote::body("data:text/javascript,export const x = 1").unwrap();
     assert_eq!(fetched.media_type, "text/javascript");
     assert_eq!(
         String::from_utf8(fetched.bytes).unwrap(),
@@ -67,13 +67,13 @@ fn a_data_url_says_what_it_is() {
 fn a_failure_is_not_cached() {
     // The runtime must not refuse a URL that starts working, so nothing about a failed fetch is
     // remembered. A closed port on loopback fails without needing the internet to be reachable.
-    let first = xmas_runtime::remote::body("https://127.0.0.1:1/nothing.js");
+    let first = libxmasrt::remote::body("https://127.0.0.1:1/nothing.js");
     assert!(first.is_err(), "a refused connection should fail");
     let reason = first.unwrap_err();
     assert!(reason.contains("127.0.0.1:1"), "{reason}");
 
     // Still a failure the second time: nothing was remembered to make it look otherwise.
-    assert!(xmas_runtime::remote::body("https://127.0.0.1:1/nothing.js").is_err());
+    assert!(libxmasrt::remote::body("https://127.0.0.1:1/nothing.js").is_err());
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn a_data_url_is_not_written_to_the_cache() {
     // A data URL has no network and no identity worth caching: whatever the working directory is,
     // the call leaves no file behind.
     let before = std::fs::read_dir(".xmas/remote").map(|d| d.count()).unwrap_or(0);
-    xmas_runtime::remote::body("data:text/javascript,export const y = 2").unwrap();
+    libxmasrt::remote::body("data:text/javascript,export const y = 2").unwrap();
     let after = std::fs::read_dir(".xmas/remote").map(|d| d.count()).unwrap_or(0);
     assert_eq!(before, after);
 }

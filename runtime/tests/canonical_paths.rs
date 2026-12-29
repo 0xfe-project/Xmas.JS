@@ -8,9 +8,9 @@
 mod common;
 
 use common::tree;
-use xmas_runtime::host::Host;
-use xmas_runtime::testkit::Harness;
-use xmas_runtime::testrun::{Options, run_file};
+use libxmasrt::host::Host;
+use libxmasrt::testkit::Harness;
+use libxmasrt::testrun::{Options, run_file};
 
 const TEST_FILE: &str = "import { test, expect } from 'xmas:test';
 interface Point { x: number }
@@ -56,11 +56,11 @@ fn a_canonical_module_has_a_plain_file_url() {
         .import_file(&path)
         .expect("a .ts module compiles as TypeScript");
     let url = h.property(&namespace, "url").expect("url");
-    let url = xmas_runtime::testkit::text_of(&url).expect("a string");
+    let url = libxmasrt::testkit::text_of(&url).expect("a string");
     assert!(url.starts_with("file:///"), "{url}");
     assert!(!url.contains('?'), "{url}");
     assert!(url.ends_with("/m.ts"), "{url}");
     let file = h.property(&namespace, "file").expect("filename");
-    let file = xmas_runtime::testkit::text_of(&file).expect("a string");
+    let file = libxmasrt::testkit::text_of(&file).expect("a string");
     assert!(!file.contains('?'), "{file}");
 }

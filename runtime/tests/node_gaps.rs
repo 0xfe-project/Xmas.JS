@@ -3,11 +3,11 @@
 mod common;
 
 use common::tree;
-use xmas_runtime::host::Host;
-use xmas_runtime::host::console::Console;
-use xmas_runtime::testrun::{run_file, Options};
+use libxmasrt::host::Host;
+use libxmasrt::host::console::Console;
+use libxmasrt::testrun::{run_file, Options};
 
-fn run(files: &[(&str, &str)], entry: &str) -> xmas_runtime::testrun::FileResult {
+fn run(files: &[(&str, &str)], entry: &str) -> libxmasrt::testrun::FileResult {
     let dir = tree(files);
     let console = Console::capture();
     let result = run_file(&dir.join(entry), &Options::default(), Host::with_console(console.clone()));
@@ -522,9 +522,9 @@ fn run_file_runs_a_module_until_its_timers_are_done() {
         ),
     )
     .unwrap();
-    xmas_runtime::entry::run_file(&entry).unwrap();
+    libxmasrt::entry::run_file(&entry).unwrap();
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "done");
-    assert!(xmas_runtime::entry::run_file(&dir.join("missing.ts")).is_err());
+    assert!(libxmasrt::entry::run_file(&dir.join("missing.ts")).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -958,11 +958,11 @@ fn process_exit_code_is_returned_by_entry_runners() {
         ("zero.ts", "process.exitCode = 0;"),
     ]);
     assert_eq!(
-        xmas_runtime::entry::run_file_with_preloads_exit(&dir.join("nonzero.ts"), &[], None),
+        libxmasrt::entry::run_file_with_preloads_exit(&dir.join("nonzero.ts"), &[], None),
         Ok(7),
     );
     assert_eq!(
-        xmas_runtime::entry::run_file_with_preloads_exit(&dir.join("zero.ts"), &[], None),
+        libxmasrt::entry::run_file_with_preloads_exit(&dir.join("zero.ts"), &[], None),
         Ok(0),
     );
 }
@@ -1206,7 +1206,7 @@ fn unhandled_rejection_listener_and_error_cause_render() {
     );
     let entry = dir.join("reject.ts");
     std::fs::write(&entry, script).unwrap();
-    let err = xmas_runtime::entry::run_file_with_preloads_exit(&entry, &[], None)
+    let err = libxmasrt::entry::run_file_with_preloads_exit(&entry, &[], None)
         .expect_err("re-rejected promise must fail");
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "CAUGHT:nobody waited");
     assert!(err.contains("nobody waited"), "{err}");

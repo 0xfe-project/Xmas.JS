@@ -4,7 +4,7 @@
 //! number, a value has to come back as an instance of its own class, and an error has to be an
 //! error rather than undefined.
 
-use xmas_runtime::testkit::{text_of, Harness};
+use libxmasrt::testkit::{text_of, Harness};
 
 fn eval(script: &str) -> String {
     let mut h = Harness::with_modules();

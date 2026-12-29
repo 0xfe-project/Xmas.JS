@@ -6,10 +6,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use xmas_runtime::driver::Driver;
-use xmas_runtime::entry;
-use xmas_runtime::host::Host;
-use xmas_runtime::modules;
+use libxmasrt::driver::Driver;
+use libxmasrt::entry;
+use libxmasrt::host::Host;
+use libxmasrt::modules;
 
 const SCRIPT: &str = r#"
 import { serve } from 'xmas:server';
@@ -32,14 +32,14 @@ fn boot(_index: usize) -> Result<Rc<RefCell<Driver>>, String> {
 }
 
 /// With NOJS set, answer from Rust: this is the floor the realm bridge is measured against.
-fn rust_only(addr: &str, workers: usize) -> xmas_runtime::host::server::Server {
+fn rust_only(addr: &str, workers: usize) -> libxmasrt::host::server::Server {
     use std::future::Future;
     use std::pin::Pin;
     use trillium::Conn;
     type Answer = Pin<Box<dyn Future<Output = Conn>>>;
-    xmas_runtime::host::server::serve(addr, workers, |_, _| {
+    libxmasrt::host::server::serve(addr, workers, |_, _| {
         let handler = |conn: Conn| -> Answer { Box::pin(async move { conn.ok(BODY) }) };
-        (handler, xmas_runtime::host::server::no_upgrade())
+        (handler, libxmasrt::host::server::no_upgrade())
     })
     .expect("server starts")
 }

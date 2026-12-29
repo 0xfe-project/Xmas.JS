@@ -364,11 +364,11 @@ fn not_found(rel: &str) -> io::Error {
 
 /// The error a write under the root gets.
 pub fn read_only() -> io::Error {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "libc"))]
     {
         io::Error::from_raw_os_error(libc::EROFS)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "libc")))]
     {
         io::Error::new(io::ErrorKind::ReadOnlyFilesystem, "read-only file system")
     }

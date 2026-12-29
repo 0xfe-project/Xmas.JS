@@ -1,6 +1,6 @@
 #![cfg(feature = "compile")]
 
-use xmas_runtime::{bundle::Options, run_bundle};
+use libxmasrt::{bundle::Options, run_bundle};
 
 #[tokio::test(flavor = "current_thread")]
 async fn bundle_inside_embedding_runtime() {

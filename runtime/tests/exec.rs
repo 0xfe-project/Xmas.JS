@@ -1,7 +1,7 @@
 //! `$` against real commands: output, exit codes, quoting, stderr, a timeout, and a command
 //! whose output is bigger than the pipe backlog.
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 /// Drive the loop until this global reads "yes".
 fn run(h: &mut Harness, flag: &str) {
@@ -593,7 +593,7 @@ fn every_entry_point_is_a_module_and_there_is_no_shared_object() {
         .expect("import xmas:shell");
     let kinds = h.property(&shell, "kinds").expect("kinds");
     assert_eq!(
-        xmas_runtime::testkit::text_of(&kinds).as_deref(),
+        libxmasrt::testkit::text_of(&kinds).as_deref(),
         Some("function/function/function")
     );
 
@@ -608,7 +608,7 @@ fn every_entry_point_is_a_module_and_there_is_no_shared_object() {
         .expect("import xmas:server and xmas:websocket");
     let kinds = h.property(&named, "kinds").expect("kinds");
     assert_eq!(
-        xmas_runtime::testkit::text_of(&kinds).as_deref(),
+        libxmasrt::testkit::text_of(&kinds).as_deref(),
         Some("function/function")
     );
 

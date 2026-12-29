@@ -10,11 +10,11 @@ use std::net::TcpStream;
 use std::rc::Rc;
 use std::time::Duration;
 
-use xmas_runtime::driver::Driver;
-use xmas_runtime::entry;
-use xmas_runtime::host::server::Server;
-use xmas_runtime::host::Host;
-use xmas_runtime::modules;
+use libxmasrt::driver::Driver;
+use libxmasrt::entry;
+use libxmasrt::host::server::Server;
+use libxmasrt::host::Host;
+use libxmasrt::modules;
 
 /// Boot a realm the way the cli will: build it on the worker thread, install the modules, and run
 /// the program as a module, which is where it calls serve() and registers the handler.

@@ -14,7 +14,7 @@ use std::path::Path;
 ///
 /// `dst` must not exist. A `false` is not an error: it means the caller should place the files
 /// itself, which is what every other platform does.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "libc"))]
 pub fn clone_tree(src: &Path, dst: &Path) -> bool {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -32,7 +32,7 @@ pub fn clone_tree(src: &Path, dst: &Path) -> bool {
 }
 
 /// No clone on this platform: the caller places the files one by one.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", feature = "libc")))]
 pub fn clone_tree(src: &Path, dst: &Path) -> bool {
     let _ = (src, dst);
     false

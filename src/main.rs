@@ -2,7 +2,7 @@
 //!
 //! The package manager used to parse its own argv with its own copy of these subcommands, and the
 //! binary then translated one parser's types into the other's. It is a module of the runtime now,
-//! so what is below is the only parser: a subcommand either goes to `xmas_runtime::package` or to
+//! so what is below is the only parser: a subcommand either goes to `libxmasrt::package` or to
 //! the runtime itself, and the command functions take plain values.
 
 use std::ffi::OsString;
@@ -10,10 +10,11 @@ use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
 
+mod build;
 #[cfg(feature = "compile")]
 mod compile;
 use compact_str::CompactString;
-use xmas_runtime::package::{self, commands, Options};
+use libxmasrt::package::{self, commands, Options};
 
 /// What `xmas --version` prints after the name: a release build names itself (see the features in
 /// Cargo.toml), so a binary tells which of the release builds it is. A build that is none of them
@@ -84,13 +85,16 @@ enum Commands {
         dev: bool,
     },
 
-    /// Run a script defined in package.json
+    /// Run a JS/TS file or a script defined in package.json
     Run {
-        /// Script name
+        /// File path or script name in package.json
         name: CompactString,
         /// Watch files for changes
         #[arg(long)]
         watch: Vec<PathBuf>,
+        /// Arguments passed to the script when running a file directly
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<OsString>,
     },
 
     /// Prepare and save a newly planned lockfile
@@ -169,6 +173,22 @@ enum Commands {
     ///
     /// The output runs as `xmas dist/main.js`. See runtime/docs/bundle.md.
     Bundle(BundleArgs),
+
+    /// Compile a JS/TS program into a standalone native executable via Tachyon AOT (linkerless by default)
+    Build(build::BuildArgs),
+
+    /// Syntax-check and AOT-analyze JS/TS entry files
+    Check {
+        /// Files to check
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+
+    /// Initialize a new Xmas.JS project (xmas.toml, package.json, src/main.ts)
+    Init {
+        /// Target directory (defaults to current directory)
+        dir: Option<PathBuf>,
+    },
 
     /// Bundle a program and append it to a runtime binary: one executable, nothing to install
     ///
@@ -399,10 +419,10 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
 
 fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
-    xmas_runtime::host::exec::clear_stdio_inheritance();
+    libxmasrt::host::exec::clear_stdio_inheritance();
 
     // If this binary carries an embedded app, extract and run it immediately
-    if let Some(result) = xmas_runtime::pack::try_run_embedded(env!("CARGO_PKG_VERSION")) {
+    if let Some(result) = libxmasrt::pack::try_run_embedded(env!("CARGO_PKG_VERSION")) {
         return match result {
             Ok(0) => Ok(()),
             Ok(code) => std::process::exit(code),
@@ -421,7 +441,7 @@ fn main() -> anyhow::Result<()> {
         if let Some(cwd) = &eval.working_dir {
             std::env::set_current_dir(cwd)?;
         }
-        return match xmas_runtime::entry::run_eval_with_preloads_exit(
+        return match libxmasrt::entry::run_eval_with_preloads_exit(
             &eval.code,
             &eval.preloads,
             &eval.script_args,
@@ -468,6 +488,30 @@ fn main() -> anyhow::Result<()> {
             std::process::exit(2)
         }
 
+        Commands::Build(args) => build::run(args),
+
+        Commands::Check { files } => cmd_check(&files),
+
+        Commands::Init { dir } => cmd_init(dir.as_deref()),
+
+        Commands::Run { name, watch, args } if PathBuf::from(name.as_str()).is_file() && watch.is_empty() => {
+            let file = PathBuf::from(name.as_str());
+            let mut script_args = vec![name.to_string()];
+            script_args.extend(args.iter().map(|a| a.to_string_lossy().into_owned()));
+            match libxmasrt::entry::run_file_with_preloads_exit(
+                &file,
+                &cli.preload,
+                Some(script_args.as_slice()),
+            ) {
+                Ok(0) => Ok(()),
+                Ok(code) => std::process::exit(code),
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    std::process::exit(1)
+                }
+            }
+        }
+
         #[cfg(feature = "compile")]
         Commands::Compile(args) => compile::run(args, own_build()),
 
@@ -490,7 +534,7 @@ fn main() -> anyhow::Result<()> {
                 .iter()
                 .map(|word| word.to_string_lossy().into_owned())
                 .collect();
-            match xmas_runtime::entry::run_file_with_preloads_exit(
+            match libxmasrt::entry::run_file_with_preloads_exit(
                 &file,
                 &cli.preload,
                 (!cli.preload.is_empty()).then_some(script_args.as_slice()),
@@ -519,7 +563,7 @@ fn main() -> anyhow::Result<()> {
                         .and_then(|s| s.parse::<usize>().ok())
                 })
                 .unwrap_or(0);
-            let options = xmas_runtime::testrun::Options {
+            let options = libxmasrt::testrun::Options {
                 timeout_ms: timeout,
                 bail,
                 name_pattern: test_name_pattern,
@@ -529,7 +573,7 @@ fn main() -> anyhow::Result<()> {
                 worker,
             };
             let root = std::env::current_dir()?;
-            if xmas_runtime::testrun::run(&root, &filters, &options) {
+            if libxmasrt::testrun::run(&root, &filters, &options) {
                 Ok(())
             } else {
                 std::process::exit(1)
@@ -545,16 +589,16 @@ fn main() -> anyhow::Result<()> {
 /// Run one package manager command, and put away what it left behind.
 fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
     package::install_error_reporter().map_err(anyhow::Error::msg)?;
-    xmas_runtime::package::progress::set_verbose(options.verbose);
+    libxmasrt::package::progress::set_verbose(options.verbose);
 
     let done = match command {
-        Commands::Compile(_) | Commands::Bundle(_) => {
-            unreachable!("compile and bundle are handled before package_command")
+        Commands::Build(_) | Commands::Check { .. } | Commands::Init { .. } | Commands::Compile(_) | Commands::Bundle(_) => {
+            unreachable!("build, check, init, compile, and bundle are handled before package_command")
         }
         Commands::Install => commands::cmd_install(&options),
         Commands::Update => commands::cmd_update(&options),
         Commands::Add { names, dev, pin } => commands::cmd_add(&names, dev, pin, &options),
-        Commands::Run { name, watch } => commands::cmd_run(&options, &name, &watch),
+        Commands::Run { name, watch, .. } => commands::cmd_run(&options, &name, &watch),
         Commands::Clean => commands::cmd_clean(),
         Commands::Upgrade { pin } => commands::cmd_upgrade(pin),
         Commands::Exec { exe, args } => commands::cmd_exec(&options, &exe, &args),
@@ -576,8 +620,8 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
 /// Which embed build this binary is, if it is one: `xmas compile` then packs onto itself for its
 /// own platform instead of downloading the same thing.
 #[cfg(feature = "compile")]
-fn own_build() -> Option<xmas_runtime::stubs::Build> {
-    use xmas_runtime::stubs::Build;
+fn own_build() -> Option<libxmasrt::stubs::Build> {
+    use libxmasrt::stubs::Build;
     if cfg!(feature = "standalone") {
         None
     } else if cfg!(feature = "full-embed") {
@@ -591,7 +635,7 @@ fn own_build() -> Option<xmas_runtime::stubs::Build> {
 
 #[cfg(feature = "compile")]
 fn cmd_bundle(args: BundleArgs) -> anyhow::Result<()> {
-    use xmas_runtime::bundle;
+    use libxmasrt::bundle;
 
     let mut define = Vec::new();
     for pair in &args.define {
@@ -635,7 +679,7 @@ fn cmd_bundle(args: BundleArgs) -> anyhow::Result<()> {
         assets: args.asset,
     };
     let started = std::time::Instant::now();
-    let output = match xmas_runtime::run_bundle(&options) {
+    let output = match libxmasrt::run_bundle(&options) {
         Ok(output) => output,
         Err(message) => {
             eprintln!("{message}");
@@ -706,11 +750,71 @@ fn serve(
     let addr = format!("{host}:{port}");
     // Bound, not dropped: the handle owns the workers, and the loop below never ends to release it.
     let _server =
-        xmas_runtime::entry::serve_app(&addr, workers, entry).map_err(|e| anyhow::anyhow!("{e}"))?;
+        libxmasrt::entry::serve_app(&addr, workers, entry).map_err(|e| anyhow::anyhow!("{e}"))?;
     eprintln!("xmas: listening on http://{addr} ({workers} workers)");
 
     // The runtime runs its own threads; this one has nothing left to do but wait for a signal.
     loop {
         std::thread::park();
     }
+}
+
+fn cmd_check(files: &[PathBuf]) -> anyhow::Result<()> {
+    let mut failed = 0usize;
+    for path in files {
+        if !path.is_file() {
+            eprintln!("error: file not found: {}", path.display());
+            failed += 1;
+            continue;
+        }
+        let source = std::fs::read_to_string(path)?;
+        let kind = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+            "ts" | "mts" | "cts" | "tsx" => tachyon_aot::SourceKind::TypeScript,
+            _ => tachyon_aot::SourceKind::JavaScript,
+        };
+        let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("entry.js");
+        match tachyon_aot::lower_source(filename, &source, kind, tachyon_aot::ParseGoal::Module) {
+            Ok(module) => {
+                let compiled = module.functions.iter().filter(|f| f.is_compiled()).count();
+                let fallback = module.functions.len().saturating_sub(compiled);
+                println!("ok {} ({compiled} compiled, {fallback} fallback)", path.display());
+            }
+            Err(diag) => {
+                eprintln!("error {}: {diag}", path.display());
+                failed += 1;
+            }
+        }
+    }
+    if failed > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn cmd_init(dir: Option<&std::path::Path>) -> anyhow::Result<()> {
+    let root = match dir {
+        Some(d) => d.to_path_buf(),
+        None => std::env::current_dir()?,
+    };
+    std::fs::create_dir_all(root.join("src"))?;
+    let name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("xmas-app");
+    let toml_path = root.join("xmas.toml");
+    if !toml_path.exists() {
+        let toml_body = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/main.ts\"\n");
+        std::fs::write(&toml_path, toml_body)?;
+    }
+    let pkg_path = root.join("package.json");
+    if !pkg_path.exists() {
+        let pkg_body = format!("{{\n  \"name\": \"{name}\",\n  \"version\": \"0.1.0\",\n  \"type\": \"module\",\n  \"main\": \"src/main.ts\"\n}}\n");
+        std::fs::write(&pkg_path, pkg_body)?;
+    }
+    let entry_path = root.join("src/main.ts");
+    if !entry_path.exists() {
+        std::fs::write(&entry_path, "console.log(\"Hello from Xmas.JS!\");\n")?;
+    }
+    println!("initialized Xmas.JS project in {}", root.display());
+    Ok(())
 }

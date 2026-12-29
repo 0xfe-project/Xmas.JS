@@ -1,10 +1,12 @@
+#![cfg(feature = "wasm")]
+
 //! WebAssembly: the namespace, the three error classes, and compiling bytes.
 //!
 //! The engine is WNJR; what is under test is the seam. A compiled module has to
 //! be a WebAssembly.Module, bad bytes have to throw a CompileError rather than a
 //! TypeError, and validate has to answer instead of throwing.
 
-use xmas_runtime::testkit::{text_of, Harness};
+use libxmasrt::testkit::{text_of, Harness};
 
 fn eval(script: &str) -> String {
     let mut h = Harness::with_modules();

@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 fn measure(harness: &mut Harness, label: &str, body: &str, calls: u32) {
     harness.eval(body).unwrap();

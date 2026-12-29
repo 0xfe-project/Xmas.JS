@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use tachyon::engine::api::core::Value;
-use xmas_runtime::testkit::{Harness, text_of};
+use libxmasrt::testkit::{Harness, text_of};
 
 mod common;
 
@@ -749,10 +749,10 @@ fn timeout_ms_interrupts_synchronous_spin() {
         });
         "#,
     )]);
-    let r = xmas_runtime::testrun::run_file(
+    let r = libxmasrt::testrun::run_file(
         &dir.join("timeout.test.ts"),
-        &xmas_runtime::testrun::Options::default(),
-        xmas_runtime::host::Host::capture(),
+        &libxmasrt::testrun::Options::default(),
+        libxmasrt::host::Host::capture(),
     );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }

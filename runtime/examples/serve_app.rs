@@ -47,7 +47,7 @@ fn main() -> ExitCode {
     });
 
     let addr = format!("{host}:{port}");
-    let server = match xmas_runtime::entry::serve_app(&addr, workers, &entry) {
+    let server = match libxmasrt::entry::serve_app(&addr, workers, &entry) {
         Ok(server) => server,
         Err(error) => return fail(&error),
     };

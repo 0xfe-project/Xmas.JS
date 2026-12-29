@@ -31,7 +31,7 @@ fn scratch(name: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    xmas_runtime::paths::canonicalize(&dir).unwrap()
+    libxmasrt::paths::canonicalize(&dir).unwrap()
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {
@@ -431,14 +431,14 @@ console.log('started', typeof named.f);
 #[test]
 fn the_shipped_builtins_are_what_the_runtime_answers() {
     let root = scratch("shipped");
-    let names = serde_json_list(xmas_runtime::bundle::NODE_BUILTINS);
+    let names = serde_json_list(libxmasrt::bundle::NODE_BUILTINS);
     write(
         &root,
         "probe.mjs",
         &format!("const ok = [];\nfor (const n of {names}) {{ try {{ await import('node:' + n); ok.push(n); }} catch {{}} }}\nconsole.log(ok.join(','));\n"),
     );
     let shipped = run(&root, "probe.mjs");
-    assert_eq!(shipped.trim(), xmas_runtime::bundle::SHIPPED_NODE_BUILTINS.join(","));
+    assert_eq!(shipped.trim(), libxmasrt::bundle::SHIPPED_NODE_BUILTINS.join(","));
 }
 
 fn serde_json_list(names: &[&str]) -> String {

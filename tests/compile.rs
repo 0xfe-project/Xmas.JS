@@ -41,7 +41,7 @@ fn scratch(name: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    xmas_runtime::paths::canonicalize(&dir).unwrap()
+    libxmasrt::paths::canonicalize(&dir).unwrap()
 }
 
 fn write(root: &Path, rel: &str, contents: &str) {
@@ -205,17 +205,17 @@ fn a_program_runs_from_its_embedded_files_in_the_users_directory() {
 /// as xmas compile v2 wrote it.
 fn v2_exe(root: &Path, name: &str, files: &[(&str, &str)]) -> PathBuf {
     use std::io::Write;
-    let files: Vec<xmas_runtime::pack::PackFile> = files
+    let files: Vec<libxmasrt::pack::PackFile> = files
         .iter()
-        .map(|(name, data)| xmas_runtime::pack::PackFile { name: (*name).into(), data: data.as_bytes().to_vec(), executable: false })
+        .map(|(name, data)| libxmasrt::pack::PackFile { name: (*name).into(), data: data.as_bytes().to_vec(), executable: false })
         .collect();
-    let payload = xmas_runtime::pack::make_v2_payload(VERSION, "main.js", &files).unwrap();
+    let payload = libxmasrt::pack::make_v2_payload(VERSION, "main.js", &files).unwrap();
     let exe = root.join(exe_name(name));
     std::fs::copy(stub(), &exe).unwrap();
     let mut file = std::fs::OpenOptions::new().append(true).open(&exe).unwrap();
     file.write_all(&payload).unwrap();
     file.write_all(&(payload.len() as u64).to_le_bytes()).unwrap();
-    file.write_all(xmas_runtime::pack::V2_MAGIC).unwrap();
+    file.write_all(libxmasrt::pack::V2_MAGIC).unwrap();
     exe
 }
 
@@ -376,8 +376,8 @@ fn packages_left_as_imports_are_carried_and_nothing_else() {
     let stdout = run_ok(&exe, &home.root, &home, &[]);
     assert_eq!(line(&stdout, "got"), "a+x,b");
     assert_eq!(home.everything(), Vec::<String>::new());
-    let (_, payload) = xmas_runtime::pack::read_payload(&exe).unwrap().unwrap();
-    let (_, names) = xmas_runtime::pack::list_payload(&payload).unwrap();
+    let (_, payload) = libxmasrt::pack::read_payload(&exe).unwrap().unwrap();
+    let (_, names) = libxmasrt::pack::list_payload(&payload).unwrap();
     let mut carried: Vec<&str> = names
         .iter()
         .filter_map(|n| n.strip_prefix("node_modules/"))
@@ -463,7 +463,7 @@ fn fake_release(dir: &Path, tag: &str, targets: &[&str]) {
             } else {
                 (format!("{stem}.tar.gz"), tar_gz(&stem, "xmas", &fake_binary(target)))
             };
-            sums.push_str(&format!("{}  {file}\n", xmas_runtime::pack::sha256_hex(&bytes)));
+            sums.push_str(&format!("{}  {file}\n", libxmasrt::pack::sha256_hex(&bytes)));
             std::fs::write(dir.join(file), bytes).unwrap();
         }
     }
@@ -496,9 +496,9 @@ fn target_downloads_the_platforms_stub_checks_it_and_caches_it() {
         assert!(output.status.success(), "{target}: {:?}", text(&output));
         let exe = root.join(if target.contains("windows") { "main.exe" } else { "main" });
         let bytes = std::fs::read(&exe).unwrap();
-        assert_eq!(xmas_runtime::stubs::target_of(&bytes), Some(target));
-        let (_, payload) = xmas_runtime::pack::read_payload(&exe).unwrap().unwrap();
-        let (index, names) = xmas_runtime::pack::list_payload(&payload).unwrap();
+        assert_eq!(libxmasrt::stubs::target_of(&bytes), Some(target));
+        let (_, payload) = libxmasrt::pack::read_payload(&exe).unwrap().unwrap();
+        let (index, names) = libxmasrt::pack::list_payload(&payload).unwrap();
         assert_eq!(index.entry, "main.js");
         assert_eq!(names, ["main.js"]);
         std::fs::remove_file(&exe).unwrap();

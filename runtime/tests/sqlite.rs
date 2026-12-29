@@ -1,7 +1,7 @@
 //! xmas:sqlite: a synchronous SQLite interface on FrankenSQLite.
 #![cfg(feature = "sqlite")]
 
-use xmas_runtime::testkit::{Harness, text_of};
+use libxmasrt::testkit::{Harness, text_of};
 
 fn run(h: &mut Harness, body: &str) -> String {
     // Modules are evaluated as scripts here, so the module comes in through a global.

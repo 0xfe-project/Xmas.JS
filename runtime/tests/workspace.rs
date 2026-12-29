@@ -8,8 +8,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use xmas_runtime::package::commands::link_workspaces;
-use xmas_runtime::testkit::Harness;
+use libxmasrt::package::commands::link_workspaces;
+use libxmasrt::testkit::Harness;
 
 /// Run `f` with the process in `dir`: install and the resolver read paths relative to it.
 fn in_dir<T>(dir: &Path, f: impl FnOnce() -> T) -> T {

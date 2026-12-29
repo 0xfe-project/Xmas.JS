@@ -4,7 +4,7 @@
 //! runtime/src/modules/intl/cldr_data.rs. What is under test is the seam between them and the
 //! JS class: which options are accepted, which are reported back, and what a locale renders.
 
-use xmas_runtime::testkit::{Harness, text_of};
+use libxmasrt::testkit::{Harness, text_of};
 
 fn eval(script: &str) -> String {
     let mut h = Harness::with_modules();

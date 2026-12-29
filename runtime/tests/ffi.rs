@@ -5,7 +5,7 @@
 //! and the errors that must be TypeErrors instead of crashes. Without it, importing the module must
 //! say which build has it.
 
-use xmas_runtime::testkit::{Harness, text_of};
+use libxmasrt::testkit::{Harness, text_of};
 
 /// Runs `body` as the body of a function in a module that imported xmas:ffi as `ffi` (and every
 /// export by name), and returns what it returned, as text.

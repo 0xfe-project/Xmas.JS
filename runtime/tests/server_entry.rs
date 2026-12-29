@@ -52,7 +52,7 @@ fn an_entry_with_no_handler_refuses_to_start() {
     // A worker that cannot resolve a handler would answer 500 to everything, so the server does not
     // start instead of pretending it can serve.
     let path = written("app.ts", "export const nothing = 1;\n");
-    let error = xmas_runtime::entry::serve_app("127.0.0.1:0", 1, &path)
+    let error = libxmasrt::entry::serve_app("127.0.0.1:0", 1, &path)
         .err()
         .expect("an entry with no handler cannot serve");
     assert!(error.contains("no fetch handler"), "{error}");
@@ -86,7 +86,7 @@ export default {
 };
 ",
     );
-    let error = xmas_runtime::entry::serve_app("127.0.0.1:0", 1, &path)
+    let error = libxmasrt::entry::serve_app("127.0.0.1:0", 1, &path)
         .err()
         .expect("the entry throws, so it cannot serve");
     assert!(error.contains("boom at the top level"), "{error}");

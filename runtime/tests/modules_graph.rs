@@ -23,7 +23,7 @@ fn answered_at(entry: &str, files: &[(&str, &str)]) -> String {
 /// Why `app.ts` written among `files` refuses to start.
 fn refused(files: &[(&str, &str)]) -> String {
     let dir = tree(files);
-    xmas_runtime::entry::serve_app("127.0.0.1:0", 1, &dir.join("app.ts"))
+    libxmasrt::entry::serve_app("127.0.0.1:0", 1, &dir.join("app.ts"))
         .err()
         .expect("the entry cannot start")
 }

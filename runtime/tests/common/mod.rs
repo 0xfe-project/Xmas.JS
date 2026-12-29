@@ -8,11 +8,11 @@ use std::net::TcpStream;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use xmas_runtime::driver::Driver;
-use xmas_runtime::entry;
-use xmas_runtime::host::server::Server;
-use xmas_runtime::host::Host;
-use xmas_runtime::modules;
+use libxmasrt::driver::Driver;
+use libxmasrt::entry;
+use libxmasrt::host::server::Server;
+use libxmasrt::host::Host;
+use libxmasrt::modules;
 
 /// Boot a realm the way the cli will: build it on the worker thread, install the modules, and run
 /// the program as a module, which is where it calls serve() and registers the handler.
@@ -38,12 +38,12 @@ pub fn start_with(script: &'static str, workers: usize) -> Server {
 
 /// Serve a module from disk the way the cli does: every worker evaluates the entry itself.
 pub fn start_file(path: &std::path::Path) -> Server {
-    xmas_runtime::entry::serve_app("127.0.0.1:0", 1, path).expect("server starts")
+    libxmasrt::entry::serve_app("127.0.0.1:0", 1, path).expect("server starts")
 }
 
 /// A temporary file with the given name and contents.
 pub fn written(name: &str, content: &str) -> std::path::PathBuf {
-    let unique = xmas_runtime::testkit::given_file(content);
+    let unique = libxmasrt::testkit::given_file(content);
     let path = unique.with_file_name(format!(
         "xmas-entry-{}-{name}",
         unique.file_name().unwrap().to_string_lossy()

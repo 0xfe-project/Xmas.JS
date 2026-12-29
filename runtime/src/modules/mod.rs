@@ -44,6 +44,7 @@ pub mod timers;
 pub mod tty;
 pub mod url;
 pub mod util;
+#[cfg(feature = "wasm")]
 pub mod wasm;
 pub mod websocket;
 pub mod zlib;
@@ -95,6 +96,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     stream::install(driver)?;
     stream_web::install(driver)?;
     // wasm needs nothing: it is the WebAssembly namespace and the engine behind it.
+    #[cfg(feature = "wasm")]
     wasm::install(driver)?;
     // fetch needs Blob, ReadableStream and DOMException, so it comes last
     fetch::install(driver)?;

@@ -10,7 +10,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use trillium::Conn;
-use xmas_runtime::host::server::{no_upgrade, serve, Server};
+use libxmasrt::host::server::{no_upgrade, serve, Server};
 
 type Answer = Pin<Box<dyn Future<Output = Conn>>>;
 

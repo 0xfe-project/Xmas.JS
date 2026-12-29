@@ -325,7 +325,7 @@ fn anyhow_error(message: String) -> anyhow::Error {
 }
 
 /// Schemes whose modules the runtime (or the program's host) provides: never bundled.
-const BUILTIN_SCHEMES: &[&str] = &["node:", "xmas:", "bun:", "cloudflare:"];
+const BUILTIN_SCHEMES: &[&str] = &["node:", "xmas:", "bun:", "cloudflare:", "tachyon:"];
 
 /// Whether `specifier` names a module the runtime provides.
 pub fn is_builtin(specifier: &str) -> bool {

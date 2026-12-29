@@ -21,7 +21,7 @@ use oxc::ast::ast::{
 };
 use oxc::parser::Parser;
 use oxc::span::SourceType;
-use xmas_runtime::testkit::{Harness, text_of};
+use libxmasrt::testkit::{Harness, text_of};
 
 /// The ECMAScript globals: TypeScript's own `lib.esnext` declares them, so types/ does not.
 /// Temporal and Intl are among them -- lib.esnext.temporal and lib.esnext.intl describe them.
@@ -371,7 +371,7 @@ fn read_runtime() -> Runtime {
     let mut h = Harness::with_modules();
     // xmas:test is installed only in a realm that runs tests (crate::testrun), not by
     // modules::install; it is still a module the runtime defines, so it is checked too.
-    xmas_runtime::modules::testing::install(h.driver()).expect("install xmas:test");
+    libxmasrt::modules::testing::install(h.driver()).expect("install xmas:test");
     let globals = lines(&h.expect_text("Object.getOwnPropertyNames(globalThis).join('\\n')"));
     let names = h.driver().host.modules.native_names();
     let mut modules = BTreeMap::new();

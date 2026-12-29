@@ -6,7 +6,7 @@
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener};
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 const CHUNK: usize = 4096;
 const COUNT: usize = 16384;

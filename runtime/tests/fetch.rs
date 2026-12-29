@@ -5,7 +5,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread::JoinHandle;
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 /// Serve one HTTP/1.1 connection with this exact response, then close.
 fn canned(response: &'static str) -> (u16, JoinHandle<String>) {

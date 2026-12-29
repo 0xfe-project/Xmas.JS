@@ -2,10 +2,10 @@
 mod common;
 
 use common::tree;
-use xmas_runtime::host::Host;
-use xmas_runtime::testrun::{find_tests, run_file, Options};
+use libxmasrt::host::Host;
+use libxmasrt::testrun::{find_tests, run_file, Options};
 
-fn result(body: &str) -> xmas_runtime::testrun::FileResult {
+fn result(body: &str) -> libxmasrt::testrun::FileResult {
     let dir = tree(&[("a.test.ts", body)]);
     run_file(&dir.join("a.test.ts"), &Options::default(), Host::capture())
 }
@@ -250,7 +250,7 @@ fn serve_binds_its_own_port_outside_xmas_serve() {
 // case that does not settle within it fails rather than passing late.
 
 /// Run `body` as a test file with a one-second timeout, and say how long the whole file took.
-fn within_a_second(body: &str) -> (xmas_runtime::testrun::FileResult, std::time::Duration) {
+fn within_a_second(body: &str) -> (libxmasrt::testrun::FileResult, std::time::Duration) {
     let dir = tree(&[("a.test.ts", body)]);
     let options = Options { timeout_ms: 1000, ..Options::default() };
     let started = std::time::Instant::now();

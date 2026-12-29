@@ -2,7 +2,7 @@
 //!
 //! cargo run -p xmas-runtime --release --example web_stream_bench
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 const SETUP: &str = r#"
 globalThis.__bench = {};

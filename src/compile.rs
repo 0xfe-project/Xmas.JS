@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use xmas_runtime::bundle;
-use xmas_runtime::pack::{self, PackFile};
-use xmas_runtime::stubs::{self, Build};
+use libxmasrt::bundle;
+use libxmasrt::pack::{self, PackFile};
+use libxmasrt::stubs::{self, Build};
 
 use crate::{BundleFormat, BundlePackages, BundleSourcemap};
 
@@ -152,7 +152,7 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
             if !dir.join(&entry).is_file() {
                 bail!("--from {}: there is no {entry} in it", dir.display());
             }
-            (dir.clone(), entry, xmas_runtime::paths::canonicalize(dir)?)
+            (dir.clone(), entry, libxmasrt::paths::canonicalize(dir)?)
         }
         None => {
             let Some(entry) = &args.entry else {
@@ -167,7 +167,7 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
                 .unwrap_or(&output.entries[0])
                 .to_string_lossy()
                 .replace('\\', "/");
-            let project = xmas_runtime::paths::canonicalize(entry)?
+            let project = libxmasrt::paths::canonicalize(entry)?
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| cwd.clone());
@@ -212,7 +212,7 @@ pub fn run(args: CompileArgs, own_build: Option<Build>) -> anyhow::Result<()> {
         if !assets.is_dir() {
             bail!("--assets {}: not a directory", assets.display());
         }
-        let name = xmas_runtime::paths::canonicalize(assets)?
+        let name = libxmasrt::paths::canonicalize(assets)?
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "assets".into());
@@ -367,7 +367,7 @@ fn bundle_into(args: &CompileArgs, entry: &Path, dir: &Path) -> anyhow::Result<b
         external_workspace: args.external_workspace,
     };
     println!("Bundling {}...", entry.display());
-    let output = xmas_runtime::run_bundle(&options).map_err(|message| anyhow::anyhow!("{message}\nerror: the bundle failed"))?;
+    let output = libxmasrt::run_bundle(&options).map_err(|message| anyhow::anyhow!("{message}\nerror: the bundle failed"))?;
     for warning in &output.warnings {
         eprintln!("{warning}");
     }

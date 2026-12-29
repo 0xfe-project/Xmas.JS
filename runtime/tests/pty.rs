@@ -1,8 +1,8 @@
 //! xmas:pty: pseudo-terminal tests (POSIX PTY and Windows ConPTY).
 
-use xmas_runtime::host::Host;
-use xmas_runtime::host::console::Console;
-use xmas_runtime::testrun::{Options, run_file};
+use libxmasrt::host::Host;
+use libxmasrt::host::console::Console;
+use libxmasrt::testrun::{Options, run_file};
 
 mod common;
 use common::tree;

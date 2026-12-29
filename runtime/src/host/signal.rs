@@ -29,10 +29,12 @@ use tachyon::engine::api::core::{CallableRef, Context, JsString, Value};
 struct Inbox {
     id: u64,
     queue: Mutex<Vec<i32>>,
+    #[cfg_attr(not(any(all(unix, feature = "libc"), windows)), allow(dead_code))]
     wake: tokio::sync::mpsc::UnboundedSender<()>,
 }
 
 impl Inbox {
+    #[cfg_attr(not(any(all(unix, feature = "libc"), windows)), allow(dead_code))]
     fn deliver(&self, signal: i32) {
         if let Ok(mut queue) = self.queue.lock() {
             queue.push(signal);
@@ -62,6 +64,7 @@ fn lock() -> std::sync::MutexGuard<'static, Registry> {
 
 /// Hand a signal that arrived to every realm that watches it. Returns false when nobody does; the
 /// old action is back in place by then, so raising the signal again does what it would have done.
+#[cfg_attr(not(any(all(unix, feature = "libc"), windows)), allow(dead_code))]
 fn dispatch(signal: i32) -> bool {
     let registry = lock();
     match registry.watchers.get(&signal) {
@@ -223,7 +226,7 @@ pub fn table_json() -> String {
     out
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "libc"))]
 mod platform {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicI32, Ordering};
@@ -516,4 +519,22 @@ mod platform {
         unsafe { CloseHandle(handle) };
         answer
     }
+}
+
+#[cfg(not(any(all(unix, feature = "libc"), windows)))]
+mod platform {
+    pub const TABLE: &[(&str, i32)] = &[
+        ("SIGHUP", 1),
+        ("SIGINT", 2),
+        ("SIGQUIT", 3),
+        ("SIGILL", 4),
+        ("SIGABRT", 6),
+        ("SIGFPE", 8),
+        ("SIGKILL", 9),
+        ("SIGSEGV", 11),
+        ("SIGTERM", 15),
+    ];
+    pub fn install(_signal: i32) -> Result<(), String> { Ok(()) }
+    pub fn restore(_signal: i32) {}
+    pub fn send(_pid: i32, _signal: i32) -> Result<(), &'static str> { Err("ENOSYS") }
 }

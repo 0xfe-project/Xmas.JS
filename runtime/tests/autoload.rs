@@ -7,7 +7,7 @@
 
 use std::fs::create_dir_all;
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 /// A project directory of our own, so the install lands somewhere disposable.
 fn project(name: &str) -> std::path::PathBuf {

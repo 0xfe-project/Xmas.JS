@@ -339,8 +339,8 @@ fn package_imports_resolve_through_create_require() {
 // and the test file asserts the values, so a name that links but reads undefined fails too.
 
 fn tested(files: &[(&str, &str)]) {
-    use xmas_runtime::host::Host;
-    use xmas_runtime::testrun::{run_file, Options};
+    use libxmasrt::host::Host;
+    use libxmasrt::testrun::{run_file, Options};
     let dir = tree(files);
     let result = run_file(&dir.join("a.test.mjs"), &Options::default(), Host::capture());
     assert!(result.error.is_none(), "{:?}", result.error);

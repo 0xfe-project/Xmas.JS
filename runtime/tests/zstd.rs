@@ -7,7 +7,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use xmas_runtime::testkit::Harness;
+use libxmasrt::testkit::Harness;
 
 /// Compress and decompress inside one realm, through the same host function eta calls.
 fn round_trip(bytes: &[u8]) -> Vec<u8> {
