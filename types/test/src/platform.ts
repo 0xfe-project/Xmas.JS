@@ -16,7 +16,34 @@ import { setTimeout as st, clearTimeout as ct } from "node:timers";
 import { setImmediate as si } from "timers";
 import { setTimeout as sleep, setInterval as every, scheduler } from "node:timers/promises";
 import { setImmediate as nextTick } from "timers/promises";
-import cryptoDefault, { createHash, createHmac, createCipheriv, createDecipheriv, randomBytes, randomUUID, randomInt, timingSafeEqual, hash, getCiphers, webcrypto, getRandomValues, randomFillSync, subtle } from "node:crypto";
+import cryptoDefault, {
+    constants as cryptoConstants,
+    createHash,
+    createHmac,
+    createCipheriv,
+    createDecipheriv,
+    randomBytes,
+    randomUUID,
+    randomInt,
+    timingSafeEqual,
+    hash,
+    hkdfSync,
+    hkdf,
+    getCiphers,
+    KeyObject,
+    createPublicKey,
+    createPrivateKey,
+    createSecretKey,
+    generateKeyPairSync,
+    publicEncrypt,
+    privateDecrypt,
+    sign,
+    verify,
+    webcrypto,
+    getRandomValues,
+    randomFillSync,
+    subtle,
+} from "node:crypto";
 import { createHash as createHash2 } from "crypto";
 
 // ---- globals: timers
@@ -82,8 +109,40 @@ randomFillSync(new Uint8Array(8));
 webcrypto.getRandomValues(new Uint8Array(4));
 cryptoDefault.createHash("sha512");
 createHash2("sha1");
-// @ts-expect-error: only aes-256-gcm is implemented
-createCipheriv("aes-128-cbc", key, iv);
+const cbcCipher = createCipheriv("aes-128-cbc", randomBytes(16), randomBytes(16));
+cbcCipher.setAutoPadding(true);
+const cbcHex: string = cbcCipher.update("hello", "utf8", "hex") + cbcCipher.final("hex");
+const cbcDecipher = createDecipheriv("aes-128-cbc", randomBytes(16), randomBytes(16));
+const cbcPlain: string = cbcDecipher.update(cbcHex, "hex", "utf8") + cbcDecipher.final("utf8");
+const cbc256 = createCipheriv("aes-256-cbc", createSecretKey(randomBytes(32)), randomBytes(16));
+cbc256.update(new Uint8Array(4));
+const derived: ArrayBuffer = hkdfSync("sha256", "ikm", "salt", "info", 32);
+hkdf("sha256", "ikm", "salt", "info", 32, (_err, buf: ArrayBuffer) => void buf);
+const padConst: 1 = cryptoConstants.RSA_PKCS1_PADDING;
+const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const rsaPubObj: KeyObject = rsaPair.publicKey;
+const rsaPemPair = generateKeyPairSync("rsa", {
+    modulusLength: 2048,
+    publicKeyEncoding: { type: "spki", format: "pem" },
+    privateKeyEncoding: { type: "pkcs8", format: "pem" },
+});
+const rsaPubPem: string = rsaPemPair.publicKey;
+const ecPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const edPair = generateKeyPairSync("ed25519");
+const xPair = generateKeyPairSync("x25519");
+const pubFromPem: KeyObject = createPublicKey(rsaPubPem);
+const privFromPem: KeyObject = createPrivateKey(rsaPemPair.privateKey);
+const encrypted: Buffer = publicEncrypt({ key: rsaPubObj, padding: cryptoConstants.RSA_PKCS1_PADDING }, Buffer.from("hi"));
+const decrypted: Buffer = privateDecrypt({ key: rsaPair.privateKey, padding: cryptoConstants.RSA_PKCS1_PADDING }, encrypted);
+const rsaSig: Buffer = sign("sha256", Buffer.from("hi"), { key: privFromPem, padding: cryptoConstants.RSA_PKCS1_PSS_PADDING, saltLength: cryptoConstants.RSA_PSS_SALTLEN_DIGEST });
+const rsaOk: boolean = verify("sha256", Buffer.from("hi"), { key: pubFromPem, padding: cryptoConstants.RSA_PKCS1_PSS_PADDING, saltLength: cryptoConstants.RSA_PSS_SALTLEN_AUTO }, rsaSig);
+const ecSig: Buffer = sign("sha256", Buffer.from("hi"), { key: ecPair.privateKey, dsaEncoding: "ieee-p1363" });
+const ecOk: boolean = verify("sha256", Buffer.from("hi"), { key: ecPair.publicKey, dsaEncoding: "ieee-p1363" }, ecSig);
+const edSig: Buffer = sign(null, Buffer.from("hi"), edPair.privateKey);
+const edOk: boolean = verify(null, Buffer.from("hi"), edPair.publicKey, edSig);
+void [cbcPlain, derived, padConst, xPair, decrypted, rsaOk, ecOk, edOk];
+// @ts-expect-error: chacha20-poly1305 is not implemented
+createCipheriv("chacha20-poly1305", key, iv);
 const sha: Promise<ArrayBuffer> = webcrypto.subtle.digest("SHA-256", new Uint8Array(3));
 const sameSubtle: boolean = subtle === crypto.subtle;
 // globals
