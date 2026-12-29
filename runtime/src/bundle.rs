@@ -117,7 +117,7 @@ pub const NODE_BUILTINS: &[&str] = &[
 /// runtime actually answers.
 pub const SHIPPED_NODE_BUILTINS: &[&str] = &[
     "assert", "assert/strict", "async_hooks", "buffer", "child_process", "console", "crypto",
-    "diagnostics_channel", "dns", "dns/promises", "events", "fs", "fs/promises", "http", "https", "module",
+    "diagnostics_channel", "dns", "dns/promises", "events", "fs", "fs/promises", "http", "http2", "https", "module",
     "net", "os", "path", "path/posix", "path/win32", "perf_hooks", "process", "querystring", "readline",
     "readline/promises", "stream", "stream/promises", "stream/web", "string_decoder", "timers",
     "timers/promises", "tls", "tty", "url", "util", "util/types", "worker_threads", "zlib",
@@ -129,9 +129,9 @@ pub const SHIPPED_PREFIX_ONLY_NODE_BUILTINS: &[&str] = &[
     "sqlite",
 ];
 
-/// A node module the runtime does not ship, by the name it was asked for: `node:http2`, `http2`,
-/// or `node:sqlite` when compiled without the `sqlite` feature. `None` for one it ships, and for
-/// anything that is not a node module.
+/// A node module the runtime does not ship, by the name it was asked for: `node:vm`, `vm`,
+/// `node:inspector`, or `node:sqlite` when compiled without the `sqlite` feature. `None` for one
+/// it ships, and for anything that is not a node module.
 pub fn missing_node_builtin(specifier: &str) -> Option<&str> {
     match specifier.strip_prefix("node:") {
         Some(name) => {
@@ -151,13 +151,13 @@ const MISSING_PREFIX: &str = "\0xmas-missing-builtin:";
 
 /// Stands in for a node module this runtime does not ship.
 ///
-/// Left an import, `node:http2` would be linked when the bundle starts, and in a single file every
-/// import is at the top: a module the program only reaches through `import()` -- an HTTP/2 client
+/// Left an import, `node:vm` would be linked when the bundle starts, and in a single file every
+/// import is at the top: a module the program only reaches through `import()` -- an optional module
 /// some SDK loads on demand -- would stop the whole program before its first line, where running
 /// the sources only fails if that path is taken. So the module is a CommonJS file inside the bundle
 /// whose evaluation throws the error the runtime would have thrown, `ERR_UNKNOWN_BUILTIN_MODULE`:
 /// rolldown evaluates it where the importing module is first evaluated (lazily, for a module behind
-/// an `import()`, so that `import()` rejects), and a `try { require('node:http2') } catch {}` still
+/// an `import()`, so that `import()` rejects), and a `try { require('node:vm') } catch {}` still
 /// lands in its `catch`.
 #[derive(Debug)]
 struct MissingBuiltins;

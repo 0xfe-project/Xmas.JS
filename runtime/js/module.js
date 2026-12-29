@@ -1,7 +1,7 @@
 (function () {
   // node:module. createRequire gives a function that serves the names the runtime ships, and the
   // files the compiler saw it asked for by literal (see `load` below).
-  const builtinModules = ['assert', 'buffer', 'child_process', 'crypto', 'diagnostics_channel', 'events', 'fs', 'fs/promises', 'os', 'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'stream', 'stream/web', 'string_decoder', 'timers', 'timers/promises', 'tty', 'url', 'util', 'v8', 'zlib'];
+  const builtinModules = ['assert', 'buffer', 'child_process', 'crypto', 'diagnostics_channel', 'events', 'fs', 'fs/promises', 'http2', 'os', 'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'stream', 'stream/web', 'string_decoder', 'timers', 'timers/promises', 'tty', 'url', 'util', 'v8', 'zlib'];
   // Prefix-only builtins (matching Node 24: `node:sqlite` is never exposed as bare `sqlite`).
   const prefixOnlyShips = {
     'node:sqlite': () => globalThis.__node_sqlite_module,
@@ -26,6 +26,7 @@
     'events': () => globalThis.__events_module,
     'fs': () => globalThis.fs,
     'fs/promises': () => globalThis.__fs_promises,
+    'http2': () => globalThis.__http2_module,
     'os': () => globalThis.os,
     'path': () => globalThis.path,
     'path/posix': () => globalThis.path && globalThis.path.posix,

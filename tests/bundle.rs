@@ -408,14 +408,14 @@ fn an_external_cjs_package_loads_through_rolldowns_require() {
 #[test]
 fn what_the_runtime_lacks_fails_where_the_sources_would() {
     let root = scratch("missing");
-    write(&root, "h2.ts", "import http2 from 'node:http2';\nexport const connect = () => http2.connect('x');\n");
+    write(&root, "vm.ts", "import vm from 'node:vm';\nexport const run = () => vm.runInNewContext('1');\n");
     write(&root, "named.ts", "import { notAFunctionFsHas } from 'node:fs';\nexport const f = notAFunctionFsHas;\n");
     write(
         &root,
         "main.ts",
-        r#"try { require('http2'); } catch (e) { console.log('require', e.code); }
-try { require('node:http2').connect; } catch (e) { console.log('require again', e.code); }
-try { await import('./h2.ts'); } catch (e) { console.log('import', e.code); }
+        r#"try { require('vm'); } catch (e) { console.log('require', e.code); }
+try { require('node:vm').runInNewContext; } catch (e) { console.log('require again', e.code); }
+try { await import('./vm.ts'); } catch (e) { console.log('import', e.code); }
 const named = await import('./named.ts');
 console.log('started', typeof named.f);
 "#,
