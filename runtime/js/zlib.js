@@ -70,6 +70,12 @@
       error.code = 'ERR_BUFFER_TOO_LARGE';
       return error;
     }
+    if (text.startsWith('Z_BUF_ERROR: ')) {
+      const error = new Error(text.slice('Z_BUF_ERROR: '.length));
+      error.errno = constants.Z_BUF_ERROR;
+      error.code = 'Z_BUF_ERROR';
+      return error;
+    }
     const error = new Error(text);
     error.errno = constants.Z_DATA_ERROR;
     error.code = 'Z_DATA_ERROR';
@@ -151,6 +157,88 @@
     module[name + 'Sync'] = zstdSync(compress);
   }
   
+  // Incremental streaming Transforms backed by per-Driver Rust codec handles.
+  const createStream = (kind) => (options) => {
+    const { Transform } = globalThis.__stream_module;
+    const opts = options || {};
+    const level = levelOf(opts);
+    const limit = limitOf(opts);
+    const hwm =
+      opts.highWaterMark !== undefined
+        ? Number(opts.highWaterMark)
+        : opts.chunkSize !== undefined
+          ? Number(opts.chunkSize)
+          : undefined;
+    let id = __zlib_stream_new(kind, level, limit);
+    const closeHandle = () => {
+      if (id !== 0) {
+        const current = id;
+        id = 0;
+        __zlib_stream_close(current);
+      }
+    };
+    const transformOptions = {
+      transform(chunk, encoding, done) {
+        if (id === 0) {
+          done();
+          return;
+        }
+        const input =
+          typeof chunk === 'string'
+            ? Buffer.from(chunk, encoding && encoding !== 'buffer' ? encoding : 'utf8')
+            : chunk;
+        if (input.byteLength === 0) {
+          done();
+          return;
+        }
+        try {
+          const out = __zlib_stream_write(id, input);
+          if (out && out.byteLength > 0) this.push(Buffer.from(out));
+          done();
+        } catch (thrown) {
+          id = 0;
+          done(convert(thrown));
+        }
+      },
+      flush(done) {
+        if (id === 0) {
+          done();
+          return;
+        }
+        const current = id;
+        id = 0;
+        try {
+          const out = __zlib_stream_flush(current);
+          if (out && out.byteLength > 0) this.push(Buffer.from(out));
+          done();
+        } catch (thrown) {
+          done(convert(thrown));
+        }
+      },
+      destroy(err, cb) {
+        closeHandle();
+        cb(err);
+      },
+    };
+    if (hwm > 0) transformOptions.highWaterMark = hwm;
+    const stream = new Transform(transformOptions);
+    stream.close = (cb) => {
+      closeHandle();
+      if (typeof cb === 'function') cb();
+    };
+    return stream;
+  };
+
+  module.createGzip = createStream('gzip');
+  module.createGunzip = createStream('gunzip');
+  module.createDeflate = createStream('deflate');
+  module.createInflate = createStream('inflate');
+  module.createDeflateRaw = createStream('deflateRaw');
+  module.createInflateRaw = createStream('inflateRaw');
+  module.createUnzip = createStream('unzip');
+  module.createBrotliCompress = createStream('brotliCompress');
+  module.createBrotliDecompress = createStream('brotliDecompress');
+
   // createZstdDecompress: stream Transform for pipeline-based decompression.
   // Uses node:stream's Transform and calls __zstd_run on accumulated chunks.
   const createZstdDecompress = (options) => {
