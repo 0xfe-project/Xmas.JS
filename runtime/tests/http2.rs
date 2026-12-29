@@ -521,13 +521,31 @@ function doReq(session, headers, options, body) {{
 
 function tryConnect(url, opts) {{
   return new Promise((resolve) => {{
+    let settled = false;
+    let reqOk = false;
+    const done = (res) => {{
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    }};
     const sess = http2.connect(url, opts);
-    sess.once("connect", (s) => {{
+    sess.once("connect", async (s) => {{
       const alpn = s.alpnProtocol;
-      s.close(() => resolve({{ ok: true, alpn }}));
+      try {{
+        const res = await doReq(s, {{ ":method": "HEAD", ":path": "/head" }});
+        if (res.status !== 204) throw new Error("unexpected status " + res.status);
+        reqOk = true;
+        s.close(() => done({{ ok: true, alpn }}));
+      }} catch (err) {{
+        s.destroy();
+        done({{ ok: false, error: String(err.message || err) }});
+      }}
     }});
-    sess.once("error", (err) => {{
-      resolve({{ ok: false, error: String(err.message || err) }});
+    sess.on("error", (err) => {{
+      done({{ ok: false, error: String(err.message || err) }});
+    }});
+    sess.once("close", () => {{
+      if (!reqOk) done({{ ok: false, error: "closed before response" }});
     }});
   }});
 }}
