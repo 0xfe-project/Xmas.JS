@@ -1,15 +1,15 @@
 <div align="center">
 
-[./Xmas.JS.svg]
+![XMASJS LOGO](./Xmas.JS.svg)
 > **The logo does not represent any religious affiliation.**
 
 # Xmas.JS
 
 **A JavaScript & TypeScript runtime and linkerless native AOT toolchain in pure Rust — powered by [Tachyon](https://github.com/0xfe-project/tachyon) and Tokio.**
 
-[[https://img.shields.io/badge/License-Apache%202.0%20OR%20GPL%203.0-blue.svg]](#license)
-[[https://img.shields.io/badge/WinterTC-compatible-green.svg]](https://wintertc.org/)
-[[https://img.shields.io/badge/build-100%25%20RUST-orange.svg]](#how-it-stays-small)
+[![License: Apache-2.0 OR GPL-3.0](https://img.shields.io/badge/License-Apache%202.0%20OR%20GPL%203.0-blue.svg)](#license)
+[![WinterTC](https://img.shields.io/badge/WinterTC-compatible-green.svg)](https://wintertc.org/)
+[![Pure Rust](https://img.shields.io/badge/build-100%25%20RUST-orange.svg)](#how-it-stays-small)
 
 </div>
 
