@@ -408,14 +408,14 @@ fn an_external_cjs_package_loads_through_rolldowns_require() {
 #[test]
 fn what_the_runtime_lacks_fails_where_the_sources_would() {
     let root = scratch("missing");
-    write(&root, "h2.ts", "import http2 from 'node:http2';\nexport const connect = () => http2.connect('x');\n");
+    write(&root, "vm.ts", "import vm from 'node:vm';\nexport const run = () => vm.runInNewContext('1');\n");
     write(&root, "named.ts", "import { notAFunctionFsHas } from 'node:fs';\nexport const f = notAFunctionFsHas;\n");
     write(
         &root,
         "main.ts",
-        r#"try { require('http2'); } catch (e) { console.log('require', e.code); }
-try { require('node:http2').connect; } catch (e) { console.log('require again', e.code); }
-try { await import('./h2.ts'); } catch (e) { console.log('import', e.code); }
+        r#"try { require('vm'); } catch (e) { console.log('require', e.code); }
+try { require('node:vm').runInNewContext; } catch (e) { console.log('require again', e.code); }
+try { await import('./vm.ts'); } catch (e) { console.log('import', e.code); }
 const named = await import('./named.ts');
 console.log('started', typeof named.f);
 "#,
@@ -435,10 +435,47 @@ fn the_shipped_builtins_are_what_the_runtime_answers() {
     write(
         &root,
         "probe.mjs",
-        &format!("const ok = [];\nfor (const n of {names}) {{ try {{ await import('node:' + n); ok.push(n); }} catch {{}} }}\nconsole.log(ok.join(','));\n"),
+        &format!(
+            "const ok = [];\nfor (const n of {names}) {{ try {{ await import('node:' + n); ok.push(n); }} catch {{}} }}\nconsole.log(ok.join(','));\n"
+        ),
     );
     let shipped = run(&root, "probe.mjs");
     assert_eq!(shipped.trim(), libxmasrt::bundle::SHIPPED_NODE_BUILTINS.join(","));
+
+    // Prefix-only builtins are importable only with the `node:` prefix.
+    write(
+        &root,
+        "prefix.mjs",
+        "const prefixed = [];\nfor (const n of ['sqlite']) { try { await import('node:' + n); prefixed.push(n); } catch {} }\nlet bare = false;\ntry { await import('sqlite'); bare = true; } catch {}\nconsole.log(prefixed.join(',') + '|' + bare);\n",
+    );
+    let prefix_out = run(&root, "prefix.mjs");
+    assert_eq!(
+        prefix_out.trim(),
+        format!("{}|false", libxmasrt::bundle::SHIPPED_PREFIX_ONLY_NODE_BUILTINS.join(","))
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn node_sqlite_stays_external_in_bundle_and_runs() {
+    let root = scratch("node-sqlite");
+    write(
+        &root,
+        "main.ts",
+        r#"import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(":memory:");
+try {
+  const row = db.prepare("SELECT 42 AS answer").get() as { answer: number };
+  console.log(row.answer);
+} finally {
+  db.close();
+}
+"#,
+    );
+    bundle(&root, &["main.ts"]);
+    let code = read(&root, "dist/main.js");
+    assert!(imports(&code, "node:sqlite"), "{code}");
+    assert_eq!(run(&root, "dist/main.js"), "42\n");
 }
 
 fn serde_json_list(names: &[&str]) -> String {

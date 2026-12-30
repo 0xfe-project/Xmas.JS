@@ -13,13 +13,21 @@
 //! - Compression runs on Tokio's blocking pool, so a large gzip does not stall
 //!   the realm; LLRT ran it inline on the JS thread.
 
-use std::io::{Cursor, Read};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::{self, Cursor, Read, Write};
+use std::rc::Rc;
 
 use flate2::Compression;
 use flate2::read::{
     DeflateDecoder, DeflateEncoder, GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder,
 };
-use tachyon::engine::api::core::{Scope, Value};
+use flate2::write::{
+    DeflateDecoder as WriteDeflateDecoder, DeflateEncoder as WriteDeflateEncoder,
+    GzDecoder as WriteGzDecoder, GzEncoder as WriteGzEncoder, ZlibDecoder as WriteZlibDecoder,
+    ZlibEncoder as WriteZlibEncoder,
+};
+use tachyon::engine::api::core::{RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 use crate::host::pending::{self, Pending};
@@ -97,21 +105,22 @@ fn run(kind: Kind, src: &[u8], level: Option<u32>, max: Option<usize>) -> Result
     // flate2 and brotli have different ideas of a default level, so an absent
     // level is passed through as absent.
     let level = level.unwrap_or(Compression::default().level());
+    let flate_level = level.min(9);
     let quality = level.min(BROTLI_DEFAULT_QUALITY);
     let input = || Cursor::new(src);
     match kind {
         Kind::Deflate => collect(
-            ZlibEncoder::new(input(), Compression::new(level)),
+            ZlibEncoder::new(input(), Compression::new(flate_level)),
             capacity,
             max,
         ),
         Kind::DeflateRaw => collect(
-            DeflateEncoder::new(input(), Compression::new(level)),
+            DeflateEncoder::new(input(), Compression::new(flate_level)),
             capacity,
             max,
         ),
         Kind::Gzip => collect(
-            GzEncoder::new(input(), Compression::new(level)),
+            GzEncoder::new(input(), Compression::new(flate_level)),
             capacity,
             max,
         ),
@@ -148,6 +157,406 @@ fn limit_of(max: f64) -> Option<usize> {
     }
     Some(max as usize)
 }
+
+/// Output sink for incremental streaming codecs. Every write checks
+/// `maxOutputLength` immediately instead of buffering the whole stream first.
+struct LimitedSink {
+    buf: Vec<u8>,
+    written: usize,
+    limit: Option<usize>,
+    overflow_error: Option<String>,
+}
+
+impl LimitedSink {
+    fn new(limit: Option<usize>) -> Self {
+        Self {
+            buf: Vec::new(),
+            written: 0,
+            limit,
+            overflow_error: None,
+        }
+    }
+
+    fn drain(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.buf)
+    }
+
+    fn finish_output(self) -> Result<Vec<u8>, String> {
+        if let Some(error) = self.overflow_error {
+            Err(error)
+        } else {
+            Ok(self.buf)
+        }
+    }
+}
+
+impl Write for LimitedSink {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if let Some(limit) = self.limit
+            && self.written.saturating_add(data.len()) > limit
+        {
+            let message = format!("RangeError: Cannot create a Buffer larger than {limit} bytes");
+            self.overflow_error = Some(message.clone());
+            return Err(io::Error::other(message));
+        }
+        self.buf.extend_from_slice(data);
+        self.written += data.len();
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn format_stream_error(error: io::Error, sink: &LimitedSink) -> String {
+    if let Some(overflow) = &sink.overflow_error {
+        return overflow.clone();
+    }
+    let message = error.to_string();
+    if message.starts_with("RangeError: ") {
+        return message;
+    }
+    if error.kind() == io::ErrorKind::UnexpectedEof {
+        return "Z_BUF_ERROR: unexpected end of file".to_string();
+    }
+    message
+}
+
+/// Write input chunks to a decoder until all bytes are consumed or the decoder
+/// reports `Ok(0)` (stream end), matching Node's handling of trailing bytes on
+/// inflate / inflateRaw / brotliDecompress.
+fn write_until_done<W: Write>(writer: &mut W, mut buf: &[u8]) -> io::Result<()> {
+    while !buf.is_empty() {
+        let written = writer.write(buf)?;
+        if written == 0 {
+            break;
+        }
+        buf = &buf[written..];
+    }
+    Ok(())
+}
+
+struct GunzipStream {
+    decoder: Option<WriteGzDecoder<LimitedSink>>,
+    magic_len: usize,
+}
+
+impl GunzipStream {
+    fn new(limit: Option<usize>) -> Self {
+        Self {
+            decoder: Some(WriteGzDecoder::new(LimitedSink::new(limit))),
+            magic_len: 0,
+        }
+    }
+
+    fn write(&mut self, mut chunk: &[u8]) -> Result<Vec<u8>, String> {
+        while !chunk.is_empty() {
+            if self.magic_len < 2 {
+                let expected = [0x1fu8, 0x8b];
+                for &byte in chunk {
+                    if self.magic_len >= 2 {
+                        break;
+                    }
+                    if byte != expected[self.magic_len] {
+                        return Err("invalid gzip header".to_string());
+                    }
+                    self.magic_len += 1;
+                }
+            }
+            let decoder = self.decoder.as_mut().expect("gunzip decoder active");
+            let written = match decoder.write(chunk) {
+                Ok(n) => n,
+                Err(error) => return Err(format_stream_error(error, decoder.get_ref())),
+            };
+            if written == 0 {
+                // Current gzip member ended; verify its CRC/ISIZE, preserve the
+                // shared LimitedSink (so maxOutputLength spans all members), and
+                // start a fresh decoder that validates magic bytes for the next.
+                let mut prev = self.decoder.take().expect("gunzip decoder active");
+                if let Err(error) = prev.try_finish() {
+                    return Err(format_stream_error(error, prev.get_ref()));
+                }
+                let sink = prev.finish().map_err(|error| error.to_string())?;
+                self.decoder = Some(WriteGzDecoder::new(sink));
+                self.magic_len = 0;
+                continue;
+            }
+            chunk = &chunk[written..];
+        }
+        let decoder = self.decoder.as_mut().expect("gunzip decoder active");
+        // Flush after header completion so flate2::zio::Writer drains decoded
+        // bytes out of its internal 32 KiB buffer immediately on every write.
+        if decoder.header().is_some()
+            && let Err(error) = decoder.flush()
+        {
+            return Err(format_stream_error(error, decoder.get_ref()));
+        }
+        Ok(decoder.get_mut().drain())
+    }
+
+    fn finish(mut self) -> Result<Vec<u8>, String> {
+        let mut decoder = self.decoder.take().expect("gunzip decoder active");
+        if let Err(error) = decoder.try_finish() {
+            return Err(format_stream_error(error, decoder.get_ref()));
+        }
+        let sink = decoder.finish().map_err(|error| error.to_string())?;
+        sink.finish_output()
+    }
+}
+
+enum UnzipStream {
+    Detecting {
+        buf: [u8; 2],
+        len: usize,
+        limit: Option<usize>,
+    },
+    Gzip(Box<GunzipStream>),
+    Zlib(Box<WriteZlibDecoder<LimitedSink>>),
+}
+
+impl UnzipStream {
+    fn new(limit: Option<usize>) -> Self {
+        Self::Detecting {
+            buf: [0; 2],
+            len: 0,
+            limit,
+        }
+    }
+
+    fn write(&mut self, chunk: &[u8]) -> Result<Vec<u8>, String> {
+        let mut rest = chunk;
+        if let Self::Detecting { buf, len, limit } = self {
+            let take = (2 - *len).min(rest.len());
+            buf[*len..*len + take].copy_from_slice(&rest[..take]);
+            *len += take;
+            rest = &rest[take..];
+            if *len < 2 {
+                return Ok(Vec::new());
+            }
+            let header = *buf;
+            let limit = *limit;
+            if header == [0x1f, 0x8b] {
+                let mut gzip = Box::new(GunzipStream::new(limit));
+                let mut out = gzip.write(&header)?;
+                if !rest.is_empty() {
+                    out.extend_from_slice(&gzip.write(rest)?);
+                }
+                *self = Self::Gzip(gzip);
+                return Ok(out);
+            }
+            let mut zlib = Box::new(WriteZlibDecoder::new(LimitedSink::new(limit)));
+            if let Err(error) = write_until_done(&mut *zlib, &header) {
+                return Err(format_stream_error(error, zlib.get_ref()));
+            }
+            if !rest.is_empty()
+                && let Err(error) = write_until_done(&mut *zlib, rest)
+            {
+                return Err(format_stream_error(error, zlib.get_ref()));
+            }
+            if let Err(error) = zlib.flush() {
+                return Err(format_stream_error(error, zlib.get_ref()));
+            }
+            let out = zlib.get_mut().drain();
+            *self = Self::Zlib(zlib);
+            return Ok(out);
+        }
+
+        match self {
+            Self::Gzip(gzip) => gzip.write(rest),
+            Self::Zlib(zlib) => {
+                if let Err(error) = write_until_done(&mut **zlib, rest) {
+                    return Err(format_stream_error(error, zlib.get_ref()));
+                }
+                if let Err(error) = zlib.flush() {
+                    return Err(format_stream_error(error, zlib.get_ref()));
+                }
+                Ok(zlib.get_mut().drain())
+            }
+            Self::Detecting { .. } => unreachable!(),
+        }
+    }
+
+    fn finish(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Detecting { .. } => Err("Z_BUF_ERROR: unexpected end of file".to_string()),
+            Self::Gzip(gzip) => gzip.finish(),
+            Self::Zlib(mut zlib) => {
+                if let Err(error) = zlib.try_finish() {
+                    return Err(format_stream_error(error, zlib.get_ref()));
+                }
+                let sink = zlib.finish().map_err(|error| error.to_string())?;
+                sink.finish_output()
+            }
+        }
+    }
+}
+
+enum StreamCodec {
+    Gzip(Box<WriteGzEncoder<LimitedSink>>),
+    Gunzip(Box<GunzipStream>),
+    Deflate(Box<WriteZlibEncoder<LimitedSink>>),
+    Inflate(Box<WriteZlibDecoder<LimitedSink>>),
+    DeflateRaw(Box<WriteDeflateEncoder<LimitedSink>>),
+    InflateRaw(Box<WriteDeflateDecoder<LimitedSink>>),
+    Unzip(UnzipStream),
+    BrotliCompress(Box<brotli::CompressorWriter<LimitedSink>>),
+    BrotliDecompress(Box<brotli::DecompressorWriter<LimitedSink>>),
+}
+
+impl StreamCodec {
+    fn new(kind: &str, level: Option<u32>, max: Option<usize>) -> Result<Self, String> {
+        let level = level.unwrap_or(Compression::default().level());
+        let flate_level = level.min(9);
+        let quality = level.min(BROTLI_DEFAULT_QUALITY);
+        let codec = match kind {
+            "gzip" => Self::Gzip(Box::new(WriteGzEncoder::new(
+                LimitedSink::new(max),
+                Compression::new(flate_level),
+            ))),
+            "gunzip" => Self::Gunzip(Box::new(GunzipStream::new(max))),
+            "deflate" => Self::Deflate(Box::new(WriteZlibEncoder::new(
+                LimitedSink::new(max),
+                Compression::new(flate_level),
+            ))),
+            "inflate" => Self::Inflate(Box::new(WriteZlibDecoder::new(LimitedSink::new(max)))),
+            "deflateRaw" => Self::DeflateRaw(Box::new(WriteDeflateEncoder::new(
+                LimitedSink::new(max),
+                Compression::new(flate_level),
+            ))),
+            "inflateRaw" => {
+                Self::InflateRaw(Box::new(WriteDeflateDecoder::new(LimitedSink::new(max))))
+            }
+            "unzip" => Self::Unzip(UnzipStream::new(max)),
+            "brotliCompress" => Self::BrotliCompress(Box::new(brotli::CompressorWriter::new(
+                LimitedSink::new(max),
+                BROTLI_BUFFER,
+                quality,
+                BROTLI_WINDOW as u32,
+            ))),
+            "brotliDecompress" => Self::BrotliDecompress(Box::new(
+                brotli::DecompressorWriter::new(LimitedSink::new(max), BROTLI_BUFFER),
+            )),
+            _ => return Err(format!("Unknown compression stream: {kind}")),
+        };
+        Ok(codec)
+    }
+
+    fn write(&mut self, chunk: &[u8]) -> Result<Vec<u8>, String> {
+        if chunk.is_empty() {
+            return Ok(Vec::new());
+        }
+        match self {
+            Self::Gzip(enc) => {
+                if let Err(error) = enc.write_all(chunk) {
+                    return Err(format_stream_error(error, enc.get_ref()));
+                }
+                Ok(enc.get_mut().drain())
+            }
+            Self::Gunzip(dec) => dec.write(chunk),
+            Self::Deflate(enc) => {
+                if let Err(error) = enc.write_all(chunk) {
+                    return Err(format_stream_error(error, enc.get_ref()));
+                }
+                Ok(enc.get_mut().drain())
+            }
+            Self::Inflate(dec) => {
+                if let Err(error) = write_until_done(&mut **dec, chunk) {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                if let Err(error) = dec.flush() {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                Ok(dec.get_mut().drain())
+            }
+            Self::DeflateRaw(enc) => {
+                if let Err(error) = enc.write_all(chunk) {
+                    return Err(format_stream_error(error, enc.get_ref()));
+                }
+                Ok(enc.get_mut().drain())
+            }
+            Self::InflateRaw(dec) => {
+                if let Err(error) = write_until_done(&mut **dec, chunk) {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                if let Err(error) = dec.flush() {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                Ok(dec.get_mut().drain())
+            }
+            Self::Unzip(dec) => dec.write(chunk),
+            Self::BrotliCompress(enc) => {
+                if let Err(error) = enc.write_all(chunk) {
+                    return Err(format_stream_error(error, enc.get_ref()));
+                }
+                Ok(enc.get_mut().drain())
+            }
+            Self::BrotliDecompress(dec) => {
+                if let Err(error) = write_until_done(&mut **dec, chunk) {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                Ok(dec.get_mut().drain())
+            }
+        }
+    }
+
+    fn finish(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Gzip(mut enc) => {
+                if let Err(error) = enc.try_finish() {
+                    return Err(format_stream_error(error, enc.get_ref()));
+                }
+                let sink = enc.finish().map_err(|error| error.to_string())?;
+                sink.finish_output()
+            }
+            Self::Gunzip(dec) => dec.finish(),
+            Self::Deflate(mut enc) => {
+                if let Err(error) = enc.try_finish() {
+                    return Err(format_stream_error(error, enc.get_ref()));
+                }
+                let sink = enc.finish().map_err(|error| error.to_string())?;
+                sink.finish_output()
+            }
+            Self::Inflate(mut dec) => {
+                if let Err(error) = dec.try_finish() {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                let sink = dec.finish().map_err(|error| error.to_string())?;
+                sink.finish_output()
+            }
+            Self::DeflateRaw(mut enc) => {
+                if let Err(error) = enc.try_finish() {
+                    return Err(format_stream_error(error, enc.get_ref()));
+                }
+                let sink = enc.finish().map_err(|error| error.to_string())?;
+                sink.finish_output()
+            }
+            Self::InflateRaw(mut dec) => {
+                if let Err(error) = dec.try_finish() {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                let sink = dec.finish().map_err(|error| error.to_string())?;
+                sink.finish_output()
+            }
+            Self::Unzip(dec) => dec.finish(),
+            Self::BrotliCompress(enc) => {
+                let sink = enc.into_inner();
+                sink.finish_output()
+            }
+            Self::BrotliDecompress(mut dec) => {
+                if let Err(error) = dec.close() {
+                    return Err(format_stream_error(error, dec.get_ref()));
+                }
+                let sink = match dec.into_inner() {
+                    Ok(sink) | Err(sink) => sink,
+                };
+                sink.finish_output()
+            }
+        }
+    }
+}
+
+type StreamTable = Rc<RefCell<(u32, HashMap<u32, StreamCodec>)>>;
 
 /// CRC-32 with the zlib polynomial, for zlib.crc32. The table is built at
 /// compile time; the bit-at-a-time version cost 301 us per 45 KiB, this one
@@ -186,6 +595,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .global_object()
         .map_err(|error| format!("global: {error}"))?;
     let pending: Pending = driver.host.pending.clone();
+    let streams: StreamTable = Rc::new(RefCell::new((0, HashMap::new())));
 
     {
         driver
@@ -255,6 +665,100 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__crc32: {error}"))?;
     }
 
+    {
+        let streams = Rc::clone(&streams);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__zlib_stream_new",
+                3,
+                move |scope: &mut Scope<'_>, kind: String, level: f64, max: f64| {
+                    let codec = match StreamCodec::new(&kind, level_of(level), limit_of(max)) {
+                        Ok(codec) => codec,
+                        Err(message) => return Err(super::throw(scope, &message)),
+                    };
+                    let mut table = streams.borrow_mut();
+                    let id = loop {
+                        table.0 = table.0.wrapping_add(1);
+                        if table.0 != 0 && !table.1.contains_key(&table.0) {
+                            break table.0;
+                        }
+                    };
+                    table.1.insert(id, codec);
+                    Ok(Value::Float(f64::from(id)))
+                },
+            )
+            .map_err(|error| format!("__zlib_stream_new: {error}"))?;
+    }
+
+    {
+        let streams = Rc::clone(&streams);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__zlib_stream_write",
+                2,
+                move |scope: &mut Scope<'_>, id: f64, chunk: Value| {
+                    let id = id as u32;
+                    let outcome = {
+                        let mut table = streams.borrow_mut();
+                        let Some(codec) = table.1.get_mut(&id) else {
+                            return Err(super::throw(scope, "zlib stream is closed"));
+                        };
+                        bytes::with_bytes(scope, &chunk, |raw| codec.write(raw))?
+                    };
+                    match outcome {
+                        Ok(out) => bytes::give(scope, &out),
+                        Err(message) => {
+                            streams.borrow_mut().1.remove(&id);
+                            Err(super::throw(scope, &message))
+                        }
+                    }
+                },
+            )
+            .map_err(|error| format!("__zlib_stream_write: {error}"))?;
+    }
+
+    {
+        let streams = Rc::clone(&streams);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__zlib_stream_flush",
+                1,
+                move |scope: &mut Scope<'_>, id: f64| {
+                    let codec = streams.borrow_mut().1.remove(&(id as u32));
+                    let Some(codec) = codec else {
+                        return Err(super::throw(scope, "zlib stream is closed"));
+                    };
+                    match codec.finish() {
+                        Ok(out) => bytes::give(scope, &out),
+                        Err(message) => Err(super::throw(scope, &message)),
+                    }
+                },
+            )
+            .map_err(|error| format!("__zlib_stream_flush: {error}"))?;
+    }
+
+    {
+        let streams = Rc::clone(&streams);
+        driver
+            .context()
+            .define_function(
+                &global,
+                "__zlib_stream_close",
+                1,
+                move |_scope: &mut Scope<'_>, id: f64| {
+                    streams.borrow_mut().1.remove(&(id as u32));
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
+            .map_err(|error| format!("__zlib_stream_close: {error}"))?;
+    }
+
     driver
         .context()
         .eval(PRELUDE)
@@ -287,6 +791,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         "zstdCompressSync",
         "zstdDecompress",
         "zstdDecompressSync",
+        "createGzip",
+        "createGunzip",
+        "createDeflate",
+        "createInflate",
+        "createDeflateRaw",
+        "createInflateRaw",
+        "createUnzip",
+        "createBrotliCompress",
+        "createBrotliDecompress",
         "createZstdDecompress",
         "default",
     ];

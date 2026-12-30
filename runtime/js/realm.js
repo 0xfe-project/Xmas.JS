@@ -442,6 +442,12 @@
         typeof settings.timeoutMs === 'number' && Number.isFinite(settings.timeoutMs) && settings.timeoutMs > 0
           ? Math.floor(settings.timeoutMs)
           : 0;
+      const turnTimeoutMs =
+        typeof settings.turnTimeoutMs === 'number' &&
+        Number.isFinite(settings.turnTimeoutMs) &&
+        settings.turnTimeoutMs > 0
+          ? Math.floor(settings.turnTimeoutMs)
+          : 0;
 
       // From here until the evaluation settles the engine is running this realm's code, and the
       // interrupt answers by looking at that. It has to be said before the import, because the
@@ -498,7 +504,7 @@
       const settled = Promise.resolve(start)
         .then(function (where) {
           if (entry.finished) return undefined;
-          entry.token = __realm_begin(id, timeoutMs);
+          entry.token = __realm_begin(id, timeoutMs, turnTimeoutMs, String(where || ''));
           return asModule(where);
         })
         .then(function (namespace) {
@@ -705,6 +711,7 @@
     }
     if (!found) return false;
     found.finished = true;
+    found.token = 0;
     found.clearTimer();
     pending.delete(found);
     if (pending.size === 0 && WAITING.get(id) === pending) {

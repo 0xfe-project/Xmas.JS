@@ -51,6 +51,7 @@ pub mod zlib;
 pub mod zstd;
 pub mod net;
 pub mod http;
+pub mod http2;
 pub mod readline;
 pub mod dns;
 pub mod https;
@@ -127,6 +128,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     dns::install(driver)?;
     // https wraps http, so it comes after it
     https::install(driver)?;
+    // http2 uses Tokio + rustls + pure-Rust h2 directly
+    http2::install(driver)?;
     // string work with no host behind it: querystring and util/types are answered in JS
     querystring::install(driver)?;
     util_types::install(driver)?;

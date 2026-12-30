@@ -399,6 +399,14 @@ impl Driver {
         let started = Instant::now();
         let mut jobs = 0u64;
         while started.elapsed() < SLICE {
+            // Reap already-expired wall-clock timeoutMs evaluations before entering the next job
+            // so an expired awaiting realm never interrupts an unrelated pending job.
+            if !self.host.clock.stop_requested() && self.host.realms.has_expired_deadline() {
+                let timed_out = self.host.realms.take_timed_out();
+                for (id, token, ms) in timed_out {
+                    crate::modules::realm::abandon_timeout(self, id, token, ms);
+                }
+            }
             // A job that throws carries its own message, so it is rendered rather than printed: the
             // engine's own word for "a JavaScript exception" says nothing about what it was.
             let waiting = self.runtime.is_job_pending();
@@ -409,26 +417,45 @@ impl Driver {
             if !waiting {
                 break;
             }
+            let job_guard = self.host.realms.enter_job();
             let outcome = self.runtime.run_pending_job();
+            let turn_expired = job_guard.turn_expired();
+            drop(job_guard);
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(error) => {
+                    // Capture the interrupt stack before render() or abandon_timeout() re-enters
+                    // the runtime and clears last_interrupt_stack.
+                    let is_interrupted = matches!(error, RuntimeError::Interrupted);
+                    let interrupt_stack = if is_interrupted {
+                        self.runtime.take_interrupt_stack()
+                    } else {
+                        None
+                    };
                     let message = self.render(error);
                     // A killed realm tears down the slice so embedders (and kill_stops_a_running_loop)
-                    // observe the interruption; a per-evaluation timeoutMs rejects only that call's
-                    // promise and lets the event loop keep running cleanly.
+                    // observe the interruption; a per-evaluation timeoutMs/turnTimeoutMs rejects
+                    // only that evaluation's promise and lets the event loop keep running cleanly.
                     if self.host.realms.has_killed_running() {
                         self.host.realms.end();
                         crate::modules::realm::abandon(self, "the realm was killed while this ran");
                         return Err(message);
                     }
-                    if !self.host.clock.stop_requested() {
+                    if is_interrupted && !self.host.clock.stop_requested() {
                         let timed_out = self.host.realms.take_timed_out();
                         if !timed_out.is_empty() {
-                            self.host.realms.end();
                             for (id, token, ms) in timed_out {
                                 crate::modules::realm::abandon_timeout(self, id, token, ms);
                             }
+                            continue;
+                        }
+                        if turn_expired
+                            && let Some((id, token, ms)) = self
+                                .host
+                                .realms
+                                .take_turn_timed_out(interrupt_stack.as_deref())
+                        {
+                            crate::modules::realm::abandon_timeout(self, id, token, ms);
                             continue;
                         }
                     }

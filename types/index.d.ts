@@ -50,6 +50,7 @@
 /// <reference path="./modules/readline.d.ts" />
 /// <reference path="./modules/net.d.ts" />
 /// <reference path="./modules/http.d.ts" />
+/// <reference path="./modules/http2.d.ts" />
 /// <reference path="./modules/https.d.ts" />
 /// <reference path="./modules/dns.d.ts" />
 /// <reference path="./modules/tls.d.ts" />

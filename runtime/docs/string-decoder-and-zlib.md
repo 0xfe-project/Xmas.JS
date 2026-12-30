@@ -47,7 +47,12 @@ What the module exports (`zlib` and `node:zlib`, default export included):
   `callback(error, buffer)`.
 - `zstdCompress`, `zstdDecompress` and their `...Sync` twins, same shapes (see
   below for what the compressor actually writes).
-- `createZstdDecompress([options])`, the one stream class.
+- `createGzip`, `createGunzip`, `createDeflate`, `createInflate`,
+  `createDeflateRaw`, `createInflateRaw`, `createUnzip`,
+  `createBrotliCompress`, `createBrotliDecompress`, each taking `[options]` and
+  returning a true incremental `node:stream` `Transform`.
+- `createZstdDecompress([options])`, a `node:stream` `Transform` that buffers
+  chunks and decompresses in its flush (see below).
 - `crc32(data, [value])`, with `value` the running CRC to continue from.
 - `constants`, the zlib.h and brotli values Node exposes.
 
@@ -75,8 +80,22 @@ Three departures:
   for 45 KiB). Errors: every error the host side throws is a TypeError, so
   `RangeError` travels as a message prefix and the prelude rebuilds the class.
   Going over `maxOutputLength` is a `RangeError` with
-  `code: 'ERR_BUFFER_TOO_LARGE'`; anything else, a corrupt payload for instance,
-  becomes `Error` with `code: 'Z_DATA_ERROR'` and `errno: -3`.
+  `code: 'ERR_BUFFER_TOO_LARGE'`; truncated streaming inputs become `Error` with
+  `code: 'Z_BUF_ERROR'` and `errno: -5`; anything else, a corrupt payload for
+  instance, becomes `Error` with `code: 'Z_DATA_ERROR'` and `errno: -3`.
+
+The incremental streaming constructors (`createGzip`, `createGunzip`,
+`createDeflate`, `createInflate`, `createDeflateRaw`, `createInflateRaw`,
+`createUnzip`, `createBrotliCompress`, `createBrotliDecompress`) hold stateful
+`flate2::write` / `brotli` codecs in a per-`Driver` handle table
+(`Rc<RefCell<(u32, HashMap<u32, StreamCodec>)>>`) backed by a `LimitedSink`
+that enforces `maxOutputLength` on every emitted chunk. Each `write()` feeds one
+chunk and immediately drains any produced output back to JS (decompressors call
+`flush()` so `flate2::zio::Writer` does not hold decoded bytes in its 32 KiB
+buffer until `end()`). `createGunzip` loops `flate2::write::GzDecoder` across
+members and validates the `0x1f 0x8b` magic bytes at the start of each member;
+`createUnzip` buffers at most 2 bytes to route gzip vs zlib streams. `_destroy` closes the Rust handle right away so
+early `destroy()` or errors do not leak handles.
 
 `createZstdDecompress` is a `node:stream` Transform, so it goes into
 `pipeline()`, but it is not incremental: it holds every chunk and decompresses
@@ -86,8 +105,9 @@ the whole input in its flush.
 the table-driven one costs 87 us in the same run. It takes a string (as UTF-8)
 or bytes.
 
-Options read: `level` and `maxOutputLength`. `level` is the zlib level for
-deflate and gzip, and the brotli quality for brotli, capped at 11. Without a
+Options read: `level` and `maxOutputLength` (plus `highWaterMark`, with
+`chunkSize` as fallback, on streaming constructors). `level` is the zlib level
+for deflate and gzip, and the brotli quality for brotli, capped at 11. Without a
 level, brotli compresses at quality 6, not at Node's default of 11 (which is
 what `constants.BROTLI_DEFAULT_QUALITY` says).
 
@@ -109,16 +129,14 @@ Absolute numbers move with the machine's clock; only compare within one run.
 
 ## Not there yet
 
-- The streaming classes other than `createZstdDecompress`: `createGzip`,
-  `createDeflate`, `createGunzip`, `createInflate`, `createBrotliCompress`,
-  `createZstdCompress` and their friends, and the `Gzip`/`Deflate`/... classes
-  themselves. They need a stateful compressor held in Rust (`flate2::Compress`
-  with `FlushCompress`), and brotli's equivalent is a different shape again.
-  Tracked as its own step.
-- `unzip`/`unzipSync` (gzip or deflate by sniffing).
-- Options other than `level` and `maxOutputLength`: `windowBits`, `memLevel`,
-  `strategy`, `dictionary`, `flush`, `chunkSize`, brotli's `params`. They are
-  accepted and ignored.
+- `createZstdCompress`, and the `Gzip`/`Deflate`/... class constructors
+  themselves (only the `create*` factory functions exist).
+- `unzip`/`unzipSync` one-shot calls (only streaming `createUnzip` is
+  implemented).
+- Options other than `level`, `maxOutputLength`, `highWaterMark`, and
+  `chunkSize` (on streaming constructors): `windowBits`, `memLevel`,
+  `strategy`, `dictionary`, `flush`, brotli's `params`. They are accepted and
+  ignored.
 - `zlib.codes`, the top-level `zlib.Z_*` aliases of the constants, and the
   `ZSTD_*` constants. Everything else Node puts in `zlib.constants` that is not
   in the table in `js/zlib.js` is absent too.

@@ -136,6 +136,12 @@ const TEST_GLOBALS_FILE: &str = "test-globals.d.ts";
 const NOT_IN_THIS_BUILD: &[&str] = &[
     #[cfg(not(feature = "ffi"))]
     "xmas:ffi",
+    #[cfg(not(feature = "sqlite"))]
+    "xmas:sqlite",
+    #[cfg(not(feature = "sqlite"))]
+    "node:sqlite",
+    #[cfg(not(feature = "image-module"))]
+    "xmas:image",
 ];
 
 fn types_dir() -> PathBuf {

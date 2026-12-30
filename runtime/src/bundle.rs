@@ -117,21 +117,33 @@ pub const NODE_BUILTINS: &[&str] = &[
 /// runtime actually answers.
 pub const SHIPPED_NODE_BUILTINS: &[&str] = &[
     "assert", "assert/strict", "async_hooks", "buffer", "child_process", "console", "crypto",
-    "diagnostics_channel", "dns", "dns/promises", "events", "fs", "fs/promises", "http", "https", "module",
+    "diagnostics_channel", "dns", "dns/promises", "events", "fs", "fs/promises", "http", "http2", "https", "module",
     "net", "os", "path", "path/posix", "path/win32", "perf_hooks", "process", "querystring", "readline",
     "readline/promises", "stream", "stream/promises", "stream/web", "string_decoder", "timers",
     "timers/promises", "tls", "tty", "url", "util", "util/types", "worker_threads", "zlib",
 ];
 
-/// A node module the runtime does not ship, by the name it was asked for: `node:http2`, `http2`,
-/// `node:sqlite`. `None` for one it ships, and for anything that is not a node module.
+/// Node modules that are prefix-only (`node:sqlite` is never bare `sqlite`) and shipped by this build.
+pub const SHIPPED_PREFIX_ONLY_NODE_BUILTINS: &[&str] = &[
+    #[cfg(feature = "sqlite")]
+    "sqlite",
+];
+
+/// A node module the runtime does not ship, by the name it was asked for: `node:vm`, `vm`,
+/// `node:inspector`, or `node:sqlite` when compiled without the `sqlite` feature. `None` for one
+/// it ships, and for anything that is not a node module.
 pub fn missing_node_builtin(specifier: &str) -> Option<&str> {
-    let name = match specifier.strip_prefix("node:") {
-        Some(name) => name,
-        None if NODE_BUILTINS.contains(&specifier) => specifier,
-        None => return None,
-    };
-    (!SHIPPED_NODE_BUILTINS.contains(&name)).then_some(name)
+    match specifier.strip_prefix("node:") {
+        Some(name) => {
+            let shipped = SHIPPED_NODE_BUILTINS.contains(&name)
+                || SHIPPED_PREFIX_ONLY_NODE_BUILTINS.contains(&name);
+            (!shipped).then_some(name)
+        }
+        None if NODE_BUILTINS.contains(&specifier) => {
+            (!SHIPPED_NODE_BUILTINS.contains(&specifier)).then_some(specifier)
+        }
+        None => None,
+    }
 }
 
 /// The id of the module that stands in for a node module the runtime does not ship.
@@ -139,13 +151,13 @@ const MISSING_PREFIX: &str = "\0xmas-missing-builtin:";
 
 /// Stands in for a node module this runtime does not ship.
 ///
-/// Left an import, `node:http2` would be linked when the bundle starts, and in a single file every
-/// import is at the top: a module the program only reaches through `import()` -- an HTTP/2 client
+/// Left an import, `node:vm` would be linked when the bundle starts, and in a single file every
+/// import is at the top: a module the program only reaches through `import()` -- an optional module
 /// some SDK loads on demand -- would stop the whole program before its first line, where running
 /// the sources only fails if that path is taken. So the module is a CommonJS file inside the bundle
 /// whose evaluation throws the error the runtime would have thrown, `ERR_UNKNOWN_BUILTIN_MODULE`:
 /// rolldown evaluates it where the importing module is first evaluated (lazily, for a module behind
-/// an `import()`, so that `import()` rejects), and a `try { require('node:http2') } catch {}` still
+/// an `import()`, so that `import()` rejects), and a `try { require('node:vm') } catch {}` still
 /// lands in its `catch`.
 #[derive(Debug)]
 struct MissingBuiltins;
@@ -211,8 +223,12 @@ struct BuiltinNamespaces;
 
 /// Whether an import of `source` is of a node module this runtime ships.
 fn is_shipped_builtin(source: &str) -> bool {
-    let name = source.strip_prefix("node:").unwrap_or(source);
-    (source.starts_with("node:") || NODE_BUILTINS.contains(&source)) && SHIPPED_NODE_BUILTINS.contains(&name)
+    if let Some(name) = source.strip_prefix("node:") {
+        SHIPPED_NODE_BUILTINS.contains(&name)
+            || SHIPPED_PREFIX_ONLY_NODE_BUILTINS.contains(&name)
+    } else {
+        NODE_BUILTINS.contains(&source) && SHIPPED_NODE_BUILTINS.contains(&source)
+    }
 }
 
 /// The edits [`BuiltinNamespaces`] makes to a chunk: each a span of an import declaration and what
@@ -223,7 +239,11 @@ pub fn builtin_namespace_edits(code: &str) -> Vec<(u32, u32, String)> {
     use oxc::parser::{ParseOptions, Parser};
     use oxc::span::SourceType;
 
-    if !NODE_BUILTINS.iter().any(|name| code.contains(name)) {
+    if !NODE_BUILTINS.iter().any(|name| code.contains(name))
+        && !SHIPPED_PREFIX_ONLY_NODE_BUILTINS
+            .iter()
+            .any(|name| code.contains(name))
+    {
         return Vec::new();
     }
     let allocator = Allocator::default();
@@ -987,11 +1007,29 @@ mod tests {
 
     #[test]
     fn builtins() {
-        for name in ["fs", "fs/promises", "node:fs", "node:anything", "xmas:ffi", "bun:sqlite", "path/posix"] {
+        for name in ["fs", "fs/promises", "node:fs", "node:anything", "xmas:ffi", "bun:sqlite", "path/posix", "node:sqlite"] {
             assert!(is_builtin(name), "{name}");
         }
-        for name in ["fsx", "fs/other", "lodash", "./fs"] {
+        for name in ["fsx", "fs/other", "lodash", "./fs", "sqlite"] {
             assert!(!is_builtin(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn sqlite_prefix_only_matches_feature() {
+        assert_eq!(missing_node_builtin("sqlite"), None);
+        assert!(!is_shipped_builtin("sqlite"));
+        #[cfg(feature = "sqlite")]
+        {
+            assert_eq!(missing_node_builtin("node:sqlite"), None);
+            assert!(is_shipped_builtin("node:sqlite"));
+            let edits = builtin_namespace_edits(r#"import { DatabaseSync } from "node:sqlite";"#);
+            assert_eq!(edits.len(), 1);
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            assert_eq!(missing_node_builtin("node:sqlite"), Some("sqlite"));
+            assert!(!is_shipped_builtin("node:sqlite"));
         }
     }
 }

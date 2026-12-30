@@ -1,8 +1,19 @@
 (function () {
   // node:module. createRequire gives a function that serves the names the runtime ships, and the
   // files the compiler saw it asked for by literal (see `load` below).
-  const builtinModules = ['assert', 'buffer', 'child_process', 'crypto', 'diagnostics_channel', 'events', 'fs', 'fs/promises', 'os', 'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'stream', 'stream/web', 'string_decoder', 'timers', 'timers/promises', 'tty', 'url', 'util', 'v8', 'zlib'];
-  const isBuiltin = (name) => builtinModules.includes(String(name).replace(/^node:/, ''));
+  const builtinModules = ['assert', 'buffer', 'child_process', 'crypto', 'diagnostics_channel', 'events', 'fs', 'fs/promises', 'http2', 'os', 'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'stream', 'stream/web', 'string_decoder', 'timers', 'timers/promises', 'tty', 'url', 'util', 'v8', 'zlib'];
+  // Prefix-only builtins (matching Node 24: `node:sqlite` is never exposed as bare `sqlite`).
+  const prefixOnlyShips = {
+    'node:sqlite': () => globalThis.__node_sqlite_module,
+  };
+  const isBuiltin = (name) => {
+    const s = String(name);
+    if (Object.prototype.hasOwnProperty.call(prefixOnlyShips, s)) {
+      return prefixOnlyShips[s]() !== undefined;
+    }
+    const bare = s.replace(/^node:/, '');
+    return !bare.startsWith('node:') && builtinModules.includes(bare);
+  };
   // Every module the runtime ships keeps its API on the global object under one of these names.
   // They are read lazily, when require() is called: this prelude installs before fs, crypto and
   // stream do, so reading them now would find nothing.
@@ -15,6 +26,7 @@
     'events': () => globalThis.__events_module,
     'fs': () => globalThis.fs,
     'fs/promises': () => globalThis.__fs_promises,
+    'http2': () => globalThis.__http2_module,
     'os': () => globalThis.os,
     'path': () => globalThis.path,
     'path/posix': () => globalThis.path && globalThis.path.posix,
@@ -227,13 +239,18 @@
       path = __xmas_require_resolve(from || 'file:///', String(name));
     } catch (error) {
       if (soft) return miss;
-      throw Object.assign(new Error("Cannot find module '" + name + "'" + (error && error.message ? ': ' + error.message : '')), { code: 'MODULE_NOT_FOUND' });
+      const code = typeof name === 'string' && name.startsWith('node:') ? 'ERR_UNKNOWN_BUILTIN_MODULE' : 'MODULE_NOT_FOUND';
+      throw Object.assign(new Error("Cannot find module '" + name + "'" + (error && error.message ? ': ' + error.message : '')), { code });
     }
     return loadPath(path, parent, undefined, name, soft);
   };
 
   const lookup = (name) => {
-    const bare = String(name).replace(/^node:/, '');
+    const s = String(name);
+    if (Object.prototype.hasOwnProperty.call(prefixOnlyShips, s)) {
+      return prefixOnlyShips[s]();
+    }
+    const bare = s.replace(/^node:/, '');
     if (!Object.prototype.hasOwnProperty.call(ships, bare)) return undefined;
     return ships[bare]();
   };
@@ -325,15 +342,19 @@
       if (found !== undefined) return found;
       const path = where(name);
       if (path !== undefined) return load(path, name, parent);
+      const code = typeof name === 'string' && name.startsWith('node:') ? 'ERR_UNKNOWN_BUILTIN_MODULE' : 'MODULE_NOT_FOUND';
       throw Object.assign(
         new Error("Cannot require '" + name + "': no such module"),
-        { code: 'MODULE_NOT_FOUND' },
+        { code },
       );
     };
     require.resolve = (name) => {
       const path = where(name);
       if (path !== undefined) return path;
-      if (lookup(name) !== undefined) return String(name).replace(/^node:/, '');
+      if (lookup(name) !== undefined) {
+        const s = String(name);
+        return Object.prototype.hasOwnProperty.call(prefixOnlyShips, s) ? s : s.replace(/^node:/, '');
+      }
       throw Object.assign(new Error("Cannot resolve '" + name + "'"), { code: 'MODULE_NOT_FOUND' });
     };
     require.cache = cache;
