@@ -1403,6 +1403,5 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .eval("globalThis.__ffi_module")
         .map_err(|e| format!("__ffi_module: {e}"))?;
     let exports = super::collect(driver, &module, EXPORTS)?;
-    super::define_name(driver, "xmas:ffi", exports.clone())?;
-    super::define_name(driver, "bun:ffi", exports)
+    super::define_name(driver, "xmas:ffi", exports)
 }

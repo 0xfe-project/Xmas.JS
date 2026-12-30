@@ -301,7 +301,7 @@ const p = ptr(buf);
 const len = lib.symbols.strlen(p);
 const cmp = new JSCallback((a, b) => read.i32(a) - read.i32(b), {{ args: ["ptr", "ptr"], returns: "i32" }});
 const nums = new Int32Array([9, -2, 5, 1]);
-lib.symbols.qsort(nums, 4, 4, cmp);
+lib.symbols.qsort(nums, nums.length, 4, cmp);
 cmp.close();
 lib.close();
 console.log("ffi=" + len + ":" + new CString(p).toString() + ":" + Array.from(nums).join(","));
@@ -311,6 +311,104 @@ console.log("ffi=" + len + ":" + new CString(p).toString() + ":" + Array.from(nu
     .unwrap();
     assert_run_build_parity(&dir, &entry, "ffi=10:hello-xmas:-2,1,5,9");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "compile")]
+#[test]
+fn parity_multifile_ts_and_node_modules_from_separate_cwd() {
+    let src_dir = scratch("multifile-src");
+    let run_dir = scratch("multifile-run");
+
+    std::fs::write(
+        src_dir.join("dep.ts"),
+        "export function add(a: number, b: number): number { return a + b; }
+export const label: string = 'ts-dep';
+",
+    )
+    .unwrap();
+
+    let pkg_dir = src_dir.join("node_modules").join("mini-math");
+    std::fs::create_dir_all(&pkg_dir).unwrap();
+    std::fs::write(
+        pkg_dir.join("package.json"),
+        r#"{ "name": "mini-math", "type": "module", "main": "index.js" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg_dir.join("index.js"),
+        "export function mul(a, b) { return a * b; }
+",
+    )
+    .unwrap();
+
+    let entry = src_dir.join("entry.ts");
+    std::fs::write(
+        &entry,
+        r#"import path from "node:path";
+import { add, label } from "./dep.ts";
+import { mul } from "mini-math";
+const total: number = mul(add(2, 5), 6);
+console.log(label + "=" + total + ":" + path.join("x", "y"));
+"#,
+    )
+    .unwrap();
+
+    let run_out = xmas()
+        .arg("run")
+        .arg(&entry)
+        .current_dir(&src_dir)
+        .output()
+        .expect("xmas run failed to spawn");
+    let (run_stdout, run_stderr) = text(&run_out);
+    assert!(
+        run_out.status.success(),
+        "xmas run failed ({:?}):
+stdout: {run_stdout}
+stderr: {run_stderr}",
+        run_out.status,
+    );
+
+    let out_exe = run_dir.join(if cfg!(windows) { "bundled.exe" } else { "bundled.bin" });
+    let build_out = xmas()
+        .arg("build")
+        .arg(&entry)
+        .arg("-o")
+        .arg(&out_exe)
+        .arg("--stub")
+        .arg(xmas_stub())
+        .current_dir(&src_dir)
+        .output()
+        .expect("xmas build failed to spawn");
+    let (build_stdout, build_stderr) = text(&build_out);
+    assert!(
+        build_out.status.success(),
+        "xmas build failed ({:?}):
+stdout: {build_stdout}
+stderr: {build_stderr}",
+        build_out.status,
+    );
+
+    // Remove source tree before running the built binary from an isolated directory
+    // so ./dep.ts and node_modules cannot accidentally resolve from disk.
+    let _ = std::fs::remove_dir_all(&src_dir);
+
+    let aot_out = Command::new(&out_exe)
+        .current_dir(&run_dir)
+        .output()
+        .expect("built AOT executable failed to spawn");
+    let (aot_stdout, aot_stderr) = text(&aot_out);
+    assert!(
+        aot_out.status.success(),
+        "AOT executable failed ({:?}):
+stdout: {aot_stdout}
+stderr: {aot_stderr}",
+        aot_out.status,
+    );
+
+    assert_eq!(run_stdout.trim(), "ts-dep=42:x/y");
+    assert_eq!(aot_stdout.trim(), run_stdout.trim());
+
+    let _ = std::fs::remove_dir_all(&run_dir);
 }
 
 #[test]
