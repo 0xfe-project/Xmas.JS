@@ -15,6 +15,7 @@
 /// <reference path="./globals/node.d.ts" />
 /// <reference path="./globals/shell.d.ts" />
 /// <reference path="./globals/meta.d.ts" />
+/// <reference path="./globals/tachyon.d.ts" />
 
 /// <reference path="./modules/fetch.d.ts" />
 /// <reference path="./modules/abort.d.ts" />
