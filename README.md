@@ -29,7 +29,7 @@ Both interpreted execution (`xmas run`) and standalone native AOT binaries (`xma
 - **Linkerless Native AOT (`xmas build`).** Bundles TypeScript/ESM/CJS and `node_modules` via Rolldown (keeping `xmas:*`, `node:*`, and `tachyon:unsafe` external), compiles directly to native machine code via **Tachyon NJVM**, and appends a `Tachyon Image v1` payload to `xmas-stub` — **zero `clang` or `ld` required** (`--linker` remains available when linking external C static libraries).
 - **TypeScript & TSX out of the box.** Tachyon erases TypeScript types in-process with zero build step (custom JSX uses OXC), with on-disk compile caching in `node_modules/.xmas/compile` ([runtime/docs/compile-cache.md](runtime/docs/compile-cache.md)).
 - **HTTP/1.1, HTTP/2, WebSocket & SSE.** `export default { fetch }` + `xmas serve` on `trillium-tokio` (one isolated realm per worker thread), plus pure-Rust `node:http2` client (`h2` + `tokio-rustls`), `fetch`, `WebSocket`, and WinterTC `cloudflare:sockets` TCP/UDP.
-- **Zero-`libffi` C-ABI Interop.** `xmas:ffi` provides thin `dlopen`/`dlsym` (`libloading`) and a static `global_asm!` `JSCallback` trampoline (including threadsafe callbacks), delegating C calls and C-ABI struct layouts directly to Tachyon's `"tachyon:unsafe"` and `//@tachyon-struct`.
+- **Zero-`libffi` C-ABI Interop.** `xmas:ffi` provides thin `dlopen`/`dlsym` (`libloading`) and a static `global_asm!` `JSCallback` trampoline (including threadsafe callbacks), delegating C calls and C-ABI struct layouts directly to Tachyon's `"tachyon:unsafe"` and `//@tachyon struct`.
 - **Modular Feature Profiles.** Strip optional subsystems (`wasm`, `sqlite`, `image-module`, `ffi`/`libc`, `compile`) at compile time — `small-embed` excludes WNJR, SQLite, image codecs, bundler, FFI, and direct `libc::*` calls.
 - **Broad Node & Web Compatibility.** `node:fs`, `node:crypto` (Web Crypto `subtle`, HMAC, HKDF, AES-GCM/CBC, RSA/ECDSA/Ed25519/X25519), `node:http`, `node:https`, `node:http2`, `node:sqlite` (`DatabaseSync`), streaming `node:zlib` & `zstd`, `node:stream`, `node:worker_threads` + Web `Worker`, `node:child_process`, `Temporal`, `Intl`, `xmas:realm` (with `turnTimeoutMs` & scope timeout interrupts), `xmas:exec` (`$`), `xmas:pty`, and CommonJS (`require`, `require.cache`, `.cjs`).
 
@@ -126,7 +126,7 @@ cmp.close();
 lib.close();
 ```
 
-`xmas:ffi` requires no `libffi` or C compiler: dynamic libraries load via `libloading`, C calls and struct layouts run on Tachyon's `"tachyon:unsafe"` / `//@tachyon-struct`, and `JSCallback` uses a static `global_asm!` trampoline pool (with threadsafe mailbox support for C worker threads). Available in `standalone` and `full-embed` builds (`--features libc`). See [runtime/docs/ffi.md](runtime/docs/ffi.md).
+`xmas:ffi` requires no `libffi` or C compiler: dynamic libraries load via `libloading`, C calls and struct layouts run on Tachyon's `"tachyon:unsafe"` / `//@tachyon struct`, and `JSCallback` uses a static `global_asm!` trampoline pool (with threadsafe mailbox support for C worker threads). Available in `standalone` and `full-embed` builds (`--features libc`). See [runtime/docs/ffi.md](runtime/docs/ffi.md).
 
 ### 5. Sockets, HTTP/2, Workers, CommonJS & URL Imports
 
