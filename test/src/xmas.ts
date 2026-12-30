@@ -4,11 +4,23 @@
 import { $ as shell$, ProcessOutput as Output, glob as shellGlob, fs as shellFs, chalk as shellChalk } from "xmas:shell";
 import { Database, SQLiteError, constants as sqliteConstants } from "xmas:sqlite";
 import DefaultDatabase from "xmas:sqlite";
+import nodeSqlite, { DatabaseSync, StatementSync, constants as nodeSqliteConstants } from "node:sqlite";
 import { Image } from "xmas:image";
 import createRealmDefault, { createRealm, Realm } from "xmas:realm";
 import { spawn as spawnPty, type Pty, type PtyExit } from "xmas:pty";
 import semver, { order } from "xmas:semver";
 import { describe, test, it, expect, beforeEach, mock, spyOn, jest, vi, setDefaultTimeout, type Mock } from "xmas:test";
+import nodeUtil, { TextDecoder as NodeUtilTextDecoder, TextEncoder as NodeUtilTextEncoder } from "node:util";
+import nodeOs, { version as nodeOsVersion } from "node:os";
+import http2, {
+    connect as h2Connect,
+    constants as h2Constants,
+    getDefaultSettings as h2DefaultSettings,
+    sensitiveHeaders as h2SensitiveHeaders,
+    type ClientHttp2Session,
+    type ClientHttp2Stream,
+} from "node:http2";
+import { PassThrough } from "node:stream";
 
 async function shellModule(): Promise<void> {
     const head: Output = await shell$`git rev-parse --short HEAD`;
@@ -96,6 +108,7 @@ async function shellGlobals(): Promise<void> {
     const text: string = fs.readFileSync("a.txt", "utf8");
     const textAsync: string = await fs.readFile("a.txt", "utf8");
     const home: string = os.homedir();
+    const osVersion: string = os.version();
     const joined: string = path.join("a", "b");
     const quoted: string = quote("it's") + quotePowerShell("x");
     useBash();
@@ -107,7 +120,7 @@ async function shellGlobals(): Promise<void> {
     const viaClass = new ProcessOutput("out", "", 0, null);
     const isErr: boolean = new Error() instanceof ProcessError;
     void [p, answer, input, value, value2, next, spun, git, maybe, dir, file, rest, port, env, firstPid];
-    void [text, textAsync, home, joined, quoted, version, coloured, viaClass, isErr];
+    void [text, textAsync, home, osVersion, joined, quoted, version, coloured, viaClass, isErr];
 }
 
 function sqlite(): void {
@@ -138,6 +151,41 @@ function sqlite(): void {
     void [id, name, rows, named, count];
 }
 
+function nodeSqliteUse(): void {
+    using db = new DatabaseSync(":memory:", {
+        open: false,
+        readOnly: false,
+        readBigInts: true,
+        enableForeignKeyConstraints: true,
+        allowBareNamedParameters: true,
+        allowUnknownNamedParameters: false,
+        timeout: 1000,
+    });
+    const opened: boolean = db.isOpen;
+    db.open();
+    const loc: string | null = db.location();
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)");
+    const stmt: StatementSync = db.prepare("INSERT INTO items (name) VALUES (:name)");
+    const sql: string = stmt.sourceSQL;
+    stmt.setReadBigInts(true);
+    stmt.setAllowBareNamedParameters(true);
+    stmt.setAllowUnknownNamedParameters(false);
+    stmt.setReturnArrays(false);
+    const changed = stmt.run({ name: "a" });
+    const changes: number | bigint = changed.changes;
+    const rowid: number | bigint = changed.lastInsertRowid;
+    const query = db.prepare("SELECT id, name FROM items WHERE id = ?");
+    const one = query.get(1);
+    const all = query.all(1);
+    for (const row of query.iterate(1)) {
+        void row;
+    }
+    const ro = new nodeSqlite.DatabaseSync(new URL("file:///tmp/test.db?mode=ro"), { readOnly: true });
+    ro.close();
+    const okConst: 0 = nodeSqliteConstants.SQLITE_OK;
+    void [opened, loc, sql, changes, rowid, one, all, okConst];
+}
+
 async function image(bytes: Uint8Array): Promise<void> {
     const img = new Image(bytes);
     const { width, height } = await img.metadata();
@@ -155,7 +203,15 @@ async function realm(): Promise<void> {
         linker: async (specifier) => (specifier === "host" ? r.values({ answer: 42 }) : undefined),
         timeoutMs: 100,
     });
+    const turnEvaluation = await r.evaluate("export default 1 + 2;", {
+        turnTimeoutMs: 100,
+    });
+    const combinedEvaluation = await r.evaluate("export default 1 + 3;", {
+        timeoutMs: 500,
+        turnTimeoutMs: 100,
+    });
     const value: unknown = evaluation.value;
+    void [turnEvaluation, combinedEvaluation];
     const fn = await r.eval("(a, b) => a + b");
     const parses: boolean = r.parses("export const x = 1;");
     r.provide("config", { default: { debug: true } });
@@ -224,6 +280,60 @@ read;
 import { fetch as shellFetch } from "xmas:shell";
 // @ts-expect-error xmas:entry is internal and not importable.
 import * as entry from "xmas:entry";
+// @ts-expect-error node:sqlite is prefix-only; bare "sqlite" is not declared.
+import * as bareSqlite from "sqlite";
+// @ts-expect-error bun:sqlite is not aliased or declared.
+import * as bunSqlite from "bun:sqlite";
 
-void [shellModule, shellGlobals, ptyUse, sqlite, image, realm, semverUse, testing, shellFetch, entry];
+async function http2Use(): Promise<void> {
+    const session: ClientHttp2Session = h2Connect("https://127.0.0.1:8443", {
+        rejectUnauthorized: false,
+        settings: h2DefaultSettings(),
+    });
+    const alpn: string | undefined = session.alpnProtocol;
+    const req: ClientHttp2Stream = session.request(
+        {
+            [h2Constants.HTTP2_HEADER_METHOD]: "POST",
+            [h2Constants.HTTP2_HEADER_PATH]: "/bidi",
+        },
+        { endStream: false },
+    );
+    req.on("response", (headers, flags) => {
+        const status: number | undefined = headers[":status"];
+        const sensitive: string[] | undefined = headers[h2SensitiveHeaders];
+        void [status, flags, sensitive];
+    });
+    req.on("trailers", (trailers, flags) => {
+        const grpcStatus = trailers["grpc-status"];
+        void [grpcStatus, flags];
+    });
+    req.on("aborted", () => {});
+    req.on("error", () => {});
+    req.pause();
+    req.resume();
+    req.pipe(new PassThrough());
+    req.write("chunk");
+    req.end();
+    for await (const chunk of req) {
+        void chunk;
+    }
+    const rst: number = req.rstCode;
+    const sent = req.sentHeaders;
+    session.ping(new Uint8Array(8), (err, duration, payload) => {
+        void [err, duration, payload];
+    });
+    session.ref().unref();
+    session.close(() => session.destroy());
+    const alt = http2.connect("http://127.0.0.1:8080");
+    alt.destroy();
+    void [alpn, rst, sent];
+}
+
+void [shellModule, shellGlobals, ptyUse, sqlite, nodeSqliteUse, image, realm, semverUse, testing, http2Use, shellFetch, entry, bareSqlite, bunSqlite];
+const compatUtilDec: typeof globalThis.TextDecoder = NodeUtilTextDecoder;
+const compatUtilEnc: typeof globalThis.TextEncoder = NodeUtilTextEncoder;
+const compatDefaultDec: typeof globalThis.TextDecoder = nodeUtil.TextDecoder;
+const compatDefaultEnc: typeof globalThis.TextEncoder = nodeUtil.TextEncoder;
+const compatOsVer: string = nodeOsVersion() + nodeOs.version();
+void [compatUtilDec, compatUtilEnc, compatDefaultDec, compatDefaultEnc, compatOsVer];
 export {};

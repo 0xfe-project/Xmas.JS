@@ -137,9 +137,12 @@ declare var Crypto: {
 
 /** The shape of `globalThis.crypto`: a Crypto that is also the node:crypto module object. */
 interface XmasGlobalCrypto extends Crypto {
+    constants: typeof import("node:crypto").constants;
     createHash: typeof import("node:crypto").createHash;
     createHmac: typeof import("node:crypto").createHmac;
     hash: typeof import("node:crypto").hash;
+    hkdfSync: typeof import("node:crypto").hkdfSync;
+    hkdf: typeof import("node:crypto").hkdf;
     randomBytes: typeof import("node:crypto").randomBytes;
     randomFillSync: typeof import("node:crypto").randomFillSync;
     randomInt: typeof import("node:crypto").randomInt;
@@ -148,6 +151,15 @@ interface XmasGlobalCrypto extends Crypto {
     createDecipheriv: typeof import("node:crypto").createDecipheriv;
     getCiphers: typeof import("node:crypto").getCiphers;
     getHashes: typeof import("node:crypto").getHashes;
+    KeyObject: typeof import("node:crypto").KeyObject;
+    createPublicKey: typeof import("node:crypto").createPublicKey;
+    createPrivateKey: typeof import("node:crypto").createPrivateKey;
+    createSecretKey: typeof import("node:crypto").createSecretKey;
+    generateKeyPairSync: typeof import("node:crypto").generateKeyPairSync;
+    publicEncrypt: typeof import("node:crypto").publicEncrypt;
+    privateDecrypt: typeof import("node:crypto").privateDecrypt;
+    sign: typeof import("node:crypto").sign;
+    verify: typeof import("node:crypto").verify;
     webcrypto: Crypto;
 }
 

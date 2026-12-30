@@ -29,6 +29,8 @@ declare module "node:stream" {
         highWaterMark?: number;
         /** Called (with `this` the stream) when more data is wanted; call `this.push(...)`. */
         read?(this: Readable, size: number): void;
+        /** Called by `destroy(error)` to release resources; invoke `callback(error)`. */
+        destroy?(this: Readable, error: Error | null, callback: (error?: Error | null) => void): void;
     }
 
     export interface WritableOptions {
@@ -86,6 +88,8 @@ declare module "node:stream" {
         highWaterMark: number;
         /** True until the stream ends or is destroyed. */
         readable: boolean;
+        /** True once `destroy()` has been called. */
+        destroyed: boolean;
         /** True once `'end'` was emitted. */
         readableEnded: boolean;
         /** `null` until a mode is chosen, then whether data is flowing. */
