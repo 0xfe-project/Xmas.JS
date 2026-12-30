@@ -5084,6 +5084,7 @@ dependencies = [
 [[package]]
 name = "tachyon"
 version = "0.5.0"
+source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
 dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
@@ -5095,6 +5096,7 @@ dependencies = [
 [[package]]
 name = "tachyon-abi"
 version = "0.5.0"
+source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
 dependencies = [
  "safer-ffi",
  "tachyon",
@@ -5104,6 +5106,7 @@ dependencies = [
 [[package]]
 name = "tachyon-aot"
 version = "0.5.0"
+source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
 dependencies = [
  "aot-core",
  "codegen-core",
@@ -5115,6 +5118,7 @@ dependencies = [
 [[package]]
 name = "tachyon-core"
 version = "0.5.0"
+source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -5124,6 +5128,7 @@ dependencies = [
 [[package]]
 name = "tachyon-frontend"
 version = "0.5.0"
+source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
 dependencies = [
  "rustc-hash",
  "tsrs_ast",
@@ -5136,6 +5141,7 @@ dependencies = [
 [[package]]
 name = "tachyon-regexp"
 version = "0.5.0"
+source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
 
 [[package]]
 name = "tar"

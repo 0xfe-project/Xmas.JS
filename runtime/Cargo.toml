@@ -38,10 +38,10 @@ standalone = ["libc", "compile", "sqlite", "image-module", "wasm"]
 [dependencies]
 rusqlite = { version = "0.37", optional = true, default-features = false, features = ["bundled"] }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-tachyon-core = { path = "/home/lemonhx/Eta-DEV/tachyon-njvm/core" }
-tachyon-frontend = { path = "/home/lemonhx/Eta-DEV/tachyon-njvm/tachyon-frontend" }
-tachyon = { path = "/home/lemonhx/Eta-DEV/tachyon-njvm" }
-tachyon-abi = { path = "/home/lemonhx/Eta-DEV/tachyon-njvm/tachyon-abi" }
+tachyon-core = { git = "https://github.com/0xfe-project/tachyon", rev = "ebe800cd7f1e1dd86f561d6fe2619dd571161447" }
+tachyon-frontend = { git = "https://github.com/0xfe-project/tachyon", rev = "ebe800cd7f1e1dd86f561d6fe2619dd571161447" }
+tachyon = { git = "https://github.com/0xfe-project/tachyon", rev = "ebe800cd7f1e1dd86f561d6fe2619dd571161447" }
+tachyon-abi = { git = "https://github.com/0xfe-project/tachyon", rev = "ebe800cd7f1e1dd86f561d6fe2619dd571161447" }
 wnjr-core = { workspace = true, optional = true }
 futures-lite = "2"
 socket2 = { version = "0.6", features = ["all"] }
