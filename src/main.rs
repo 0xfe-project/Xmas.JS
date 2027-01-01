@@ -11,6 +11,9 @@ use std::path::PathBuf;
 use clap::{CommandFactory, Parser, Subcommand};
 
 mod build;
+mod cache;
+mod graph;
+mod resolver;
 use compact_str::CompactString;
 use libxmasrt::package::{self, commands, Options};
 

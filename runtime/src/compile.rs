@@ -120,7 +120,7 @@ fn jsx_config_for(path: &str) -> JsxConfig {
     }
     let Some(dir) = Path::new(path)
         .parent()
-        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .filter(|p| !p.as_os_str().is_empty() && crate::vfs::is_dir(p))
     else {
         return JsxConfig::ClassicDefault;
     };
@@ -146,7 +146,7 @@ fn resolve_jsx_from_ancestors(start: &Path) -> JsxConfig {
     let mut current = Some(start);
     while let Some(dir) = current {
         let candidate = dir.join("tsconfig.json");
-        if candidate.is_file() {
+        if crate::vfs::is_file(&candidate) {
             return parse_tsconfig_jsx(&candidate, 8).unwrap_or(JsxConfig::ClassicDefault);
         }
         current = dir.parent();
@@ -189,7 +189,7 @@ fn collect_tsconfig_jsx(path: &Path, depth: usize) -> Option<RawTsJsx> {
     if depth == 0 {
         return None;
     }
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::vfs::fs_read_to_string(path).ok()?;
     let clean = strip_jsonc(&text);
     let json: serde_json::Value = serde_json::from_str(&clean).ok()?;
     let mut merged = RawTsJsx::default();
@@ -206,11 +206,11 @@ fn collect_tsconfig_jsx(path: &Path, depth: usize) -> Option<RawTsJsx> {
                 continue;
             }
             let direct = parent_dir.join(base);
-            let target = if direct.is_file() {
+            let target = if crate::vfs::is_file(&direct) {
                 Some(direct)
             } else if Path::new(base).extension().is_none() {
                 let with_ext = parent_dir.join(format!("{base}.json"));
-                with_ext.is_file().then_some(with_ext)
+                crate::vfs::is_file(&with_ext).then_some(with_ext)
             } else {
                 None
             };

@@ -10,7 +10,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let mut rt = match libxmasrt::XmasRuntime::new() {
+    let mut rt = match libxmasrt::XmasRuntime::new_standalone() {
         Ok(rt) => rt,
         Err(err) => {
             eprintln!("xmas-stub init error: {err}");
