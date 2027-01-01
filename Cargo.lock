@@ -141,7 +141,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "aot-core"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=bf7333d7b6c9d700653553bd9955c132f281da9c#bf7333d7b6c9d700653553bd9955c132f281da9c"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "codegen-core",
 ]
@@ -544,7 +544,7 @@ dependencies = [
 [[package]]
 name = "codegen-core"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=bf7333d7b6c9d700653553bd9955c132f281da9c#bf7333d7b6c9d700653553bd9955c132f281da9c"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-ir",
  "njvm-tracked-alloc 0.9.3",
@@ -2344,19 +2344,66 @@ dependencies = [
 [[package]]
 name = "njvm"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=bf7333d7b6c9d700653553bd9955c132f281da9c#bf7333d7b6c9d700653553bd9955c132f281da9c"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "codegen-core",
  "njvm-ir",
 ]
 
 [[package]]
+name = "njvm-gpu-lower"
+version = "0.9.3"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
+dependencies = [
+ "njvm-ir",
+]
+
+[[package]]
+name = "njvm-io"
+version = "0.9.3"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
+dependencies = [
+ "njvm-ir",
+ "njvm-link",
+ "njvm-metal",
+]
+
+[[package]]
 name = "njvm-ir"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=bf7333d7b6c9d700653553bd9955c132f281da9c#bf7333d7b6c9d700653553bd9955c132f281da9c"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-tracked-alloc 0.9.3",
+]
+
+[[package]]
+name = "njvm-link"
+version = "0.9.3"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
+dependencies = [
+ "njvm-ir",
+ "njvm-tracked-alloc 0.9.3",
  "serde",
+ "wasm-encoder",
+]
+
+[[package]]
+name = "njvm-metal"
+version = "0.9.3"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
+dependencies = [
+ "njvm-gpu-lower",
+ "njvm-ir",
+]
+
+[[package]]
+name = "njvm-spirv"
+version = "0.9.3"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
+dependencies = [
+ "njvm-gpu-lower",
+ "njvm-io",
+ "njvm-ir",
 ]
 
 [[package]]
@@ -2367,7 +2414,7 @@ source = "git+https://github.com/0xfe-project/wnjr?rev=3263e28d2721963238e8483d8
 [[package]]
 name = "njvm-tracked-alloc"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=bf7333d7b6c9d700653553bd9955c132f281da9c#bf7333d7b6c9d700653553bd9955c132f281da9c"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 
 [[package]]
 name = "node-semver"
@@ -5014,7 +5061,7 @@ dependencies = [
 [[package]]
 name = "tachyon"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
+source = "git+https://github.com/0xfe-project/tachyon?rev=7c41c34b5bd67e2e0414eea1f31046ca360f00f3#7c41c34b5bd67e2e0414eea1f31046ca360f00f3"
 dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
@@ -5026,29 +5073,31 @@ dependencies = [
 [[package]]
 name = "tachyon-abi"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
+source = "git+https://github.com/0xfe-project/tachyon?rev=7c41c34b5bd67e2e0414eea1f31046ca360f00f3#7c41c34b5bd67e2e0414eea1f31046ca360f00f3"
 dependencies = [
  "safer-ffi",
  "tachyon",
  "tachyon-core",
+ "tachyon-gpu",
 ]
 
 [[package]]
 name = "tachyon-aot"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
+source = "git+https://github.com/0xfe-project/tachyon?rev=7c41c34b5bd67e2e0414eea1f31046ca360f00f3#7c41c34b5bd67e2e0414eea1f31046ca360f00f3"
 dependencies = [
  "aot-core",
  "codegen-core",
  "njvm",
  "njvm-ir",
  "tachyon-frontend",
+ "tachyon-gpu",
 ]
 
 [[package]]
 name = "tachyon-core"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
+source = "git+https://github.com/0xfe-project/tachyon?rev=7c41c34b5bd67e2e0414eea1f31046ca360f00f3#7c41c34b5bd67e2e0414eea1f31046ca360f00f3"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -5058,7 +5107,7 @@ dependencies = [
 [[package]]
 name = "tachyon-frontend"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
+source = "git+https://github.com/0xfe-project/tachyon?rev=7c41c34b5bd67e2e0414eea1f31046ca360f00f3#7c41c34b5bd67e2e0414eea1f31046ca360f00f3"
 dependencies = [
  "rustc-hash",
  "tsrs_ast",
@@ -5069,9 +5118,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tachyon-gpu"
+version = "0.5.0"
+source = "git+https://github.com/0xfe-project/tachyon?rev=7c41c34b5bd67e2e0414eea1f31046ca360f00f3#7c41c34b5bd67e2e0414eea1f31046ca360f00f3"
+dependencies = [
+ "njvm-gpu-lower",
+ "njvm-ir",
+ "njvm-metal",
+ "njvm-spirv",
+ "tachyon",
+ "tachyon-core",
+ "tachyon-frontend",
+ "tsrs_ast",
+ "tsrs_core",
+ "tsrs_parser",
+ "tsrs_scanner",
+]
+
+[[package]]
 name = "tachyon-regexp"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ebe800cd7f1e1dd86f561d6fe2619dd571161447#ebe800cd7f1e1dd86f561d6fe2619dd571161447"
+source = "git+https://github.com/0xfe-project/tachyon?rev=7c41c34b5bd67e2e0414eea1f31046ca360f00f3#7c41c34b5bd67e2e0414eea1f31046ca360f00f3"
 
 [[package]]
 name = "tar"
@@ -5536,7 +5603,8 @@ dependencies = [
 [[package]]
 name = "tsrs_ast"
 version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c8a1a1e61019378e1726c0fcace6933698b97c28e171569ceea0a603686a05d"
 dependencies = [
  "bitflags",
  "hashbrown 0.17.1",
@@ -5550,7 +5618,8 @@ dependencies = [
 [[package]]
 name = "tsrs_binder"
 version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a1cdece82e735858d3530d6fd252c4764087cba5dbd94e0167212d79ab03f82"
 dependencies = [
  "bitflags",
  "rustc-hash",
@@ -5563,7 +5632,8 @@ dependencies = [
 [[package]]
 name = "tsrs_core"
 version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8f4316d32cc5761d47b2c1583937d0c0982a88e9d791a82c71995579a13daa21"
 dependencies = [
  "dragonbox_ecma 0.1.12",
  "hashbrown 0.17.1",
@@ -5581,8 +5651,9 @@ dependencies = [
 
 [[package]]
 name = "tsrs_diagnostics"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
+version = "7.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2f7357245222d8f38ced7ab8da72ce79bd93721f0f57b927a0661ddeb1183af"
 dependencies = [
  "rustc-hash",
 ]
@@ -5590,7 +5661,8 @@ dependencies = [
 [[package]]
 name = "tsrs_parser"
 version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46127ae17974c8743a697fd39253fbd1aa587bc28c748b241e53e418f788eb19"
 dependencies = [
  "bitflags",
  "rustc-hash",
@@ -5603,7 +5675,8 @@ dependencies = [
 [[package]]
 name = "tsrs_scanner"
 version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "664f926509bb8a79c5f311df071b512087f77c948f95da7bd5688e77ca9c790e"
 dependencies = [
  "bitflags",
  "memchr",
@@ -5616,7 +5689,8 @@ dependencies = [
 [[package]]
 name = "tsrs_spanmap"
 version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "543c6a921b5a745fc8ed6c0a31977806fb59df03566ac43faf6afa546ba9165a"
 dependencies = [
  "bitflags",
  "tsrs_core",
