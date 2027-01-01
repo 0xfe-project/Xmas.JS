@@ -22,7 +22,7 @@ wnjr-core = { git = "https://github.com/0xfe-project/wnjr", rev = "3263e28d27219
 
 [dependencies]
 libxmasrt = { workspace = true, default-features = false }
-tachyon-aot = { git = "https://github.com/0xfe-project/tachyon", rev = "7c41c34b5bd67e2e0414eea1f31046ca360f00f3" }
+tachyon-aot = { git = "https://github.com/0xfe-project/tachyon", rev = "54acd1b551488a401e42808b877506cac5413f27" }
 codegen-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494" }
 anyhow = "1.0.100"
 clap = { version = "4.5", features = ["derive"] }
