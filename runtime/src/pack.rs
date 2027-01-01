@@ -103,12 +103,19 @@ pub fn try_run_embedded(version: &str) -> Option<Result<i32, String>> {
 
 /// Which trailer the file at `exe` ends with, and where its payload is (start, length).
 pub fn read_trailer(exe: &Path) -> io::Result<Option<(Kind, u64, u64)>> {
+    let size = File::open(exe)?.metadata()?.len();
+    read_trailer_before(exe, size)
+}
+
+/// Like [`read_trailer`], reading a trailer that ends at byte offset `end_offset`.
+pub fn read_trailer_before(exe: &Path, end_offset: u64) -> io::Result<Option<(Kind, u64, u64)>> {
     let mut file = File::open(exe)?;
     let size = file.metadata()?.len();
-    if size < TRAILER {
+    let end = end_offset.min(size);
+    if end < TRAILER {
         return Ok(None);
     }
-    file.seek(SeekFrom::Start(size - TRAILER))?;
+    file.seek(SeekFrom::Start(end - TRAILER))?;
     let mut trailer = [0u8; TRAILER as usize];
     file.read_exact(&mut trailer)?;
     let kind = match &trailer[8..] {
@@ -118,7 +125,7 @@ pub fn read_trailer(exe: &Path) -> io::Result<Option<(Kind, u64, u64)>> {
         _ => return Ok(None),
     };
     let len = u64::from_le_bytes(trailer[..8].try_into().expect("eight bytes"));
-    let Some(start) = (size - TRAILER).checked_sub(len) else {
+    let Some(start) = (end - TRAILER).checked_sub(len) else {
         return Ok(None);
     };
     Ok(Some((kind, start, len)))
@@ -421,8 +428,17 @@ pub fn make_payload(version: &str, entry: &str, files: &[PackFile]) -> Result<Ve
     make_payload_with_dirs(version, entry, files, &[])
 }
 
+/// Like [`make_payload`], using fast deflate for low-latency incremental `xmas build`.
+pub fn make_payload_fast(version: &str, entry: &str, files: &[PackFile]) -> Result<Vec<u8>, String> {
+    make_payload_inner(version, entry, files, &[], Compression::fast())
+}
+
 /// [`make_payload`], with empty directories that should exist too.
 pub fn make_payload_with_dirs(version: &str, entry: &str, files: &[PackFile], dirs: &[String]) -> Result<Vec<u8>, String> {
+    make_payload_inner(version, entry, files, dirs, Compression::best())
+}
+
+fn make_payload_inner(version: &str, entry: &str, files: &[PackFile], dirs: &[String], level: Compression) -> Result<Vec<u8>, String> {
     if !files.iter().any(|file| file.name == entry) {
         return Err(format!("the payload has no {entry}"));
     }
@@ -433,7 +449,7 @@ pub fn make_payload_with_dirs(version: &str, entry: &str, files: &[PackFile], di
     let mut index = Vec::with_capacity(sorted.len());
     let mut hasher = Sha256::new();
     for file in sorted {
-        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        let mut encoder = DeflateEncoder::new(Vec::new(), level);
         encoder.write_all(&file.data).map_err(|e| e.to_string())?;
         let deflated = encoder.finish().map_err(|e| e.to_string())?;
         // Not worth inflating for less than a twentieth.

@@ -403,11 +403,6 @@ impl ModuleLoader for Loader {
         specifier: &str,
         _attributes: &ModuleImportAttributes,
     ) -> Result<String, Value> {
-        // A specifier somebody resolved already answers from that decision first: it may name a
-        // file, or a module this runtime ships, and either way the caller's answer is the one meant.
-        if let Some(name) = self.modules.aliased(referrer, specifier) {
-            return Ok(name);
-        }
         // Inside a realm, a name that realm provided means its own values, whatever any other
         // realm provided under the same name.
         if let Some(realm) = self.modules.owner(referrer)
@@ -415,12 +410,27 @@ impl ModuleLoader for Loader {
         {
             return Ok(name);
         }
+        // Tier 1: Built-in runtime modules (node:*, xmas:*, tachyon:*, or pre-registered).
         if self.modules.is_native(specifier)
+            || specifier.starts_with("tachyon:")
             || self.modules.is_provided(specifier)
             || self.modules.get(specifier).is_some()
         {
             return Ok(specifier.to_owned());
         }
+        // Tier 2: Embedded chunks / pre-resolved aliases (e.g. from xmas build manifest or xmas:realm).
+        if let Some(name) = self.modules.aliased(referrer, specifier) {
+            return Ok(name);
+        }
+        if referrer == "<aot-entry>" {
+            if let Some(vfs) = crate::vfs::get() {
+                let vfs_entry = crate::paths::specifier(&vfs.entry());
+                if let Ok(path) = crate::resolve::resolve(&vfs_entry, specifier) {
+                    return Ok(path);
+                }
+            }
+        }
+        // Tier 3: Host ModuleLoader filesystem resolution.
         match crate::resolve::resolve(referrer, specifier) {
             Ok(path) => Ok(path),
             // Nothing on disk. If the specifier names a package, the import is a request for it:

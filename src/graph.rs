@@ -42,7 +42,9 @@ pub struct ScannedModule {
 pub struct ScanStats {
     pub total_modules: usize,
     pub cache_hits: usize,
+    #[allow(dead_code)]
     pub cache_misses: usize,
+    #[allow(dead_code)]
     pub sig_changed: usize,
 }
 
@@ -114,6 +116,7 @@ impl ScannedGraph {
 
     /// Returns whether the entire graph is pure static ESM compatible with direct AOT linking
     /// (no CJS modules, no JSON/Wasm modules, no namespace/star re-exports, no dynamic imports).
+    #[allow(dead_code)]
     pub fn is_pure_static_esm(&self) -> bool {
         for m in self.modules.values() {
             if m.is_cjs
@@ -132,6 +135,7 @@ impl ScannedGraph {
     }
 
     /// Returns whether any module uses `//@tachyon struct` or `//@tachyon kernel`.
+    #[allow(dead_code)]
     pub fn has_tachyon_extensions(&self) -> bool {
         self.modules
             .values()
