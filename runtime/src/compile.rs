@@ -92,6 +92,15 @@ fn script_kind(kind: Kind) -> ScriptKind {
     }
 }
 
+fn virtual_file_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Js => "/input.js",
+        Kind::Ts => "/input.ts",
+        Kind::Tsx => "/input.tsx",
+        Kind::Jsx => "/input.jsx",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum JsxConfig {
     ClassicDefault,
@@ -352,19 +361,25 @@ fn report(path: &str, source: &str, offset: Option<usize>, message: &str) -> Str
 /// Whether `source` is a module the engine could compile, without compiling it.
 pub fn check(path: &str, source: &str) -> Result<(), String> {
     count_parse(path, "compile");
+    let kind = kind_of(path);
     let region = tsrs_core::arena::Region::new_scratch(65536);
     let _scope = region.enter();
     let file = tsrs_parser::parse_source_file(
         SourceFileParseOptions {
-            file_name: "/input.tsx".into(),
+            file_name: virtual_file_name(kind).into(),
             ..Default::default()
         },
         source,
-        script_kind(kind_of(path)),
+        script_kind(kind),
     );
     // Ignore TS1108 (A 'return' statement can only be used within a function body) so CommonJS
     // top-level returns are accepted here just as before.
-    if let Some(d) = file.diagnostics().iter().find(|d| d.code() != 1108) {
+    let first_err = file
+        .diagnostics()
+        .iter()
+        .chain(file.js_diagnostics())
+        .find(|d| d.code() != 1108);
+    if let Some(d) = first_err {
         return Err(report(path, source, d.pos().map(|p| p as usize), &d.localize()));
     }
     Ok(())
@@ -729,7 +744,7 @@ fn rewrite_custom_jsx(
     let _scope = region.enter();
     let file = tsrs_parser::parse_source_file(
         SourceFileParseOptions {
-            file_name: "/input.tsx".into(),
+            file_name: virtual_file_name(kind).into(),
             ..Default::default()
         },
         source,
