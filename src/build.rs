@@ -213,40 +213,63 @@ pub fn run(args: BuildArgs) -> anyhow::Result<()> {
     let has_dynamic_chunks = scanned.modules.len() > static_closure.len()
         || !scanned.dynamic_resolutions.is_empty();
 
-    let (vfs_payload, image_bytes, compiled_funcs, fallback_funcs, mode_label) = if static_pure_esm {
-        // Direct multi-module AOT linking via tachyon-aot::compile_modules_to_image
+    // Skip direct multi-module AOT when any static module is a large bundled npm dist file (> 64KB)
+    // so we avoid unnecessary NJVM lowering work on large third-party libraries.
+    let has_large_vendor = static_closure.iter().any(|id| {
+        scanned.modules.get(id).is_some_and(|m| {
+            m.source.len() > 65_536 && m.path.components().any(|c| c.as_os_str() == "node_modules")
+        })
+    });
+    let direct_aot_attempt = if static_pure_esm && !has_large_vendor {
         let aot_graph = build_tachyon_module_graph(&scanned, &static_closure);
         let graph_key = format!("aot-{}", scanned.fingerprint(args.opt_level, false));
-
-        let (image_bytes, compiled_funcs, fallback_funcs) = if !args.no_cache {
+        if !args.no_cache {
             if let Some(cached_img) = cache.get_image(&graph_key) {
-                (cached_img, 0usize, 0usize)
+                if cached_img.is_empty() {
+                    None
+                } else {
+                    Some((cached_img, 0usize, 0usize))
+                }
             } else {
-                let (img, out) = compile_modules_to_image(&aot_graph, opt_level, 0)
-                    .map_err(|e| anyhow::anyhow!("multi-module AOT compilation failed: {e}"))?;
-                let _ = cache.put_image(&graph_key, &img);
-                (img, out.compiled_functions, out.fallback_functions)
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    compile_modules_to_image(&aot_graph, opt_level, 0)
+                })) {
+                    Ok(Ok((img, out))) => {
+                        let _ = cache.put_image(&graph_key, &img);
+                        Some((img, out.compiled_functions, out.fallback_functions))
+                    }
+                    _ => {
+                        let _ = cache.put_image(&graph_key, &[]);
+                        None
+                    }
+                }
             }
         } else {
-            let (img, out) = compile_modules_to_image(&aot_graph, opt_level, 0)
-                .map_err(|e| anyhow::anyhow!("multi-module AOT compilation failed: {e}"))?;
-            (img, out.compiled_functions, out.fallback_functions)
-        };
-
-        // If the static closure has dynamic import() targets, embed them in the companion VFS
-        let vfs_payload = if has_dynamic_chunks {
-            Some(build_companion_vfs(&scanned, &resolver)?)
-        } else {
-            None
-        };
-
-        let label = if has_dynamic_chunks {
-            "multi-aot+chunks"
-        } else {
-            "multi-aot"
-        };
-        (vfs_payload, image_bytes, compiled_funcs, fallback_funcs, label)
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                compile_modules_to_image(&aot_graph, opt_level, 0)
+            })) {
+                Ok(Ok((img, out))) => Some((img, out.compiled_functions, out.fallback_functions)),
+                _ => None,
+            }
+        }
     } else {
+        None
+    };
+
+    let (vfs_payload, image_bytes, compiled_funcs, fallback_funcs, mode_label) =
+        if let Some((image_bytes, compiled_funcs, fallback_funcs)) = direct_aot_attempt {
+            let vfs_payload = if has_dynamic_chunks {
+                Some(build_companion_vfs(&scanned, &resolver)?)
+            } else {
+                None
+            };
+            let label = if has_dynamic_chunks {
+                "multi-aot+chunks"
+            } else {
+                "multi-aot"
+            };
+            (vfs_payload, image_bytes, compiled_funcs, fallback_funcs, label)
+        } else {
         // Hybrid module graph (CJS/ESM interop, node_modules, export *, namespace imports,
         // JSON/Wasm, or automatic tsconfig JSX): pack real module files into companion XMASPK3
         // VFS (zero JS text-level Scope Hoisting) and boot via an AOT-compiled Tachyon Image v1.
@@ -583,27 +606,34 @@ fn common_ancestor(paths: &[PathBuf]) -> PathBuf {
     out
 }
 
-/// Packs `[ xmas-stub ][ optional XMASPK3 VFS + 16B trailer ][ Tachyon Image v1 ][ 16B TACHEND1 trailer ]`.
+/// Packs `[ xmas-stub ][ optional XMASPK3 VFS + 16B trailer ][ Tachyon Image v1 ][ 16B TACHEND1 trailer ]`
+/// using kernel-level file copy (`std::fs::copy`) + append to avoid duplicating the stub in RAM.
 fn write_packed_exe(
     stub_path: &Path,
     vfs_payload: Option<&[u8]>,
     image_bytes: &[u8],
     output_exe: &Path,
 ) -> anyhow::Result<()> {
-    let stub_bytes = std::fs::read(stub_path)
-        .with_context(|| format!("failed to read stub {}", stub_path.display()))?;
-    let mut prefix = Vec::with_capacity(
-        stub_bytes.len() + vfs_payload.map_or(0, |v| v.len() + 16),
-    );
-    prefix.extend_from_slice(&stub_bytes);
+    use std::io::Write;
+    std::fs::copy(stub_path, output_exe).with_context(|| {
+        format!(
+            "failed to copy stub {} to {}",
+            stub_path.display(),
+            output_exe.display()
+        )
+    })?;
+    let mut out = std::fs::OpenOptions::new()
+        .append(true)
+        .open(output_exe)
+        .with_context(|| format!("failed to open {} for append", output_exe.display()))?;
     if let Some(vfs) = vfs_payload {
-        prefix.extend_from_slice(vfs);
-        prefix.extend_from_slice(&(vfs.len() as u64).to_le_bytes());
-        prefix.extend_from_slice(PACK_MAGIC);
+        out.write_all(vfs)?;
+        out.write_all(&(vfs.len() as u64).to_le_bytes())?;
+        out.write_all(PACK_MAGIC)?;
     }
-    let packed = pack_standalone_executable(&prefix, image_bytes);
-    std::fs::write(output_exe, packed)
-        .with_context(|| format!("failed to write {}", output_exe.display()))?;
+    let trailer = pack_standalone_executable(&[], image_bytes);
+    out.write_all(&trailer)?;
+    out.flush()?;
 
     #[cfg(unix)]
     {
