@@ -15,6 +15,18 @@ interface ImportMetaEnv {
     readonly DEV: boolean;
 }
 
+interface ImportMetaHot {
+    /** Persistent data object preserved across hot updates for this module. */
+    readonly data: Record<string, any>;
+    /** Accept hot updates for this module or for one or more direct dependencies. */
+    accept(): void;
+    accept(cb: (newModule: Record<string, any> | undefined) => void): void;
+    accept(dep: string, cb?: (newDep: Record<string, any> | undefined) => void): void;
+    accept(deps: readonly string[], cb?: (newDeps: Array<Record<string, any> | undefined>) => void): void;
+    /** Register a cleanup callback invoked before this module is replaced or invalidated. */
+    dispose(cb: (data: Record<string, any>) => void): void;
+}
+
 interface ImportMeta {
     /** The module's URL: `file://...` for a file on disk. */
     readonly url: string;
@@ -41,4 +53,6 @@ interface ImportMeta {
      * second `parent` argument is not supported: it is ignored.
      */
     resolve(specifier: string): string;
+    /** Hot Module Replacement API, present when running with `--hmr`. */
+    readonly hot?: ImportMetaHot;
 }

@@ -96,6 +96,9 @@ enum Commands {
             action = clap::ArgAction::Append
         )]
         watch: Vec<String>,
+        /// Enable module-level Hot Module Replacement (import.meta.hot)
+        #[arg(long)]
+        hmr: bool,
         /// Arguments passed to the script when running a file directly
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
@@ -397,10 +400,15 @@ fn main() -> anyhow::Result<()> {
 
         Commands::Init { dir } => cmd_init(dir.as_deref()),
 
-        Commands::Run { name, watch, args } if PathBuf::from(name.as_str()).is_file() => {
+        Commands::Run { name, watch, hmr, args } if PathBuf::from(name.as_str()).is_file() => {
             let file = PathBuf::from(name.as_str());
             let (watch_enabled, watch_paths) = parse_watch_flag(&watch);
-            if watch_enabled {
+            if hmr {
+                let mut script_args = vec![name.to_string()];
+                script_args.extend(args.iter().map(|a| a.to_string_lossy().into_owned()));
+                libxmasrt::hmr::run_file_hmr(&file, &cli.preload, &script_args, &watch_paths)
+                    .map_err(|error| anyhow::anyhow!("{error}"))
+            } else if watch_enabled {
                 commands::cmd_run_file_watch(&file, &cli.preload, &args, &watch_paths)
                     .map_err(|error| anyhow::anyhow!("{error:#}"))
             } else {

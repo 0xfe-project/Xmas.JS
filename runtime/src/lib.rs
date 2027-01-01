@@ -5,6 +5,7 @@ pub mod compile_cache;
 pub mod deps;
 pub mod driver;
 pub mod entry;
+pub mod hmr;
 pub mod host;
 pub mod meta;
 pub mod modules;

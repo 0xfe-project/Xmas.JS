@@ -36,8 +36,9 @@ pub struct Context {
 }
 
 /// Every property `import.meta` has here.
-pub const PROPERTIES: [&str; 9] =
-    ["url", "path", "filename", "dir", "dirname", "file", "main", "env", "resolve"];
+pub const PROPERTIES: [&str; 10] = [
+    "url", "path", "filename", "dir", "dirname", "file", "main", "env", "resolve", "hot",
+];
 
 /// One property of a module's `import.meta`, in terms that need no engine to hold.
 ///
@@ -51,6 +52,8 @@ pub enum Meta {
     Env,
     /// `import.meta.resolve`, resolving against this URL.
     Resolve(String),
+    /// `import.meta.hot`, bound to this module's canonical path when HMR is active.
+    Hot(String),
 }
 
 /// What the text says about `import.meta`: whether it is used at all, and the property names read
@@ -138,6 +141,7 @@ pub fn properties(
             "main" => Some(Meta::Bool(context.main.as_deref() == Some(name))),
             "env" => Some(Meta::Env),
             "resolve" => Some(Meta::Resolve(url.clone())),
+            "hot" => Some(Meta::Hot(crate::resolve::split_suffix(path).0.to_owned())),
             _ => text(property, &url).map(Meta::Text),
         };
         match value {
