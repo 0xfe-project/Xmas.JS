@@ -11,8 +11,6 @@ use std::path::PathBuf;
 use clap::{CommandFactory, Parser, Subcommand};
 
 mod build;
-#[cfg(feature = "compile")]
-mod compile;
 use compact_str::CompactString;
 use libxmasrt::package::{self, commands, Options};
 
@@ -190,10 +188,6 @@ enum Commands {
         dir: Option<PathBuf>,
     },
 
-    /// Bundle a program and append it to a runtime binary: one executable, nothing to install
-    ///
-    /// See runtime/docs/compile.md.
-    Compile(CompileArgs),
 
     /// `xmas <file> [args]`: run a module as a program
     #[command(external_subcommand)]
@@ -219,119 +213,11 @@ enum Commands {
     },
 }
 
-/// `xmas bundle`'s flags, after tsdown's.
-#[cfg(feature = "compile")]
-#[derive(clap::Args)]
-struct BundleArgs {
-    /// Entry modules (.ts, .tsx, .js, .mjs ...); each becomes `<out-dir>/<file stem>.js`
-    #[arg(required = true, value_name = "ENTRIES")]
-    entries: Vec<PathBuf>,
-
-    /// Output directory
-    #[arg(short = 'o', long, value_name = "DIR", default_value = "dist")]
-    out_dir: PathBuf,
-
-    /// One entry only: write the entry chunk to exactly this file
-    #[arg(long, value_name = "FILE", conflicts_with = "clean")]
-    outfile: Option<PathBuf>,
-
-    /// Empty the output directory before writing
-    #[arg(long)]
-    clean: bool,
-
-    /// Minify (off by default: dead code is still dropped, names and lines are kept)
-    #[arg(long)]
-    minify: bool,
-
-    /// Split shared and dynamically imported code into chunks (the default with several entries)
-    #[arg(long, overrides_with = "no_split")]
-    split: bool,
-
-    /// Put everything, dynamic imports included, into one file (the default with one entry)
-    #[arg(long, overrides_with = "split")]
-    no_split: bool,
-
-    /// Output format
-    #[arg(long, value_enum, default_value_t = BundleFormat::Esm)]
-    format: BundleFormat,
-
-    /// Write source maps: linked (a .map file beside each chunk, the default), inline or hidden
-    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "linked", value_name = "KIND")]
-    sourcemap: Option<BundleSourcemap>,
-
-    /// Replace a global expression with a value, as in `--define process.env.NODE_ENV='"production"'` (repeatable)
-    #[arg(long, value_name = "K=V")]
-    define: Vec<String>,
-
-    /// The tsconfig.json to read (default: the nearest one to each file)
-    #[arg(long, value_name = "PATH")]
-    tsconfig: Option<PathBuf>,
-
-    /// Which packages stay imports: bundle (none), deps (package.json dependencies,
-    /// peerDependencies and optionalDependencies) or external (all)
-    #[arg(long, value_enum, default_value_t = BundlePackages::Bundle)]
-    packages: BundlePackages,
-
-    /// Keep this specifier (and its subpaths; `*` globs) as an import, over --packages (repeatable)
-    #[arg(long, value_name = "PATTERN")]
-    external: Vec<String>,
-
-    /// Put this specifier inside the bundle, over --packages and --external (repeatable)
-    #[arg(long, value_name = "PATTERN")]
-    no_external: Vec<String>,
-
-    /// With --packages deps, keep workspace packages as imports too (by default they are bundled)
-    #[arg(long)]
-    external_workspace: bool,
-
-    /// Also copy the files this glob matches (relative to the working directory; `*`, `**`, `?`)
-    /// into the output's `_assets/`, at their place in the source tree (repeatable): for a file
-    /// the program reads in a way the bundler cannot follow
-    #[arg(long = "asset", value_name = "GLOB")]
-    asset: Vec<String>,
-}
-
-#[cfg(feature = "compile")]
-use compile::CompileArgs;
-
-/// A build without the bundler takes `xmas compile` with anything after it, only to say where it is.
-#[cfg(not(feature = "compile"))]
-#[derive(clap::Args)]
-struct CompileArgs {
-    #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
-    _args: Vec<std::ffi::OsString>,
-}
-
-/// A build without the bundler takes `xmas bundle` with anything after it, only to say where the
-/// bundler is: the flags above would be dead weight in the embed builds.
-#[cfg(not(feature = "compile"))]
+/// Placeholder args for `xmas bundle` (currently under construction).
 #[derive(clap::Args)]
 struct BundleArgs {
     #[arg(num_args = 0.., trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
     _args: Vec<std::ffi::OsString>,
-}
-
-#[cfg(feature = "compile")]
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum BundleFormat {
-    Esm,
-    Cjs,
-}
-
-#[cfg(feature = "compile")]
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum BundleSourcemap {
-    Linked,
-    Inline,
-    Hidden,
-}
-
-#[cfg(feature = "compile")]
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum BundlePackages {
-    Bundle,
-    Deps,
-    External,
 }
 
 struct EvalArgs {
@@ -476,15 +362,8 @@ fn main() -> anyhow::Result<()> {
             workers,
         } => serve(&entry, &host, port, workers),
 
-        #[cfg(feature = "compile")]
-        Commands::Bundle(args) => cmd_bundle(args),
-
-        #[cfg(not(feature = "compile"))]
         Commands::Bundle(_) => {
-            eprintln!(
-                "error: xmas {VERSION} has no bundler; `xmas bundle` is in the standalone build (the \
-                 xmas-<tag>-<target> release assets), or build with --features compile"
-            );
+            eprintln!("working on it");
             std::process::exit(2)
         }
 
@@ -512,17 +391,6 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-        #[cfg(feature = "compile")]
-        Commands::Compile(args) => compile::run(args, own_build()),
-
-        #[cfg(not(feature = "compile"))]
-        Commands::Compile(_) => {
-            eprintln!(
-                "error: xmas {VERSION} has no bundler; `xmas compile` is in the standalone build (the \
-                 xmas-<tag>-<target> release assets), or build with --features compile"
-            );
-            std::process::exit(2)
-        }
 
         Commands::Script(words) => {
             let file = PathBuf::from(&words[0]);
@@ -592,8 +460,8 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
     libxmasrt::package::progress::set_verbose(options.verbose);
 
     let done = match command {
-        Commands::Build(_) | Commands::Check { .. } | Commands::Init { .. } | Commands::Compile(_) | Commands::Bundle(_) => {
-            unreachable!("build, check, init, compile, and bundle are handled before package_command")
+        Commands::Build(_) | Commands::Check { .. } | Commands::Init { .. } | Commands::Bundle(_) => {
+            unreachable!("build, check, init, and bundle are handled before package_command")
         }
         Commands::Install => commands::cmd_install(&options),
         Commands::Update => commands::cmd_update(&options),
@@ -616,121 +484,6 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
     done.map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
-
-/// Which embed build this binary is, if it is one: `xmas compile` then packs onto itself for its
-/// own platform instead of downloading the same thing.
-#[cfg(feature = "compile")]
-fn own_build() -> Option<libxmasrt::stubs::Build> {
-    use libxmasrt::stubs::Build;
-    if cfg!(feature = "standalone") {
-        None
-    } else if cfg!(feature = "full-embed") {
-        Some(Build::FullEmbed)
-    } else if cfg!(feature = "small-embed") {
-        Some(Build::SmallEmbed)
-    } else {
-        None
-    }
-}
-
-#[cfg(feature = "compile")]
-fn cmd_bundle(args: BundleArgs) -> anyhow::Result<()> {
-    use libxmasrt::bundle;
-
-    let mut define = Vec::new();
-    for pair in &args.define {
-        let Some((key, value)) = pair.split_once('=') else {
-            anyhow::bail!("--define {pair}: expected KEY=VALUE, as in --define process.env.NODE_ENV='\"production\"'");
-        };
-        define.push((key.trim().to_owned(), value.to_owned()));
-    }
-    let options = bundle::Options {
-        entries: args.entries,
-        out_dir: args.out_dir,
-        outfile: args.outfile,
-        clean: args.clean,
-        minify: args.minify,
-        split: if args.split {
-            Some(true)
-        } else if args.no_split {
-            Some(false)
-        } else {
-            None
-        },
-        format: match args.format {
-            BundleFormat::Esm => bundle::Format::Esm,
-            BundleFormat::Cjs => bundle::Format::Cjs,
-        },
-        sourcemap: args.sourcemap.map(|kind| match kind {
-            BundleSourcemap::Linked => bundle::Sourcemap::Linked,
-            BundleSourcemap::Inline => bundle::Sourcemap::Inline,
-            BundleSourcemap::Hidden => bundle::Sourcemap::Hidden,
-        }),
-        define,
-        tsconfig: args.tsconfig,
-        packages: match args.packages {
-            BundlePackages::Bundle => bundle::Packages::Bundle,
-            BundlePackages::Deps => bundle::Packages::Deps,
-            BundlePackages::External => bundle::Packages::External,
-        },
-        external: args.external,
-        no_external: args.no_external,
-        external_workspace: args.external_workspace,
-        assets: args.asset,
-    };
-    let started = std::time::Instant::now();
-    let output = match libxmasrt::run_bundle(&options) {
-        Ok(output) => output,
-        Err(message) => {
-            eprintln!("{message}");
-            eprintln!("error: the bundle failed");
-            std::process::exit(1)
-        }
-    };
-    for warning in &output.warnings {
-        eprintln!("{warning}");
-    }
-    let cwd = std::env::current_dir().unwrap_or_default();
-    let mut total = 0;
-    for file in &output.files {
-        let size = std::fs::metadata(file).map(|m| m.len()).unwrap_or(0);
-        total += size;
-        let shown = file.strip_prefix(&cwd).unwrap_or(file);
-        println!("  {}  {}", shown.display(), human_size(size));
-    }
-    if !output.assets.is_empty() {
-        let size: u64 = output.assets.iter().map(|f| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).sum();
-        total += size;
-        let dir = output.entries[0].parent().map(|d| d.join("_assets")).unwrap_or_default();
-        let shown = dir.strip_prefix(&cwd).unwrap_or(&dir);
-        println!(
-            "  {}/  {} file{}, {}",
-            shown.display(),
-            output.assets.len(),
-            if output.assets.len() == 1 { "" } else { "s" },
-            human_size(size)
-        );
-    }
-    println!(
-        "{} file{}, {} in {} ms",
-        output.files.len(),
-        if output.files.len() == 1 { "" } else { "s" },
-        human_size(total),
-        started.elapsed().as_millis()
-    );
-    Ok(())
-}
-
-#[cfg(feature = "compile")]
-fn human_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KiB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
-    }
-}
 
 /// Serve an app until the process is stopped.
 ///
@@ -769,7 +522,9 @@ fn cmd_check(files: &[PathBuf]) -> anyhow::Result<()> {
         }
         let source = std::fs::read_to_string(path)?;
         let kind = match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-            "ts" | "mts" | "cts" | "tsx" => tachyon_aot::SourceKind::TypeScript,
+            "ts" | "mts" | "cts" => tachyon_aot::SourceKind::TypeScript,
+            "tsx" => tachyon_aot::SourceKind::Tsx,
+            "jsx" => tachyon_aot::SourceKind::Jsx,
             _ => tachyon_aot::SourceKind::JavaScript,
         };
         let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("entry.js");

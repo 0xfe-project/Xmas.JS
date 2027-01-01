@@ -23,8 +23,6 @@ sqlite = ["dep:rusqlite"]
 image-module = ["dep:image"]
 # WebAssembly / WNJR engine (optional so small-embed / embed can strip it).
 wasm = ["dep:wnjr-core"]
-# Bundler / CLI tooling (rolldown).
-compile = ["dep:rolldown", "dep:rolldown_common", "dep:rolldown_error", "dep:string_wizard", "dep:anyhow", "dep:oxc_resolver"]
 # xmas:ffi - thin runtime dlopen/dlsym + JSCallback bridge (no libffi/libffi-sys; C calls/structs use tachyon:unsafe).
 ffi = ["dep:libloading"]
 # Full/libc feature: enables xmas:ffi and direct unix libc syscalls (excluded from small-embed / embed).
@@ -33,7 +31,7 @@ embed = []
 small-embed = []
 full-embed = ["libc", "sqlite", "image-module", "wasm"]
 full = ["libc", "sqlite", "image-module", "wasm"]
-standalone = ["libc", "compile", "sqlite", "image-module", "wasm"]
+standalone = ["libc", "sqlite", "image-module", "wasm"]
 
 [dependencies]
 rusqlite = { version = "0.37", optional = true, default-features = false, features = ["bundled"] }
@@ -125,12 +123,6 @@ rand = "0.8.5"
 which = "8.0.0"
 owo-colors = "4.2.3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "fs", "io-util", "net"] }
-rolldown = { version = "=1.3.2", optional = true }
-rolldown_common = { version = "=1.3.2", optional = true }
-rolldown_error = { version = "=1.3.2", optional = true }
-anyhow = { version = "1", optional = true }
-string_wizard = { version = "=1.3.2", optional = true }
-oxc_resolver = { version = "=11.24.3", optional = true }
 libloading = { version = "0.9", optional = true }
 libc = { version = "0.2", optional = true }
 

@@ -40,14 +40,13 @@ flate2 = { version = "1.1.11", default-features = false, features = ["rust_backe
 libc = "0.2"
 
 [features]
-default = ["sqlite", "image-module", "wasm", "libc", "compile"]
+default = ["sqlite", "image-module", "wasm", "libc"]
 sqlite = ["libxmasrt/sqlite"]
 image-module = ["libxmasrt/image-module"]
 wasm = ["libxmasrt/wasm"]
-compile = ["libxmasrt/compile"]
 ffi = ["libxmasrt/ffi"]
 libc = ["libxmasrt/libc"]
-standalone = ["libc", "compile", "sqlite", "image-module", "wasm"]
+standalone = ["libc", "sqlite", "image-module", "wasm"]
 full = ["libc", "sqlite", "image-module", "wasm"]
 full-embed = ["libc", "sqlite", "image-module", "wasm"]
 embed = []

@@ -1,5 +1,5 @@
-//! `xmas build`: bundle and compile JS/TS into a standalone native executable via
-//! rolldown + `tachyon-aot` (`Tachyon Image v1` + `TACHEND1` trailer appended to `xmas-stub`).
+//! `xmas build`: compile a JS/TS/JSX/TSX entry file into a standalone native executable via
+//! `tachyon-aot` (`Tachyon Image v1` + `TACHEND1` trailer appended to `xmas-stub`).
 //!
 //! Default path is linkerless (zero `clang` / `ld` invocation). Pass `--linker`
 //! to fall back to the system C linker when linking extra native libraries.
@@ -15,7 +15,7 @@ use tachyon_aot::{
 
 #[derive(clap::Args)]
 pub struct BuildArgs {
-    /// Entry JS/TS module to compile
+    /// Entry JS/TS/JSX/TSX module to compile
     #[arg(value_name = "ENTRY")]
     pub entry: PathBuf,
 
@@ -42,7 +42,9 @@ pub struct BuildArgs {
 
 fn source_kind_for(path: &Path) -> SourceKind {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
-        "ts" | "mts" | "cts" | "tsx" => SourceKind::TypeScript,
+        "ts" | "mts" | "cts" => SourceKind::TypeScript,
+        "tsx" => SourceKind::Tsx,
+        "jsx" => SourceKind::Jsx,
         _ => SourceKind::JavaScript,
     }
 }
@@ -83,99 +85,20 @@ fn find_xmas_stub(explicit: Option<&Path>) -> anyhow::Result<PathBuf> {
     )
 }
 
-#[cfg(feature = "compile")]
-struct TempBundleDir(PathBuf);
-
-#[cfg(feature = "compile")]
-impl Drop for TempBundleDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[cfg(feature = "compile")]
-fn bundle_entry(entry: &Path) -> anyhow::Result<(String, String, SourceKind)> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "xmas-build-bundle-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed),
-    ));
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-    std::fs::create_dir_all(&tmp_dir)
-        .with_context(|| format!("failed to create temp bundle dir {}", tmp_dir.display()))?;
-    let _guard = TempBundleDir(tmp_dir.clone());
-
-    let stem = entry
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("entry");
-    let bundle_name = format!("{stem}.bundle.mjs");
-    let out_file = tmp_dir.join(&bundle_name);
-
-    let options = libxmasrt::bundle::Options {
-        entries: vec![entry.to_path_buf()],
-        out_dir: tmp_dir.clone(),
-        outfile: Some(out_file.clone()),
-        clean: false,
-        minify: false,
-        split: Some(false),
-        format: libxmasrt::bundle::Format::Esm,
-        packages: libxmasrt::bundle::Packages::Bundle,
-        ..Default::default()
-    };
-
-    let output = libxmasrt::run_bundle(&options)
-        .map_err(|e| anyhow::anyhow!("bundling {} failed: {e}", entry.display()))?;
-    for warning in &output.warnings {
-        eprintln!("warning: {warning}");
-    }
-    let entry_chunk = output
-        .entries
-        .first()
-        .cloned()
-        .unwrap_or(out_file);
-    let source = std::fs::read_to_string(&entry_chunk)
-        .with_context(|| format!("failed to read bundled output {}", entry_chunk.display()))?;
-    Ok((bundle_name, source, SourceKind::JavaScript))
-}
-
 pub fn run(args: BuildArgs) -> anyhow::Result<()> {
     let entry = &args.entry;
     if !entry.is_file() {
         bail!("entry file not found: {}", entry.display());
     }
 
-    let (filename, source, source_kind) = {
-        #[cfg(feature = "compile")]
-        {
-            if args.script {
-                let src = std::fs::read_to_string(entry)
-                    .with_context(|| format!("failed to read {}", entry.display()))?;
-                let name = entry
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("entry.js")
-                    .to_owned();
-                (name, src, source_kind_for(entry))
-            } else {
-                bundle_entry(entry)?
-            }
-        }
-        #[cfg(not(feature = "compile"))]
-        {
-            let src = std::fs::read_to_string(entry)
-                .with_context(|| format!("failed to read {}", entry.display()))?;
-            let name = entry
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("entry.js")
-                .to_owned();
-            (name, src, source_kind_for(entry))
-        }
-    };
+    let source = std::fs::read_to_string(entry)
+        .with_context(|| format!("failed to read {}", entry.display()))?;
+    let filename = entry
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("entry.js")
+        .to_owned();
+    let source_kind = source_kind_for(entry);
 
     let mut output_exe = match args.output {
         Some(p) => p,
