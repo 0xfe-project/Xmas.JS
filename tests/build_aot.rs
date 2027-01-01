@@ -356,3 +356,188 @@ globalThis.__aot_direct_out = path.join("xmas", "aot", "ok");
         .expect("eval global failed");
     assert_eq!(libxmasrt::testkit::text_of(&val).as_deref(), Some("xmas/aot/ok"));
 }
+/// Builds `entry` with `xmas build --stub <xmas-stub>`, copies ONLY the produced binary
+/// into a brand-new empty directory (no source files, no node_modules), runs it there,
+/// and verifies stdout.
+fn assert_standalone_isolated(dir: &Path, entry: &Path, expected_stdout: &str) {
+    let out_exe = dir.join(if cfg!(windows) { "app.exe" } else { "app.bin" });
+    let build_out = xmas()
+        .arg("build")
+        .arg(entry)
+        .arg("-o")
+        .arg(&out_exe)
+        .arg("--stub")
+        .arg(xmas_stub())
+        .current_dir(dir)
+        .output()
+        .expect("xmas build failed to spawn");
+    let (build_stdout, build_stderr) = text(&build_out);
+    assert!(
+        build_out.status.success(),
+        "xmas build failed ({:?}):
+stdout: {build_stdout}
+stderr: {build_stderr}",
+        build_out.status,
+    );
+
+    let isolated = scratch("isolated-run");
+    let copied = isolated.join(if cfg!(windows) { "standalone.exe" } else { "standalone" });
+    std::fs::copy(&out_exe, &copied).expect("copy standalone exe");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&copied, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let run_out = Command::new(&copied)
+        .current_dir(&isolated)
+        .output()
+        .expect("standalone executable failed to spawn");
+    let (stdout, stderr) = text(&run_out);
+    let _ = std::fs::remove_dir_all(&isolated);
+    assert!(
+        run_out.status.success(),
+        "standalone executable failed ({:?}):
+stdout: {stdout}
+stderr: {stderr}",
+        run_out.status,
+    );
+    assert_eq!(stdout.trim(), expected_stdout, "standalone stdout mismatch");
+}
+
+#[test]
+fn standalone_multi_module_ts_and_tsconfig_paths() {
+    let dir = scratch("multi-ts");
+    std::fs::create_dir_all(dir.join("src/lib")).unwrap();
+    std::fs::write(
+        dir.join("tsconfig.json"),
+        r#"{ "compilerOptions": { "baseUrl": ".", "paths": { "@lib/*": ["src/lib/*"] } } }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("src/lib/math.ts"),
+        "export const FACTOR: number = 6;
+export function mul(a: number, b: number): number { return a * b; }
+",
+    )
+    .unwrap();
+    let entry = dir.join("src/entry.ts");
+    std::fs::write(
+        &entry,
+        "import { mul, FACTOR } from '@lib/math';
+console.log('multi=' + mul(7, FACTOR));
+",
+    )
+    .unwrap();
+    assert_standalone_isolated(&dir, &entry, "multi=42");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn standalone_cross_module_tachyon_struct() {
+    let dir = scratch("struct-cross");
+    std::fs::write(
+        dir.join("types.ts"),
+        r#"//@tachyon struct
+export interface Vec2 {
+  x: f64;
+  y: f64;
+}
+"#,
+    )
+    .unwrap();
+    let entry = dir.join("main.ts");
+    std::fs::write(
+        &entry,
+        r#"import type { Vec2 } from "./types";
+import unsafe from "tachyon:unsafe";
+const sz = unsafe.sizeof<Vec2>();
+const offY = unsafe.offsetof<Vec2>("y");
+console.log("struct=" + sz + ":" + offY);
+"#,
+    )
+    .unwrap();
+    assert_standalone_isolated(&dir, &entry, "struct=16:8");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn standalone_esm_cjs_node_modules_and_dynamic_chunks() {
+    let dir = scratch("esm-cjs-dyn");
+    let pkg = dir.join("node_modules/cjs-pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::write(
+        pkg.join("package.json"),
+        r#"{ "name": "cjs-pkg", "main": "./index.cjs" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("index.cjs"),
+        "const helper = require('./helper.cjs');
+module.exports = { compute: (n) => helper.add(n, 10) };
+",
+    )
+    .unwrap();
+    std::fs::write(
+        pkg.join("helper.cjs"),
+        "exports.add = function(a, b) { return a + b; };
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("chunk.ts"),
+        "export const tag: string = 'chunk-ok';
+",
+    )
+    .unwrap();
+    let entry = dir.join("entry.ts");
+    std::fs::write(
+        &entry,
+        r#"import pkg from "cjs-pkg";
+const cryptoMod = await import("node:crypto");
+const lazy = await import("./chunk");
+const hash = cryptoMod.createHash("sha256").update("xmas").digest("hex").slice(0, 8);
+console.log("interop=" + pkg.compute(32) + ":" + lazy.tag + ":" + hash.length);
+"#,
+    )
+    .unwrap();
+    assert_standalone_isolated(&dir, &entry, "interop=42:chunk-ok:8");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn standalone_http_fetch_fs_crypto() {
+    let dir = scratch("http-fetch-fs");
+    let entry = dir.join("server_client.ts");
+    std::fs::write(
+        &entry,
+        r#"import http from "node:http";
+import fs from "node:fs";
+import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
+
+const tmpFile = path.join(os.tmpdir(), "xmas-aot-fs-" + process.pid + ".txt");
+fs.writeFileSync(tmpFile, "hello-fs");
+const fsVal = fs.readFileSync(tmpFile, "utf8");
+fs.unlinkSync(tmpFile);
+const digest = crypto.createHash("sha256").update(fsVal).digest("hex").slice(0, 6);
+
+const server = http.createServer((_req, res) => {
+  res.writeHead(200, { "content-type": "text/plain" });
+  res.end("ok:" + digest);
+});
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+const addr = server.address();
+const port = typeof addr === "object" && addr ? addr.port : 0;
+const resp = await fetch("http://127.0.0.1:" + port + "/ping");
+const body = await resp.text();
+server.close();
+console.log("http=" + resp.status + ":" + body + ":" + fsVal);
+"#,
+    )
+    .unwrap();
+    assert_standalone_isolated(&dir, &entry, "http=200:ok:c4f3b0:hello-fs");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
