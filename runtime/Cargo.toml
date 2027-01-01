@@ -97,12 +97,11 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-rustcrypto = { version = "0.1.0-pre.0", default-features = false, features = ["std", "tls12"] }
 webpki-roots = "1"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"] }
-oxc = { version = "^0.103.0", default-features = false, features = [
-    "transformer",
-    "codegen",
-    "semantic",
-    "ast_visit",
-] }
+tsrs_ast = "=7.1.0-rc.5"
+tsrs_binder = "=7.1.0-rc.5"
+tsrs_core = "=7.1.0-rc.5"
+tsrs_parser = "=7.1.0-rc.5"
+tsrs_scanner = "=7.1.0-rc.5"
 tracing = "0.1.40"
 tar = "0.4"
 base64 = "0.22"

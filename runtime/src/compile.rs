@@ -1,19 +1,17 @@
-//! Compilation layer: turn ts / tsx into something the engine can directly consume; plain js does not go through oxc.
+//! Compilation layer: turn ts / tsx / jsx into something the engine can directly consume;
+//! plain js does not go through the transpiler.
 //!
-//! Tachyon handles TypeScript and classic JSX. Custom React factories and automatic
-//! JSX still need OXC: Tachyon only exposes its fixed classic runtime.
+//! TypeScript and default classic JSX (`h` / `Fragment`) go straight through
+//! `tachyon_frontend::lower`. Custom React factories and automatic JSX from `tsconfig.json`
+//! rewrite JSX nodes using `tsrs_parser` before lowering any remaining TypeScript syntax.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use oxc::allocator::Allocator;
-use oxc::codegen::{Codegen, CodegenOptions, CommentOptions};
-use oxc::parser::{ParseOptions, Parser};
-use oxc::semantic::SemanticBuilder;
-use oxc::span::SourceType;
-use oxc::transformer::{JsxOptions, JsxRuntime, TransformOptions, Transformer, TypeScriptOptions};
+use tsrs_ast::{Kind as K, Node, SourceFileParseOptions};
+use tsrs_core::{P, ScriptKind};
 
 /// There should not be even one compilation on the request path. This counter is used to prove that.
 pub static COMPILES: AtomicUsize = AtomicUsize::new(0);
@@ -23,27 +21,27 @@ pub fn compile_count() -> usize {
 }
 
 thread_local! {
-    /// How many times oxc parsed a file on this thread to load it: a transpile, the CommonJS scan,
-    /// or an `import.meta` name check. Per thread, because a realm loads on its own thread and a
-    /// test asking about one realm should not count another's.
-    static OXC_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times the frontend parsed a file on this thread to load it: a transpile, the
+    /// CommonJS scan, or an `import.meta` name check. Per thread, because a realm loads on its
+    /// own thread and a test asking about one realm should not count another's.
+    static FRONTEND_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// The oxc parses made on this thread so far to load modules. A plain JavaScript module that is
-/// not CommonJS is meant to add none.
+/// The frontend parses made on this thread so far to load modules. A plain JavaScript module that
+/// is not CommonJS is meant to add none.
 pub fn oxc_parses() -> usize {
-    OXC_PARSES.with(std::cell::Cell::get)
+    FRONTEND_PARSES.with(std::cell::Cell::get)
 }
 
-/// Counts one oxc parse of `path`, made for `why`; `XMAS_COMPILE_CACHE_TRACE=1` prints it.
+/// Counts one frontend parse of `path`, made for `why`; `XMAS_COMPILE_CACHE_TRACE=1` prints it.
 pub(crate) fn count_parse(path: &str, why: &str) {
-    OXC_PARSES.with(|count| count.set(count.get() + 1));
-    crate::compile_cache::trace(format_args!("oxc parse ({why}) {path}"));
+    FRONTEND_PARSES.with(|count| count.set(count.get() + 1));
+    crate::compile_cache::trace(format_args!("frontend parse ({why}) {path}"));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Plain js: pass through directly; do not go through oxc
+    /// Plain js: pass through directly; do not go through the transpiler
     Js,
     Ts,
     Tsx,
@@ -80,15 +78,17 @@ fn has_scheme(path: &str) -> bool {
     };
     scheme.len() > 1
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
-fn source_type(kind: Kind) -> SourceType {
+fn script_kind(kind: Kind) -> ScriptKind {
     match kind {
-        Kind::Js => SourceType::mjs(),
-        Kind::Ts => SourceType::ts(),
-        Kind::Tsx => SourceType::tsx(),
-        Kind::Jsx => SourceType::jsx(),
+        Kind::Js => ScriptKind::JS,
+        Kind::Ts => ScriptKind::TS,
+        Kind::Tsx => ScriptKind::TSX,
+        Kind::Jsx => ScriptKind::JSX,
     }
 }
 
@@ -105,72 +105,24 @@ enum JsxConfig {
     },
 }
 
-fn transform_options(kind: Kind, path: &str) -> TransformOptions {
-    let jsx = if matches!(kind, Kind::Tsx | Kind::Jsx) {
-        match jsx_config_for(path) {
-            JsxConfig::ClassicDefault => JsxOptions {
-                runtime: JsxRuntime::Classic,
-                development: false,
-                pragma: Some("h".to_owned()),
-                pragma_frag: Some("Fragment".to_owned()),
-                ..JsxOptions::default()
-            },
-            JsxConfig::ClassicReact {
-                pragma,
-                pragma_frag,
-            } => JsxOptions {
-                runtime: JsxRuntime::Classic,
-                development: false,
-                pragma: Some(pragma),
-                pragma_frag: Some(pragma_frag),
-                ..JsxOptions::default()
-            },
-            JsxConfig::Automatic {
-                development,
-                import_source,
-            } => JsxOptions {
-                runtime: JsxRuntime::Automatic,
-                development,
-                import_source: Some(import_source),
-                pragma: None,
-                pragma_frag: None,
-                ..JsxOptions::default()
-            },
-        }
-    } else {
-        JsxOptions {
-            runtime: JsxRuntime::Classic,
-            development: false,
-            pragma: Some("h".to_owned()),
-            pragma_frag: Some("Fragment".to_owned()),
-            ..JsxOptions::default()
-        }
-    };
-    TransformOptions {
-        jsx,
-        typescript: TypeScriptOptions {
-            // Keep every import, including one whose binding nothing reads: a side-effect import
-            // is a module that has to run, and an unused binding is still a module to resolve and
-            // load. TypeScript erases those by default; in a runtime that means a package nobody
-            // looks for and a top level that never runs, so only "import type" is removed here.
-            only_remove_type_imports: true,
-            ..TypeScriptOptions::default()
-        },
-        ..TransformOptions::default()
-    }
-}
-
 fn jsx_config_for(path: &str) -> JsxConfig {
     if has_scheme(path) {
         return JsxConfig::ClassicDefault;
     }
-    let Some(dir) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+    let Some(dir) = Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
     else {
         return JsxConfig::ClassicDefault;
     };
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, JsxConfig>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(dir).cloned() {
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dir)
+        .cloned()
+    {
         return hit;
     }
     let resolved = resolve_jsx_from_ancestors(dir);
@@ -386,8 +338,7 @@ fn position(source: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-/// One line for a diagnostic: where it is, then what it says. The engine only carries the message
-/// and the span, so the position is worked out from the source we already have.
+/// One line for a diagnostic: where it is, then what it says.
 fn report(path: &str, source: &str, offset: Option<usize>, message: &str) -> String {
     match offset {
         Some(offset) => {
@@ -398,58 +349,31 @@ fn report(path: &str, source: &str, offset: Option<usize>, message: &str) -> Str
     }
 }
 
-/// The parse, in the one place that decides what a diagnostic says.
-///
-/// `compile` and `check` differ in what they do with the program, not in how it is read, so the
-/// options and the wording of a failure are here rather than in both.
-fn parse<'a>(
-    allocator: &'a Allocator,
-    path: &str,
-    source: &'a str,
-    kind: Kind,
-) -> Result<oxc::ast::ast::Program<'a>, String> {
-    count_parse(path, "compile");
-    let parsed = Parser::new(allocator, source, source_type(kind))
-        .with_options(ParseOptions {
-            // Parse regex literals on demand; do not run through every /.../ during the parse phase.
-            parse_regular_expression: false,
-            // A CommonJS file may return from its top level; cjs.rs wraps it in a function.
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    // A diagnostic first: a parser that gave up still usually left one, and the line it names is
-    // worth more than "the parser gave up".
-    if let Some(error) = parsed.errors.first() {
-        let offset = error
-            .labels
-            .as_ref()
-            .and_then(|labels| labels.first())
-            .map(|label| label.offset());
-        return Err(report(path, source, offset, &error.message));
-    }
-    if parsed.panicked {
-        return Err(format!("{path}: the parser gave up without a diagnostic"));
-    }
-    Ok(parsed.program)
-}
-
 /// Whether `source` is a module the engine could compile, without compiling it.
-///
-/// A plain JavaScript source is not compiled here -- `compile` hands it to the engine as it stands
-/// -- so asking whether it can be read at all is a parse and nothing else. A caller trying one
-/// reading of a snippet against another is the caller this exists for; nothing about loading
-/// changes, and nothing is cached.
 pub fn check(path: &str, source: &str) -> Result<(), String> {
-    let allocator = Allocator::default();
-    parse(&allocator, path, source, kind_of(path)).map(|_| ())
+    count_parse(path, "compile");
+    let region = tsrs_core::arena::Region::new_scratch(65536);
+    let _scope = region.enter();
+    let file = tsrs_parser::parse_source_file(
+        SourceFileParseOptions {
+            file_name: "/input.tsx".into(),
+            ..Default::default()
+        },
+        source,
+        script_kind(kind_of(path)),
+    );
+    // Ignore TS1108 (A 'return' statement can only be used within a function body) so CommonJS
+    // top-level returns are accepted here just as before.
+    if let Some(d) = file.diagnostics().iter().find(|d| d.code() != 1108) {
+        return Err(report(path, source, d.pos().map(|p| p as usize), &d.localize()));
+    }
+    Ok(())
 }
 
-/// Compile a piece of source code. Kind::Js is returned directly as-is, without even creating an allocator.
+/// Compile a piece of source code. Kind::Js is returned directly as-is, without parsing.
 ///
-/// TypeScript and JSX go through the frontend (or the transpile cache); plain JavaScript is passed through
-/// untouched. `import.meta` is not written into the code -- the loader hands its values to the
-/// engine beside the source (crate::meta) -- so what comes out of here is the same for every run.
+/// TypeScript and JSX go through the frontend (or the transpile cache); plain JavaScript is passed
+/// through untouched.
 pub fn compile(path: &str, source: &str) -> Result<String, String> {
     let kind = kind_of(path);
     if kind == Kind::Js {
@@ -496,53 +420,386 @@ pub fn transpile_cached(
     Ok((code, outcome))
 }
 
-/// Lower TypeScript and JSX for the module loader.
+/// Lower TypeScript and JSX for the module loader via `tachyon_frontend` (`tsrs`).
 fn transpile(path: &str, source: &str, kind: Kind) -> Result<String, String> {
     COMPILES.fetch_add(1, Ordering::Relaxed);
     crate::compile_cache::trace(format_args!("compile {path}"));
 
     use tachyon_frontend::{ParseGoal, SourceKind};
-    let input = match kind {
-        Kind::Ts => Some(SourceKind::TypeScript),
-        Kind::Jsx | Kind::Tsx if matches!(jsx_config_for(path), JsxConfig::ClassicDefault) => {
-            Some(if kind == Kind::Jsx { SourceKind::Jsx } else { SourceKind::Tsx })
-        }
-        _ => None,
+    let jsx_cfg = if matches!(kind, Kind::Jsx | Kind::Tsx) {
+        jsx_config_for(path)
+    } else {
+        JsxConfig::ClassicDefault
     };
-    if let Some(input) = input {
+    if kind == Kind::Ts || matches!(jsx_cfg, JsxConfig::ClassicDefault) {
+        let input = match kind {
+            Kind::Ts => SourceKind::TypeScript,
+            Kind::Jsx => SourceKind::Jsx,
+            Kind::Tsx => SourceKind::Tsx,
+            Kind::Js => SourceKind::JavaScript,
+        };
         return tachyon_frontend::lower(path, source, input, ParseGoal::Module)
             .map(|output| output.code)
             .map_err(|error| error.to_string());
     }
-    let allocator = Allocator::default();
-    let mut program = parse(&allocator, path, source, kind)?;
 
-    let scoping = SemanticBuilder::new()
-        .build(&program)
-        .semantic
-        .into_scoping();
-    let options = transform_options(kind, path);
-    let transformed = Transformer::new(&allocator, Path::new(path), &options)
-        .build_with_scoping(scoping, &mut program);
-    if let Some(error) = transformed.errors.first() {
-        let offset = error
-            .labels
-            .as_ref()
-            .and_then(|labels| labels.first())
-            .map(|label| label.offset());
-        return Err(report(path, source, offset, &error.message));
+    // Custom JSX factory or automatic JSX runtime configured in tsconfig.json:
+    // rewrite JSX nodes using tsrs_parser, then lower remaining TypeScript syntax if TSX.
+    let rewritten = rewrite_custom_jsx(path, source, kind, &jsx_cfg)?;
+    if kind == Kind::Tsx {
+        tachyon_frontend::lower(path, &rewritten, SourceKind::TypeScript, ParseGoal::Module)
+            .map(|output| output.code)
+            .map_err(|error| error.to_string())
+    } else {
+        Ok(rewritten)
+    }
+}
+
+fn node_start(source: &str, n: P<Node>) -> usize {
+    let end = n.end().source_offset().unwrap_or_default() as usize;
+    let raw_pos = n.pos().source_offset().unwrap_or(end as u32);
+    (tsrs_scanner::skip_trivia(source, raw_pos) as usize).min(end)
+}
+
+fn node_end(n: P<Node>) -> usize {
+    n.end().source_offset().unwrap_or_default() as usize
+}
+
+fn jsx_text_quote(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    for (i, part) in text.split('&').enumerate() {
+        if i == 0 {
+            decoded.push_str(part);
+            continue;
+        }
+        if let Some((entity, rest)) = part.split_once(';') {
+            let symbol = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some('\u{a0}'),
+                "copy" => Some('©'),
+                "reg" => Some('®'),
+                _ => entity
+                    .strip_prefix('#')
+                    .and_then(|num| {
+                        if let Some(hex) = num.strip_prefix(['x', 'X']) {
+                            u32::from_str_radix(hex, 16).ok()
+                        } else {
+                            num.parse().ok()
+                        }
+                    })
+                    .and_then(char::from_u32),
+            };
+            if let Some(c) = symbol {
+                decoded.push(c);
+                decoded.push_str(rest);
+                continue;
+            }
+        }
+        decoded.push('&');
+        decoded.push_str(part);
+    }
+    serde_json::to_string(&decoded).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+struct JsxRewriter<'a> {
+    source: &'a str,
+    cfg: &'a JsxConfig,
+    used_jsx: bool,
+    used_jsxs: bool,
+    used_jsx_dev: bool,
+    used_fragment: bool,
+}
+
+impl<'a> JsxRewriter<'a> {
+    fn text(&self, n: P<Node>) -> &'a str {
+        let s = node_start(self.source, n);
+        let e = node_end(n);
+        &self.source[s..e]
     }
 
-    let codegen = Codegen::new().with_options(CodegenOptions {
-        single_quote: false,
-        minify: false,
-        comments: CommentOptions::disabled(),
-        source_map_path: None,
-        indent_char: oxc::codegen::IndentChar::Space,
-        indent_width: 2,
-        initial_indent: 0,
-    });
-    Ok(codegen.build(&program).code)
+    fn nested(&mut self, n: P<Node>) -> String {
+        let base_start = node_start(self.source, n);
+        let base_end = node_end(n);
+        let mut edits = Vec::new();
+        self.collect_edits(n, &mut edits);
+        if edits.is_empty() {
+            return self.source[base_start..base_end].to_owned();
+        }
+        edits.sort_by_key(|(s, _, _)| *s);
+        let mut out = String::with_capacity(base_end - base_start + 32);
+        let mut at = base_start;
+        for (s, e, rep) in edits {
+            if s < at || e > base_end {
+                continue;
+            }
+            out.push_str(&self.source[at..s]);
+            out.push_str(&rep);
+            at = e;
+        }
+        out.push_str(&self.source[at..base_end]);
+        out
+    }
+
+    fn collect_edits(&mut self, n: P<Node>, edits: &mut Vec<(usize, usize, String)>) {
+        if matches!(n.kind(), K::JsxElement | K::JsxSelfClosingElement | K::JsxFragment) {
+            let s = node_start(self.source, n);
+            let e = node_end(n);
+            let rep = self.emit_jsx(n);
+            edits.push((s, e, rep));
+            return;
+        }
+        n.for_each_child(&mut |child| {
+            self.collect_edits(child, edits);
+            false
+        });
+    }
+
+    fn emit_jsx(&mut self, n: P<Node>) -> String {
+        let (tag, attributes, children) = match n.kind() {
+            K::JsxElement => {
+                let e = n.as_jsx_element();
+                let open = e.opening_element.as_jsx_opening_element();
+                (Some(open.tag_name), Some(open.attributes), e.children.nodes())
+            }
+            K::JsxSelfClosingElement => {
+                let open = n.as_jsx_self_closing_element();
+                (Some(open.tag_name), Some(open.attributes), &[][..])
+            }
+            _ => (None, None, n.as_jsx_fragment().children.nodes()),
+        };
+
+        let tag_expr = match tag {
+            None => match self.cfg {
+                JsxConfig::ClassicDefault => "Fragment".to_owned(),
+                JsxConfig::ClassicReact { pragma_frag, .. } => pragma_frag.clone(),
+                JsxConfig::Automatic { .. } => {
+                    self.used_fragment = true;
+                    "_Fragment".to_owned()
+                }
+            },
+            Some(id) => {
+                let key = self.text(id);
+                if !key.contains('.')
+                    && (key.starts_with(|c: char| c.is_ascii_lowercase())
+                        || key.contains(['-', ':']))
+                {
+                    format!("{key:?}")
+                } else {
+                    key.to_owned()
+                }
+            }
+        };
+
+        let mut props: Vec<String> = Vec::new();
+        let mut key_prop: Option<String> = None;
+        if let Some(attrs) = attributes {
+            let automatic = matches!(self.cfg, JsxConfig::Automatic { .. });
+            attrs.for_each_child(&mut |a| {
+                if a.kind() == K::JsxSpreadAttribute {
+                    let expr = self.nested(a.as_jsx_spread_attribute().expression);
+                    props.push(format!("...({expr})"));
+                } else if a.kind() == K::JsxAttribute {
+                    let attr = a.as_jsx_attribute();
+                    let key = self.text(attr.name);
+                    let value = attr.initializer.map_or_else(
+                        || "true".to_owned(),
+                        |v| match v.kind() {
+                            K::JsxExpression => v.as_jsx_expression().expression.map_or_else(
+                                || "undefined".to_owned(),
+                                |e| format!("({})", self.nested(e)),
+                            ),
+                            K::StringLiteral => jsx_text_quote(v.text()),
+                            _ => self.nested(v),
+                        },
+                    );
+                    if automatic && key == "key" {
+                        key_prop = Some(value);
+                    } else {
+                        props.push(format!("{key:?}:{value}"));
+                    }
+                }
+                false
+            });
+        }
+
+        let mut emitted_children: Vec<String> = Vec::new();
+        for &c in children {
+            match c.kind() {
+                K::JsxText => {
+                    let s = c.pos().source_offset().unwrap_or_default() as usize;
+                    let e = node_end(c);
+                    let text = &self.source[s..e];
+                    let mut lines = text.lines().enumerate().peekable();
+                    let mut parts = Vec::new();
+                    while let Some((i, line)) = lines.next() {
+                        let line = if i > 0 { line.trim_start() } else { line };
+                        let line = if lines.peek().is_some() || text.ends_with('\n') {
+                            line.trim_end()
+                        } else {
+                            line
+                        };
+                        if !line.is_empty() {
+                            parts.push(line);
+                        }
+                    }
+                    if !parts.is_empty() {
+                        emitted_children.push(jsx_text_quote(&parts.join(" ")));
+                    }
+                }
+                K::JsxExpression => {
+                    if let Some(e) = c.as_jsx_expression().expression {
+                        emitted_children.push(format!("({})", self.nested(e)));
+                    }
+                }
+                _ => emitted_children.push(self.emit_jsx(c)),
+            }
+        }
+
+        match self.cfg {
+            JsxConfig::ClassicDefault => {
+                let props_str = if props.is_empty() {
+                    "null".to_owned()
+                } else {
+                    format!("{{{}}}", props.join(","))
+                };
+                let mut out = format!("h({tag_expr}, {props_str}");
+                for child in emitted_children {
+                    out.push_str(", ");
+                    out.push_str(&child);
+                }
+                out.push(')');
+                out
+            }
+            JsxConfig::ClassicReact { pragma, .. } => {
+                let props_str = if props.is_empty() {
+                    "null".to_owned()
+                } else {
+                    format!("{{{}}}", props.join(","))
+                };
+                let mut out = format!("{pragma}({tag_expr}, {props_str}");
+                for child in emitted_children {
+                    out.push_str(", ");
+                    out.push_str(&child);
+                }
+                out.push(')');
+                out
+            }
+            JsxConfig::Automatic { development, .. } => {
+                let is_static_children = emitted_children.len() > 1;
+                if emitted_children.len() == 1 {
+                    props.push(format!("\"children\":{}", emitted_children[0]));
+                } else if emitted_children.len() > 1 {
+                    props.push(format!("\"children\":[{}]", emitted_children.join(", ")));
+                }
+                let props_str = format!("{{{}}}", props.join(","));
+                if *development {
+                    self.used_jsx_dev = true;
+                    let key_arg = key_prop.as_deref().unwrap_or("undefined");
+                    format!("_jsxDEV({tag_expr}, {props_str}, {key_arg}, {is_static_children})")
+                } else if is_static_children {
+                    self.used_jsxs = true;
+                    match key_prop {
+                        Some(k) => format!("_jsxs({tag_expr}, {props_str}, {k})"),
+                        None => format!("_jsxs({tag_expr}, {props_str})"),
+                    }
+                } else {
+                    self.used_jsx = true;
+                    match key_prop {
+                        Some(k) => format!("_jsx({tag_expr}, {props_str}, {k})"),
+                        None => format!("_jsx({tag_expr}, {props_str})"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rewrite_custom_jsx(
+    path: &str,
+    source: &str,
+    kind: Kind,
+    cfg: &JsxConfig,
+) -> Result<String, String> {
+    count_parse(path, "compile");
+    let region = tsrs_core::arena::Region::new_scratch(65536);
+    let _scope = region.enter();
+    let file = tsrs_parser::parse_source_file(
+        SourceFileParseOptions {
+            file_name: "/input.tsx".into(),
+            ..Default::default()
+        },
+        source,
+        script_kind(kind),
+    );
+    if let Some(d) = file.diagnostics().iter().find(|d| d.code() != 1108) {
+        return Err(report(path, source, d.pos().map(|p| p as usize), &d.localize()));
+    }
+    let mut rewriter = JsxRewriter {
+        source,
+        cfg,
+        used_jsx: false,
+        used_jsxs: false,
+        used_jsx_dev: false,
+        used_fragment: false,
+    };
+    let mut edits = Vec::new();
+    rewriter.collect_edits(file.as_node(), &mut edits);
+    edits.sort_by_key(|(s, _, _)| *s);
+
+    let mut prelude = String::new();
+    if let JsxConfig::Automatic {
+        development,
+        import_source,
+    } = cfg
+    {
+        let mut imports = Vec::new();
+        if rewriter.used_jsx {
+            imports.push("jsx as _jsx");
+        }
+        if rewriter.used_jsxs {
+            imports.push("jsxs as _jsxs");
+        }
+        if rewriter.used_jsx_dev {
+            imports.push("jsxDEV as _jsxDEV");
+        }
+        if rewriter.used_fragment {
+            imports.push("Fragment as _Fragment");
+        }
+        if !imports.is_empty() {
+            let sub = if *development {
+                "jsx-dev-runtime"
+            } else {
+                "jsx-runtime"
+            };
+            let spec = serde_json::to_string(&format!("{import_source}/{sub}"))
+                .unwrap_or_else(|_| "\"react/jsx-runtime\"".to_owned());
+            prelude.push_str(&format!("import {{ {} }} from {spec};\n", imports.join(", ")));
+        }
+    }
+
+    let mut out = String::with_capacity(source.len() + prelude.len() + 64);
+    let start = if source.starts_with("#!") {
+        source.find('\n').map_or(source.len(), |end| end + 1)
+    } else {
+        0
+    };
+    out.push_str(&source[..start]);
+    out.push_str(&prelude);
+    let mut at = start;
+    for (s, e, rep) in edits {
+        if s < at {
+            continue;
+        }
+        out.push_str(&source[at..s]);
+        out.push_str(&rep);
+        at = e;
+    }
+    out.push_str(&source[at..]);
+    Ok(out)
 }
 
 #[cfg(test)]

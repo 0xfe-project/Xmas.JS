@@ -36,7 +36,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The frontend release line this runtime transpiles with (runtime/Cargo.toml). The executable's identity
 /// already changes with every build, so this is the readable half of the same promise.
-const FRONTENDS: &str = "tachyon-d396e45c+oxc-0.103";
+const FRONTENDS: &str = "tachyon-31152685";
 
 const MAGIC: &[u8; 8] = b"XMASCC\0\0";
 /// magic, format version, key, code length, code hash.

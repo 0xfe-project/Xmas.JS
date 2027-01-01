@@ -2,7 +2,7 @@
 //!
 //! The runtime is the source of truth: every module it defines (`declare_native`) and every name
 //! that module exports is read off a live realm, and so is every global. The .d.ts files are parsed
-//! with oxc and the names they declare as *values* are compared with those lists, both ways. A
+//! with tsrs and the names they declare as *values* are compared with those lists, both ways. A
 //! module that is added, renamed or loses an export without types/ following fails here.
 //!
 //! What is compared is names, not signatures: a wrong parameter type is not caught, a missing or
@@ -14,13 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use oxc::allocator::Allocator;
-use oxc::ast::ast::{
-    BindingPattern, Declaration, ImportOrExportKind, ModuleExportName, Statement,
-    TSModuleDeclarationBody, TSModuleDeclarationName,
-};
-use oxc::parser::Parser;
-use oxc::span::SourceType;
+use tsrs_ast::{Kind as K, ModifierFlags, Node, SourceFileParseOptions};
+use tsrs_core::{P, ScriptKind};
 use libxmasrt::testkit::{Harness, text_of};
 
 /// The ECMAScript globals: TypeScript's own `lib.esnext` declares them, so types/ does not.
@@ -163,93 +158,107 @@ fn dts_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn export_name(name: &ModuleExportName) -> String {
-    match name {
-        ModuleExportName::IdentifierName(id) => id.name.to_string(),
-        ModuleExportName::IdentifierReference(id) => id.name.to_string(),
-        ModuleExportName::StringLiteral(s) => s.value.to_string(),
-    }
-}
-
-fn binding_names(pattern: &BindingPattern, out: &mut BTreeSet<String>) {
-    if let Some(id) = pattern.get_binding_identifier() {
-        out.insert(id.name.to_string());
-    }
-}
-
 /// The value names a declaration introduces. Interfaces and type aliases are types only.
-fn declaration_values(declaration: &Declaration, out: &mut BTreeSet<String>) {
-    match declaration {
-        Declaration::VariableDeclaration(v) => {
-            for d in &v.declarations {
-                binding_names(&d.id, out);
+fn declaration_values(node: P<Node>, out: &mut BTreeSet<String>) {
+    match node.kind() {
+        K::VariableStatement => {
+            let list = node
+                .as_variable_statement()
+                .declaration_list
+                .as_variable_declaration_list();
+            for &decl in list.declarations.nodes() {
+                let name = decl.as_variable_declaration().name;
+                if name.kind() == K::Identifier {
+                    out.insert(name.text().to_owned());
+                }
             }
         }
-        Declaration::FunctionDeclaration(f) => {
-            if let Some(id) = &f.id {
-                out.insert(id.name.to_string());
+        K::FunctionDeclaration => {
+            if let Some(id) = node.as_function_declaration().name() {
+                out.insert(id.text().to_owned());
             }
         }
-        Declaration::ClassDeclaration(c) => {
-            if let Some(id) = &c.id {
-                out.insert(id.name.to_string());
+        K::ClassDeclaration => {
+            if let Some(id) = node.as_class_declaration().name() {
+                out.insert(id.text().to_owned());
             }
         }
-        Declaration::TSEnumDeclaration(e) => {
-            out.insert(e.id.name.to_string());
+        K::EnumDeclaration => {
+            out.insert(node.as_enum_declaration().name.text().to_owned());
         }
-        Declaration::TSModuleDeclaration(m) => {
-            if let TSModuleDeclarationName::Identifier(id) = &m.id {
-                out.insert(id.name.to_string());
+        K::ModuleDeclaration => {
+            let m = node.as_module_declaration();
+            if m.name().kind() == K::Identifier
+                && m.keyword() != K::GlobalKeyword
+                && m.name().text() != "global"
+            {
+                out.insert(m.name().text().to_owned());
             }
         }
         _ => {}
     }
 }
 
-fn module_block(statements: &[Statement]) -> Declared {
+fn module_block(statements: &[P<Node>]) -> Declared {
     let mut declared = Declared::default();
-    for statement in statements {
-        match statement {
-            Statement::ExportNamedDeclaration(e) => {
-                if e.export_kind == ImportOrExportKind::Type {
+    for &statement in statements {
+        match statement.kind() {
+            K::ExportDeclaration => {
+                let e = statement.as_export_declaration();
+                if e.is_type_only {
                     continue;
                 }
-                if let Some(declaration) = &e.declaration {
-                    declaration_values(declaration, &mut declared.values);
-                    continue;
-                }
-                let pairs: Vec<(String, String)> = e
-                    .specifiers
-                    .iter()
-                    .filter(|s| s.export_kind != ImportOrExportKind::Type)
-                    .map(|s| (export_name(&s.local), export_name(&s.exported)))
-                    .collect();
-                match &e.source {
-                    Some(source) => declared.from.push((source.value.to_string(), Some(pairs))),
-                    None => declared.specifiers.extend(pairs),
-                }
-            }
-            Statement::ExportAllDeclaration(e) => {
-                if e.export_kind == ImportOrExportKind::Type {
-                    continue;
-                }
-                match &e.exported {
-                    Some(name) => {
-                        declared.values.insert(export_name(name));
+                match (e.export_clause, e.module_specifier) {
+                    (None, Some(source)) => {
+                        declared.from.push((source.text().to_owned(), None));
                     }
-                    None => declared.from.push((e.source.value.to_string(), None)),
+                    (Some(clause), Some(_)) if clause.kind() == K::NamespaceExport => {
+                        declared
+                            .values
+                            .insert(clause.as_namespace_export().name().text().to_owned());
+                    }
+                    (Some(clause), opt_source) if clause.kind() == K::NamedExports => {
+                        let pairs: Vec<(String, String)> = clause
+                            .as_named_exports()
+                            .elements
+                            .nodes()
+                            .iter()
+                            .filter_map(|&item| {
+                                let s = item.as_export_specifier();
+                                if s.is_type_only {
+                                    return None;
+                                }
+                                let local = s.property_name.unwrap_or(s.name).text().to_owned();
+                                let exported = s.name.text().to_owned();
+                                Some((local, exported))
+                            })
+                            .collect();
+                        match opt_source {
+                            Some(source) => {
+                                declared.from.push((source.text().to_owned(), Some(pairs)));
+                            }
+                            None => declared.specifiers.extend(pairs),
+                        }
+                    }
+                    _ => {}
                 }
             }
-            Statement::ExportDefaultDeclaration(_) => {
+            K::ExportAssignment => {
+                let e = statement.as_export_assignment();
+                if e.is_export_equals {
+                    panic!("`export =` is not used in types/: a native module is an ES module");
+                }
                 declared.values.insert("default".into());
             }
-            Statement::TSExportAssignment(_) => {
-                panic!("`export =` is not used in types/: a native module is an ES module")
-            }
-            other => {
-                if let Some(declaration) = other.as_declaration() {
-                    declaration_values(declaration, &mut declared.locals);
+            _ => {
+                if tsrs_ast::has_modifier(statement, ModifierFlags::Export) {
+                    if tsrs_ast::has_modifier(statement, ModifierFlags::Default) {
+                        declared.values.insert("default".into());
+                    } else {
+                        declaration_values(statement, &mut declared.values);
+                    }
+                } else {
+                    declaration_values(statement, &mut declared.locals);
                 }
             }
         }
@@ -272,47 +281,49 @@ fn parse_types() -> Types {
         let opt_in = file
             .file_name()
             .is_some_and(|name| name == TEST_GLOBALS_FILE);
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, &source, SourceType::d_ts()).parse();
+        let region = tsrs_core::arena::Region::new_scratch(65536);
+        let _scope = region.enter();
+        let parsed = tsrs_parser::parse_source_file(
+            SourceFileParseOptions {
+                file_name: "/input.d.ts".into(),
+                ..Default::default()
+            },
+            &source,
+            ScriptKind::TS,
+        );
         assert!(
-            parsed.errors.is_empty(),
+            parsed.diagnostics().is_empty(),
             "{}: {:?}",
             file.display(),
-            parsed.errors
+            parsed
+                .diagnostics()
+                .iter()
+                .map(|d| d.localize())
+                .collect::<Vec<_>>()
         );
         let mut file_globals = BTreeSet::new();
-        for statement in &parsed.program.body {
-            match statement {
-                Statement::TSModuleDeclaration(m) => match (&m.id, &m.body) {
-                    (
-                        TSModuleDeclarationName::StringLiteral(name),
-                        Some(TSModuleDeclarationBody::TSModuleBlock(block)),
-                    ) => {
-                        let declared = module_block(&block.body);
-                        let previous = types.modules.insert(name.value.to_string(), declared);
-                        assert!(
-                            previous.is_none(),
-                            "module {} is declared twice",
-                            name.value
-                        );
-                    }
-                    (TSModuleDeclarationName::Identifier(id), _) => {
-                        file_globals.insert(id.name.to_string());
-                    }
-                    _ => {}
-                },
-                Statement::TSGlobalDeclaration(g) => {
-                    for inner in &g.body.body {
-                        if let Some(declaration) = inner.as_declaration() {
-                            declaration_values(declaration, &mut file_globals);
+        for &statement in parsed.statements().nodes() {
+            if statement.kind() == K::ModuleDeclaration {
+                let m = statement.as_module_declaration();
+                if m.keyword() == K::GlobalKeyword || m.name().text() == "global"
+                {
+                    if let Some(body) = m.body().filter(|b| b.kind() == K::ModuleBlock) {
+                        for &inner in body.as_module_block().statements.nodes() {
+                            declaration_values(inner, &mut file_globals);
                         }
                     }
-                }
-                other => {
-                    if let Some(declaration) = other.as_declaration() {
-                        declaration_values(declaration, &mut file_globals);
+                } else if m.name().kind() == K::StringLiteral {
+                    if let Some(body) = m.body().filter(|b| b.kind() == K::ModuleBlock) {
+                        let declared = module_block(body.as_module_block().statements.nodes());
+                        let name = m.name().text().to_owned();
+                        let previous = types.modules.insert(name.clone(), declared);
+                        assert!(previous.is_none(), "module {name} is declared twice");
                     }
+                } else if m.name().kind() == K::Identifier {
+                    file_globals.insert(m.name().text().to_owned());
                 }
+            } else {
+                declaration_values(statement, &mut file_globals);
             }
         }
         if opt_in {
