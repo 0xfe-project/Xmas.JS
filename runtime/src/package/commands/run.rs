@@ -21,9 +21,15 @@ pub fn terminate_child_tree(child: &mut Child) {
 
     #[cfg(unix)]
     {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGTERM: i32 = 15;
+        const SIGKILL: i32 = 9;
+
         // Signal the entire process group (child was spawned with process_group(0)).
         unsafe {
-            libc::kill(-(pid as i32), libc::SIGTERM);
+            kill(-(pid as i32), SIGTERM);
         }
         let deadline = Instant::now() + Duration::from_millis(200);
         loop {
@@ -36,7 +42,7 @@ pub fn terminate_child_tree(child: &mut Child) {
             }
         }
         unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
+            kill(-(pid as i32), SIGKILL);
         }
         let _ = child.wait();
     }

@@ -531,9 +531,9 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
 
         fs::write(&a, "export const a = 2;\n").unwrap();
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(2));
         fs::write(&b, "export const b = 2;\n").unwrap();
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(2));
         fs::write(&a, "export const a = 3;\n").unwrap();
 
         let event = watcher
