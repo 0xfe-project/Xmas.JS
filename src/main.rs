@@ -87,9 +87,15 @@ enum Commands {
     Run {
         /// File path or script name in package.json
         name: CompactString,
-        /// Watch files for changes
-        #[arg(long)]
-        watch: Vec<PathBuf>,
+        /// Watch files for changes (use --watch or --watch=<path>)
+        #[arg(
+            long,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "",
+            action = clap::ArgAction::Append
+        )]
+        watch: Vec<String>,
         /// Arguments passed to the script when running a file directly
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<OsString>,
@@ -210,6 +216,16 @@ enum Commands {
         /// How many worker threads, and so how many realms; defaults to one per core
         #[arg(short, long)]
         workers: Option<usize>,
+
+        /// Watch files for changes and restart workers cleanly (use --watch or --watch=<path>)
+        #[arg(
+            long,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "",
+            action = clap::ArgAction::Append
+        )]
+        watch: Vec<String>,
     },
 }
 
@@ -360,7 +376,15 @@ fn main() -> anyhow::Result<()> {
             port,
             host,
             workers,
-        } => serve(&entry, &host, port, workers),
+            watch,
+        } => {
+            let (watch_enabled, watch_paths) = parse_watch_flag(&watch);
+            if watch_enabled {
+                serve_watch(&entry, &host, port, workers, &watch_paths)
+            } else {
+                serve(&entry, &host, port, workers)
+            }
+        }
 
         Commands::Bundle(_) => {
             eprintln!("working on it");
@@ -373,20 +397,26 @@ fn main() -> anyhow::Result<()> {
 
         Commands::Init { dir } => cmd_init(dir.as_deref()),
 
-        Commands::Run { name, watch, args } if PathBuf::from(name.as_str()).is_file() && watch.is_empty() => {
+        Commands::Run { name, watch, args } if PathBuf::from(name.as_str()).is_file() => {
             let file = PathBuf::from(name.as_str());
-            let mut script_args = vec![name.to_string()];
-            script_args.extend(args.iter().map(|a| a.to_string_lossy().into_owned()));
-            match libxmasrt::entry::run_file_with_preloads_exit(
-                &file,
-                &cli.preload,
-                Some(script_args.as_slice()),
-            ) {
-                Ok(0) => Ok(()),
-                Ok(code) => std::process::exit(code),
-                Err(message) => {
-                    eprintln!("error: {message}");
-                    std::process::exit(1)
+            let (watch_enabled, watch_paths) = parse_watch_flag(&watch);
+            if watch_enabled {
+                commands::cmd_run_file_watch(&file, &cli.preload, &args, &watch_paths)
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))
+            } else {
+                let mut script_args = vec![name.to_string()];
+                script_args.extend(args.iter().map(|a| a.to_string_lossy().into_owned()));
+                match libxmasrt::entry::run_file_with_preloads_exit(
+                    &file,
+                    &cli.preload,
+                    Some(script_args.as_slice()),
+                ) {
+                    Ok(0) => Ok(()),
+                    Ok(code) => std::process::exit(code),
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        std::process::exit(1)
+                    }
                 }
             }
         }
@@ -466,7 +496,10 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
         Commands::Install => commands::cmd_install(&options),
         Commands::Update => commands::cmd_update(&options),
         Commands::Add { names, dev, pin } => commands::cmd_add(&names, dev, pin, &options),
-        Commands::Run { name, watch, .. } => commands::cmd_run(&options, &name, &watch),
+        Commands::Run { name, watch, .. } => {
+            let (watch_enabled, watch_paths) = parse_watch_flag(&watch);
+            commands::cmd_run(&options, &name, &watch_paths, watch_enabled)
+        }
         Commands::Clean => commands::cmd_clean(),
         Commands::Upgrade { pin } => commands::cmd_upgrade(pin),
         Commands::Exec { exe, args } => commands::cmd_exec(&options, &exe, &args),
@@ -484,6 +517,80 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
     done.map_err(|error| anyhow::anyhow!("{error:#}"))
 }
 
+
+/// Split raw `--watch` values into `(enabled, explicit_paths)`.
+fn parse_watch_flag(raw: &[String]) -> (bool, Vec<PathBuf>) {
+    let enabled = !raw.is_empty();
+    let paths = raw
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .collect();
+    (enabled, paths)
+}
+
+/// Serve an app in `--watch` mode: cleanly stop and recreate Worker Realms on file changes.
+fn serve_watch(
+    entry: &std::path::Path,
+    host: &str,
+    port: u16,
+    workers: Option<usize>,
+    watch_paths: &[PathBuf],
+) -> anyhow::Result<()> {
+    let workers = workers.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|count| count.get())
+            .unwrap_or(1)
+    });
+    let addr = format!("{host}:{port}");
+    let effective_paths: Vec<PathBuf> = if watch_paths.is_empty() {
+        let default_dir = entry
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        vec![default_dir]
+    } else {
+        watch_paths.to_vec()
+    };
+
+    let watcher = libxmasrt::package::watch::watch(effective_paths.iter().map(|p| p.as_ref()))
+        .map_err(|e| anyhow::anyhow!("{e:#}"))?;
+
+    let mut server = match libxmasrt::entry::serve_app(&addr, workers, entry) {
+        Ok(srv) => {
+            eprintln!("xmas: listening on http://{addr} ({workers} workers, watching)");
+            Some(srv)
+        }
+        Err(err) => {
+            eprintln!("xmas: failed to start: {err}");
+            None
+        }
+    };
+
+    loop {
+        let event = watcher.next();
+        while watcher.try_next().is_some() {}
+        let changed = event
+            .paths
+            .first()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<unknown>".to_string());
+        eprintln!("xmas: reloading ({changed})");
+        if let Some(mut srv) = server.take() {
+            srv.stop();
+        }
+        match libxmasrt::entry::serve_app(&addr, workers, entry) {
+            Ok(srv) => {
+                eprintln!("xmas: restarted on http://{addr} ({workers} workers)");
+                server = Some(srv);
+            }
+            Err(err) => {
+                eprintln!("xmas: reload failed: {err}");
+            }
+        }
+    }
+}
 
 /// Serve an app until the process is stopped.
 ///
