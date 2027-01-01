@@ -3099,7 +3099,7 @@ dependencies = [
 [[package]]
 name = "tachyon"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ad0b3307dda87527004888e53a0fef0a7950a5b6#ad0b3307dda87527004888e53a0fef0a7950a5b6"
+source = "git+https://github.com/0xfe-project/tachyon?rev=c1098688f28b66e345a20adc8cb6a6ba2929ef6a#c1098688f28b66e345a20adc8cb6a6ba2929ef6a"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -3111,7 +3111,7 @@ dependencies = [
 [[package]]
 name = "tachyon-abi"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ad0b3307dda87527004888e53a0fef0a7950a5b6#ad0b3307dda87527004888e53a0fef0a7950a5b6"
+source = "git+https://github.com/0xfe-project/tachyon?rev=c1098688f28b66e345a20adc8cb6a6ba2929ef6a#c1098688f28b66e345a20adc8cb6a6ba2929ef6a"
 dependencies = [
  "safer-ffi",
  "tachyon",
@@ -3122,7 +3122,7 @@ dependencies = [
 [[package]]
 name = "tachyon-aot"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ad0b3307dda87527004888e53a0fef0a7950a5b6#ad0b3307dda87527004888e53a0fef0a7950a5b6"
+source = "git+https://github.com/0xfe-project/tachyon?rev=c1098688f28b66e345a20adc8cb6a6ba2929ef6a#c1098688f28b66e345a20adc8cb6a6ba2929ef6a"
 dependencies = [
  "aot-core",
  "codegen-core",
@@ -3135,7 +3135,7 @@ dependencies = [
 [[package]]
 name = "tachyon-core"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ad0b3307dda87527004888e53a0fef0a7950a5b6#ad0b3307dda87527004888e53a0fef0a7950a5b6"
+source = "git+https://github.com/0xfe-project/tachyon?rev=c1098688f28b66e345a20adc8cb6a6ba2929ef6a#c1098688f28b66e345a20adc8cb6a6ba2929ef6a"
 dependencies = [
  "hashbrown 0.17.1",
  "libm",
@@ -3145,7 +3145,7 @@ dependencies = [
 [[package]]
 name = "tachyon-frontend"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ad0b3307dda87527004888e53a0fef0a7950a5b6#ad0b3307dda87527004888e53a0fef0a7950a5b6"
+source = "git+https://github.com/0xfe-project/tachyon?rev=c1098688f28b66e345a20adc8cb6a6ba2929ef6a#c1098688f28b66e345a20adc8cb6a6ba2929ef6a"
 dependencies = [
  "rustc-hash",
  "tsrs_ast",
@@ -3158,7 +3158,7 @@ dependencies = [
 [[package]]
 name = "tachyon-gpu"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ad0b3307dda87527004888e53a0fef0a7950a5b6#ad0b3307dda87527004888e53a0fef0a7950a5b6"
+source = "git+https://github.com/0xfe-project/tachyon?rev=c1098688f28b66e345a20adc8cb6a6ba2929ef6a#c1098688f28b66e345a20adc8cb6a6ba2929ef6a"
 dependencies = [
  "njvm-gpu-lower",
  "njvm-ir",
@@ -3176,7 +3176,7 @@ dependencies = [
 [[package]]
 name = "tachyon-regexp"
 version = "0.5.0"
-source = "git+https://github.com/0xfe-project/tachyon?rev=ad0b3307dda87527004888e53a0fef0a7950a5b6#ad0b3307dda87527004888e53a0fef0a7950a5b6"
+source = "git+https://github.com/0xfe-project/tachyon?rev=c1098688f28b66e345a20adc8cb6a6ba2929ef6a#c1098688f28b66e345a20adc8cb6a6ba2929ef6a"
 
 [[package]]
 name = "tar"

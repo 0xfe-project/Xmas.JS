@@ -36,10 +36,10 @@ standalone = ["libc", "sqlite", "image-module", "wasm"]
 [dependencies]
 rusqlite = { version = "0.37", optional = true, default-features = false, features = ["bundled"] }
 image = { version = "0.25", optional = true, default-features = false, features = ["jpeg", "png", "webp", "gif"] }
-tachyon-core = { git = "https://github.com/0xfe-project/tachyon", rev = "ad0b3307dda87527004888e53a0fef0a7950a5b6" }
-tachyon-frontend = { git = "https://github.com/0xfe-project/tachyon", rev = "ad0b3307dda87527004888e53a0fef0a7950a5b6" }
-tachyon = { git = "https://github.com/0xfe-project/tachyon", rev = "ad0b3307dda87527004888e53a0fef0a7950a5b6" }
-tachyon-abi = { git = "https://github.com/0xfe-project/tachyon", rev = "ad0b3307dda87527004888e53a0fef0a7950a5b6" }
+tachyon-core = { git = "https://github.com/0xfe-project/tachyon", rev = "c1098688f28b66e345a20adc8cb6a6ba2929ef6a" }
+tachyon-frontend = { git = "https://github.com/0xfe-project/tachyon", rev = "c1098688f28b66e345a20adc8cb6a6ba2929ef6a" }
+tachyon = { git = "https://github.com/0xfe-project/tachyon", rev = "c1098688f28b66e345a20adc8cb6a6ba2929ef6a" }
+tachyon-abi = { git = "https://github.com/0xfe-project/tachyon", rev = "c1098688f28b66e345a20adc8cb6a6ba2929ef6a" }
 wnjr-core = { workspace = true, optional = true }
 futures-lite = "2"
 socket2 = { version = "0.6", features = ["all"] }
