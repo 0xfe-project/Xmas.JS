@@ -19,7 +19,7 @@ pub use install::{
     cmd_install, exec_install_scripts, init_storage, install, link_workspaces, new_path,
 };
 pub use remove::cmd_remove;
-pub use run::cmd_run;
+pub use run::{cmd_run, cmd_run_file_watch};
 pub use update::cmd_update;
 pub use upgrade::cmd_upgrade;
 pub use why::cmd_why;

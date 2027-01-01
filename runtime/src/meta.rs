@@ -4,7 +4,7 @@
 //! source (`ModuleSource::Source { import_meta, .. }`): a plain object with no prototype, made the
 //! first time the module reads it. This layer works out what goes on that object. Nothing is
 //! written into the source, so a plain JavaScript file reaches the engine byte for byte as it was
-//! read, and is never parsed by oxc on the way (see [`scan`]).
+//! read, and is never parsed by the frontend on the way (see [`scan`]).
 //!
 //! The properties are the documented set. The path group (`url`, `path`/`filename`,
 //! `dir`/`dirname`, `file`) is answered from the file's own path, so a module read from disk says
@@ -20,11 +20,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use oxc::allocator::Allocator;
-use oxc::ast::ast::Expression;
-use oxc::ast_visit::{Visit, walk};
-use oxc::parser::{ParseOptions, Parser};
-use oxc::span::SourceType;
+use tsrs_ast::{Kind, Node, SourceFileParseOptions};
+use tsrs_core::{P, ScriptKind};
 
 /// What a module's `import.meta` is answered from, besides its own path.
 ///
@@ -39,8 +36,9 @@ pub struct Context {
 }
 
 /// Every property `import.meta` has here.
-pub const PROPERTIES: [&str; 9] =
-    ["url", "path", "filename", "dir", "dirname", "file", "main", "env", "resolve"];
+pub const PROPERTIES: [&str; 10] = [
+    "url", "path", "filename", "dir", "dirname", "file", "main", "env", "resolve", "hot",
+];
 
 /// One property of a module's `import.meta`, in terms that need no engine to hold.
 ///
@@ -54,6 +52,8 @@ pub enum Meta {
     Env,
     /// `import.meta.resolve`, resolving against this URL.
     Resolve(String),
+    /// `import.meta.hot`, bound to this module's canonical path when HMR is active.
+    Hot(String),
 }
 
 /// What the text says about `import.meta`: whether it is used at all, and the property names read
@@ -141,6 +141,7 @@ pub fn properties(
             "main" => Some(Meta::Bool(context.main.as_deref() == Some(name))),
             "env" => Some(Meta::Env),
             "resolve" => Some(Meta::Resolve(url.clone())),
+            "hot" => Some(Meta::Hot(crate::resolve::split_suffix(path).0.to_owned())),
             _ => text(property, &url).map(Meta::Text),
         };
         match value {
@@ -170,44 +171,45 @@ pub fn properties(
 /// position, and that is a better message than this layer's.
 fn unanswered(source: &str, path: &str) -> Option<String> {
     crate::compile::count_parse(path, "import.meta");
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type(path))
-        .with_options(ParseOptions {
-            parse_regular_expression: false,
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
+    let region = tsrs_core::arena::Region::new_scratch(65536);
+    let _scope = region.enter();
+    let file = tsrs_parser::parse_source_file(
+        SourceFileParseOptions {
+            file_name: "/input.tsx".into(),
+            ..Default::default()
+        },
+        source,
+        script_kind(path),
+    );
+    if file.diagnostics().iter().any(|d| d.code() != 1108) {
         return None;
     }
-    let mut scan = Scan { unknown: None };
-    scan.visit_program(&parsed.program);
-    scan.unknown
+    let mut unknown = None;
+    scan_meta(file.as_node(), &mut unknown);
+    unknown
 }
 
-struct Scan {
-    unknown: Option<String>,
-}
-
-impl<'a> Visit<'a> for Scan {
-    fn visit_expression(&mut self, expression: &Expression<'a>) {
-        if self.unknown.is_some() {
-            return;
-        }
-        if let Expression::StaticMemberExpression(member) = expression
-            && let Expression::MetaProperty(meta) = &member.object
-            && meta.meta.name == "import"
-            && meta.property.name == "meta"
-        {
-            let name = member.property.name.as_str();
-            if !PROPERTIES.contains(&name) {
-                self.unknown = Some(name.to_owned());
-            }
-            return;
-        }
-        walk::walk_expression(self, expression);
+fn scan_meta(node: P<Node>, unknown: &mut Option<String>) {
+    if unknown.is_some() {
+        return;
     }
+    if node.kind() == Kind::PropertyAccessExpression {
+        let member = node.as_property_access_expression();
+        if member.expression.kind() == Kind::MetaProperty {
+            let meta = member.expression.as_meta_property();
+            if meta.keyword_token == Kind::ImportKeyword && meta.name.text() == "meta" {
+                let name = member.name.text();
+                if !PROPERTIES.contains(&name) {
+                    *unknown = Some(name.to_owned());
+                }
+                return;
+            }
+        }
+    }
+    node.for_each_child(&mut |child| {
+        scan_meta(child, unknown);
+        unknown.is_some()
+    });
 }
 
 /// The path group, as text.
@@ -340,16 +342,16 @@ pub fn url_of(path: &str) -> String {
 ///
 /// It must be a module and not a script: `import.meta` is module syntax, and top-level `await`
 /// -- which eta's scripts use everywhere -- is a syntax error in a script.
-fn source_type(path: &str) -> SourceType {
+fn script_kind(path: &str) -> ScriptKind {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".tsx") {
-        SourceType::tsx()
+        ScriptKind::TSX
     } else if lower.ends_with(".ts") || lower.ends_with(".mts") || lower.ends_with(".cts") {
-        SourceType::ts()
+        ScriptKind::TS
     } else if lower.ends_with(".jsx") {
-        SourceType::jsx()
+        ScriptKind::JSX
     } else {
-        SourceType::mjs()
+        ScriptKind::JS
     }
 }
 

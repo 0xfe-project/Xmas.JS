@@ -3,7 +3,7 @@
 //! Async resolution, caching, and JS hooks are all in a higher layer (the loader); here we only keep a static table,
 //! so the request path does not need to touch the compiler again, nor does it need await.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -69,6 +69,12 @@ pub struct Modules {
     /// to every module that reads it. `None` until the realm made it, and for a realm that has no
     /// environment, where `import.meta.env` is `undefined`.
     env: Rc<RefCell<Option<Value>>>,
+    /// Whether `--hmr` mode is enabled for this realm.
+    hmr: Rc<Cell<bool>>,
+    /// Reverse dependency graph: canonical target path -> canonical importer paths.
+    importers: Rc<RefCell<BTreeMap<String, BTreeSet<String>>>>,
+    /// Canonical disk paths of all file modules loaded in this realm.
+    loaded_canonical: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl Default for Modules {
@@ -88,6 +94,9 @@ impl Modules {
             scoped: Rc::new(RefCell::new(BTreeMap::new())),
             context: Rc::new(RefCell::new(crate::meta::Context::default())),
             env: Rc::new(RefCell::new(None)),
+            hmr: Rc::new(Cell::new(false)),
+            importers: Rc::new(RefCell::new(BTreeMap::new())),
+            loaded_canonical: Rc::new(RefCell::new(BTreeSet::new())),
         }
     }
 
@@ -229,6 +238,49 @@ impl Modules {
         *self.env.borrow_mut() = Some(env);
     }
 
+    /// Enable or disable HMR instrumentation and `import.meta.hot` injection for this realm.
+    pub fn set_hmr(&self, enabled: bool) {
+        self.hmr.set(enabled);
+    }
+
+    /// Whether HMR mode is active in this realm.
+    pub fn is_hmr(&self) -> bool {
+        self.hmr.get()
+    }
+
+    /// Record a reverse dependency edge: `referrer` imports `target`.
+    pub fn record_edge(&self, referrer: &str, target: &str) {
+        let base_ref = crate::resolve::split_suffix(referrer).0;
+        let base_tgt = crate::resolve::split_suffix(target).0;
+        if base_ref.is_empty() || base_tgt.is_empty() || base_ref == base_tgt {
+            return;
+        }
+        self.importers
+            .borrow_mut()
+            .entry(base_tgt.to_owned())
+            .or_default()
+            .insert(base_ref.to_owned());
+    }
+
+    /// Direct importers of `target` (canonical paths).
+    pub fn importers_of(&self, target: &str) -> Vec<String> {
+        self.importers
+            .borrow()
+            .get(target)
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Whether `canonical` has been loaded as a file module in this realm.
+    pub fn is_loaded_canonical(&self, canonical: &str) -> bool {
+        self.loaded_canonical.borrow().contains(canonical)
+    }
+
+    /// All canonical file module paths loaded in this realm.
+    pub fn loaded_canonicals(&self) -> Vec<String> {
+        self.loaded_canonical.borrow().iter().cloned().collect()
+    }
+
     /// `module`'s `import.meta` as engine values. `resolve` makes the `import.meta.resolve`
     /// function for a URL; the caller has the scope to make it in.
     pub fn import_meta(
@@ -250,6 +302,7 @@ impl Modules {
                     Some(function) => function,
                     None => continue,
                 },
+                Meta::Hot(_) => Value::Undefined,
             };
             out.push((name.clone(), value));
         }
@@ -260,14 +313,26 @@ impl Modules {
     pub fn load(&self, specifier: &str, path: &str, source: &str) -> Result<Rc<Module>, String> {
         let kind = kind_of(path);
         // JSON is a module whose only export is the value.
-        let code = if path.ends_with(".json") {
+        let mut code = if path.ends_with(".json") {
             format!("export default {};", source.trim_start_matches('\u{feff}'))
         } else {
             compile(path, source)?
         };
+        let canonical = crate::resolve::split_suffix(path).0;
+        if !canonical.starts_with("http://") && !canonical.starts_with("https://") {
+            self.loaded_canonical.borrow_mut().insert(canonical.to_owned());
+        }
         // Read off the compiled code, which is what the engine runs: for TypeScript that is the
         // transpile, and for JavaScript the file as it is.
         let meta = crate::meta::properties(&code, path, path, &self.context.borrow())?;
+        if self.is_hmr()
+            && !path.ends_with(".json")
+            && !canonical.starts_with("http://") && !canonical.starts_with("https://")
+            && !canonical.contains("/node_modules/")
+            && !canonical.contains("\\node_modules\\")
+        {
+            code = crate::hmr::instrument_exports(canonical, &code);
+        }
         // A CommonJS file gets its shell: require, module, exports, __filename and __dirname.
         let code = crate::cjs::wrap(
             path,
@@ -421,8 +486,14 @@ impl ModuleLoader for Loader {
         {
             return Ok(specifier.to_owned());
         }
-        match crate::resolve::resolve(referrer, specifier) {
-            Ok(path) => Ok(path),
+        let base_referrer = crate::resolve::split_suffix(referrer).0;
+        match crate::resolve::resolve(base_referrer, specifier) {
+            Ok(path) => {
+                if self.modules.is_hmr() {
+                    self.modules.record_edge(base_referrer, &path);
+                }
+                Ok(path)
+            }
             // Nothing on disk. If the specifier names a package, the import is a request for it:
             // install it and resolve again. Anything else keeps the first reason, which says where
             // the file was looked for.

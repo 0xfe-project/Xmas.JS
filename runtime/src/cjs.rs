@@ -1,10 +1,10 @@
 //! CommonJS, by static scan.
 //!
 //! The engine runs modules only, and a host function cannot load a module while code is running, so a
-//! `require()` that waits for its file is not on offer. What can be done is to read the file first: oxc
-//! finds every `require("literal")`, and the file is rewritten into a module that imports those targets
-//! up front and defines `require`, `module`, `exports`, `__filename` and `__dirname` around the
-//! original body.
+//! `require()` that waits for its file is not on offer. What can be done is to read the file first:
+//! the `tsrs` parser finds every `require("literal")`, and the file is rewritten into a module that
+//! imports those targets up front and defines `require`, `module`, `exports`, `__filename` and
+//! `__dirname` around the original body.
 //!
 //! What that means for callers, and what it costs:
 //!
@@ -26,33 +26,181 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use oxc::allocator::Allocator;
-use oxc::ast::ast::{
-    Argument, AssignmentExpression, AssignmentTarget, BindingPatternKind, CallExpression, Expression,
-    IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind, ModuleExportName,
-    ObjectExpression, ObjectPropertyKind, Program, Statement, VariableDeclarator,
-};
-use oxc::ast_visit::{Visit, walk};
-use oxc::parser::{ParseOptions, Parser};
-use oxc::semantic::SemanticBuilder;
-use oxc::span::SourceType;
+use tsrs_ast::{Kind as K, ModifierFlags, Node, SourceFile, SourceFileParseOptions};
+use tsrs_core::{P, ScriptKind};
 
 const NAMES: [&str; 5] = ["require", "module", "exports", "__filename", "__dirname"];
 
-/// Names a CommonJS file can be imported by, beyond `default`.
-///
-/// Read off the source, the way node's cjs-module-lexer reads it: `exports.name = ...`,
-/// `module.exports.name = ...`, `exports['name'] = ...`, `Object.defineProperty(exports, 'name', ..)`,
-/// the keys of an object literal assigned to `module.exports` or handed to `Object.assign(exports,
-/// ..)`, and -- followed into the other file -- `module.exports = require('x')`, in every branch of an
-/// `if`, a `?:` or a `||`, so react's `NODE_ENV` switch between two builds offers the names of both.
-///
-/// That is a scan, not an analysis, and some files cannot be read this way: `module.exports =
-/// build()`, `exports[name] = ...`. Such a file is *opaque*, and an `import { x }` of it is turned
-/// into a read of `x` off `module.exports` after the file has run (see `interop`), rather than a
-/// link error for a name that will be there.
 fn is_export_name(name: &str) -> bool {
     !name.is_empty() && !name.starts_with("__") && name != "default"
+}
+
+fn unwrap_parens(mut n: P<Node>) -> P<Node> {
+    while n.kind() == K::ParenthesizedExpression {
+        n = n.as_parenthesized_expression().expression();
+    }
+    n
+}
+
+fn is_specific_id(n: P<Node>, name: &str) -> bool {
+    let n = unwrap_parens(n);
+    n.kind() == K::Identifier && n.text() == name
+}
+
+fn is_specific_member(n: P<Node>, obj: &str, prop: &str) -> bool {
+    let n = unwrap_parens(n);
+    if n.kind() != K::PropertyAccessExpression {
+        return false;
+    }
+    let m = n.as_property_access_expression();
+    is_specific_id(m.expression, obj) && m.name.text() == prop
+}
+
+fn string_value(n: P<Node>) -> Option<String> {
+    let n = unwrap_parens(n);
+    match n.kind() {
+        K::StringLiteral | K::NoSubstitutionTemplateLiteral => Some(n.text().to_owned()),
+        _ => None,
+    }
+}
+
+fn static_prop_name(key: P<Node>) -> Option<String> {
+    match key.kind() {
+        K::Identifier
+        | K::StringLiteral
+        | K::NoSubstitutionTemplateLiteral
+        | K::NumericLiteral => Some(key.text().to_owned()),
+        K::ComputedPropertyName => string_value(key.as_computed_property_name().expression),
+        _ => None,
+    }
+}
+
+fn node_start(source: &str, n: P<Node>) -> u32 {
+    let end = n.end().source_offset().unwrap_or_default();
+    let raw = n.pos().source_offset().unwrap_or(end);
+    tsrs_scanner::skip_trivia(source, raw).min(end)
+}
+
+fn has_module_syntax(file: P<SourceFile>) -> bool {
+    for &stmt in file.statements().nodes() {
+        if matches!(
+            stmt.kind(),
+            K::ImportDeclaration | K::ExportDeclaration | K::ExportAssignment
+        ) || tsrs_ast::has_modifier(stmt, ModifierFlags::Export)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_identifier_reference(n: P<Node>) -> bool {
+    if n.kind() != K::Identifier {
+        return false;
+    }
+    let Some(parent) = n.parent() else {
+        return true;
+    };
+    match parent.kind() {
+        K::ShorthandPropertyAssignment => parent.name() == Some(n),
+        K::PropertyAccessExpression => parent.as_property_access_expression().name != n,
+        K::PropertyAssignment => parent.as_property_assignment().name() != n,
+        K::MethodDeclaration
+        | K::GetAccessor
+        | K::SetAccessor
+        | K::PropertyDeclaration
+        | K::VariableDeclaration
+        | K::Parameter
+        | K::BindingElement
+        | K::FunctionDeclaration
+        | K::FunctionExpression
+        | K::ClassDeclaration
+        | K::ClassExpression => parent.name() != Some(n),
+        K::LabeledStatement | K::BreakStatement | K::ContinueStatement => false,
+        K::ImportSpecifier
+        | K::NamespaceImport
+        | K::ImportClause
+        | K::NamespaceExport
+        | K::ImportAttribute => false,
+        K::ExportSpecifier => {
+            let spec = parent.as_export_specifier();
+            let from_other = parent
+                .parent()
+                .and_then(|p| p.parent())
+                .is_some_and(|p| p.kind() == K::ExportDeclaration && p.as_export_declaration().module_specifier.is_some());
+            if from_other {
+                return false;
+            }
+            match spec.property_name {
+                Some(prop) => prop == n,
+                None => spec.name == n,
+            }
+        }
+        _ => true,
+    }
+}
+
+fn is_user_declaration(d: P<Node>) -> bool {
+    matches!(
+        d.kind(),
+        K::VariableDeclaration
+            | K::Parameter
+            | K::BindingElement
+            | K::FunctionDeclaration
+            | K::FunctionExpression
+            | K::ClassDeclaration
+            | K::ClassExpression
+            | K::ImportClause
+            | K::ImportSpecifier
+            | K::NamespaceImport
+    )
+}
+
+fn is_bound_in_enclosing_scope(n: P<Node>, name: &str) -> bool {
+    let mut parent = n.parent();
+    while let Some(p) = parent {
+        if let Some(sym) = p.locals().and_then(|t| t.lookup(name))
+            && sym.declarations().iter().any(|&d| is_user_declaration(d))
+        {
+            return true;
+        }
+        if p.kind() == K::FunctionExpression && p.name().is_some_and(|x| x.text() == name) {
+            return true;
+        }
+        if p.kind() == K::ClassExpression && p.name().is_some_and(|x| x.text() == name) {
+            return true;
+        }
+        parent = p.parent();
+    }
+    false
+}
+
+/// Which of the five names `file` uses without declaring them itself.
+fn unresolved_names(file: P<SourceFile>) -> Vec<&'static str> {
+    tsrs_binder::bind_source_file(file);
+    let mut found = [false; 5];
+    fn visit(n: P<Node>, found: &mut [bool; 5]) {
+        if n.kind() == K::Identifier {
+            let text = n.text();
+            if let Some(idx) = NAMES.iter().position(|&name| name == text)
+                && !found[idx]
+                && is_identifier_reference(n)
+                && !is_bound_in_enclosing_scope(n, text)
+            {
+                found[idx] = true;
+            }
+        }
+        n.for_each_child(&mut |child| {
+            visit(child, found);
+            false
+        });
+    }
+    visit(file.as_node(), &mut found);
+    NAMES
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| found[i].then_some(name))
+        .collect()
 }
 
 #[derive(Default)]
@@ -63,13 +211,11 @@ struct Scan {
     reexports: Vec<String>,
     /// Names bound to the result of a `createRequire(...)` call: `const require = createRequire(..)`.
     created: Vec<String>,
-    /// Every `name("literal")` call, by callee name. The ones whose callee is in `created` are the
-    /// files a createRequire'd require may ask for.
+    /// Every `name("literal")` call, by callee name.
     calls: Vec<(String, String)>,
     /// `const x = require("s")` (or `_interopRequireWildcard(require("s"))`): the local and the file.
     bound: Vec<(String, String)>,
-    /// Locals whose names this file hands on (`module.exports = x`), settled against `bound` once the
-    /// whole file has been read.
+    /// Locals whose names this file hands on (`module.exports = x`), settled against `bound`.
     handed: Vec<String>,
     /// Something is exported that the scan cannot name.
     opaque: bool,
@@ -77,23 +223,29 @@ struct Scan {
 
 /// `require("s")`, or one interop helper around it: `__toESM(require("s"))`,
 /// `_interopRequireWildcard(require("s"))`.
-fn required(expr: &Expression) -> Option<String> {
-    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+fn required(expr: P<Node>) -> Option<String> {
+    let expr = unwrap_parens(expr);
+    if expr.kind() != K::CallExpression {
         return None;
-    };
-    if call.callee.is_specific_id("require") {
-        return match call.arguments.first() {
-            Some(Argument::StringLiteral(text)) if call.arguments.len() == 1 => Some(text.value.to_string()),
+    }
+    let call = expr.as_call_expression();
+    let args = call.arguments.nodes();
+    if is_specific_id(call.expression, "require") {
+        return match args {
+            [only] if only.kind() == K::StringLiteral => Some(only.text().to_owned()),
             _ => None,
         };
     }
-    if matches!(call.callee.get_inner_expression(), Expression::Identifier(_))
-        && let Some(argument) = call.arguments.first()
-        && let Some(inner) = argument.as_expression()
-        && let Expression::CallExpression(inner_call) = inner.get_inner_expression()
-        && inner_call.callee.is_specific_id("require")
+    if unwrap_parens(call.expression).kind() == K::Identifier
+        && let Some(&arg0) = args.first()
+        && arg0.kind() != K::SpreadElement
     {
-        return required(inner);
+        let inner = unwrap_parens(arg0);
+        if inner.kind() == K::CallExpression
+            && is_specific_id(inner.as_call_expression().expression, "require")
+        {
+            return required(inner);
+        }
     }
     None
 }
@@ -102,27 +254,45 @@ fn required(expr: &Expression) -> Option<String> {
 const INLINE_CREATED: &str = "(createRequire)";
 
 /// Whether `expr` makes a require with `createRequire`: `createRequire(..)`, `module.createRequire(..)`,
-/// or that call inside an arrow or function called on the spot, which is how rolldown writes it in an
-/// ESM bundle that requires an external package:
-/// `var __require = /* #__PURE__ */ (() => createRequire(import.meta.url))();`.
-fn creates_require(expr: &Expression) -> bool {
-    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+/// or that call inside an arrow or function called on the spot.
+fn creates_require(expr: P<Node>) -> bool {
+    let expr = unwrap_parens(expr);
+    if expr.kind() != K::CallExpression {
         return false;
-    };
-    match call.callee.get_inner_expression() {
-        Expression::Identifier(callee) => callee.name == "createRequire",
-        Expression::StaticMemberExpression(member) => member.property.name == "createRequire",
-        Expression::ArrowFunctionExpression(arrow) if call.arguments.is_empty() => {
-            match arrow.body.statements.as_slice() {
-                [Statement::ExpressionStatement(only)] if arrow.expression => creates_require(&only.expression),
-                [Statement::ReturnStatement(only)] => only.argument.as_ref().is_some_and(creates_require),
-                _ => false,
+    }
+    let call = expr.as_call_expression();
+    let callee = unwrap_parens(call.expression);
+    match callee.kind() {
+        K::Identifier => callee.text() == "createRequire",
+        K::PropertyAccessExpression => callee.as_property_access_expression().name.text() == "createRequire",
+        K::ArrowFunction if call.arguments.nodes().is_empty() => {
+            let Some(body) = callee.body() else {
+                return false;
+            };
+            if body.kind() == K::Block {
+                match body.as_block().statements.nodes() {
+                    [only] if only.kind() == K::ReturnStatement => {
+                        only.as_return_statement().expression().is_some_and(creates_require)
+                    }
+                    _ => false,
+                }
+            } else {
+                creates_require(body)
             }
         }
-        Expression::FunctionExpression(function) if call.arguments.is_empty() => {
-            match function.body.as_ref().map(|body| body.statements.as_slice()) {
-                Some([Statement::ReturnStatement(only)]) => only.argument.as_ref().is_some_and(creates_require),
-                _ => false,
+        K::FunctionExpression if call.arguments.nodes().is_empty() => {
+            let Some(body) = callee.body() else {
+                return false;
+            };
+            if body.kind() == K::Block {
+                match body.as_block().statements.nodes() {
+                    [only] if only.kind() == K::ReturnStatement => {
+                        only.as_return_statement().expression().is_some_and(creates_require)
+                    }
+                    _ => false,
+                }
+            } else {
+                false
             }
         }
         _ => false,
@@ -130,26 +300,28 @@ fn creates_require(expr: &Expression) -> bool {
 }
 
 /// `exports`, or `module.exports`.
-fn is_exports(expr: &Expression) -> bool {
-    expr.is_specific_id("exports") || expr.is_specific_member_access("module", "exports")
+fn is_exports(expr: P<Node>) -> bool {
+    is_specific_id(expr, "exports") || is_specific_member(expr, "module", "exports")
 }
 
 /// Whether `node` mentions `exports` anywhere: the test for a Babel re-export loop.
-fn mentions_exports(visit: impl FnOnce(&mut Mentions)) -> bool {
-    let mut mentions = Mentions::default();
-    visit(&mut mentions);
-    mentions.0
-}
-
-#[derive(Default)]
-struct Mentions(bool);
-
-impl<'a> Visit<'a> for Mentions {
-    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if it.name == "exports" {
-            self.0 = true;
+fn mentions_exports(node: P<Node>) -> bool {
+    let mut found = false;
+    fn walk(n: P<Node>, found: &mut bool) {
+        if *found {
+            return;
         }
+        if n.kind() == K::Identifier && n.text() == "exports" && is_identifier_reference(n) {
+            *found = true;
+            return;
+        }
+        n.for_each_child(&mut |child| {
+            walk(child, found);
+            *found
+        });
     }
+    walk(node, &mut found);
+    found
 }
 
 impl Scan {
@@ -165,67 +337,91 @@ impl Scan {
         }
     }
 
-    fn keys(&mut self, object: &ObjectExpression) {
-        for property in &object.properties {
-            match property {
-                ObjectPropertyKind::ObjectProperty(property) => match property.key.static_name() {
-                    Some(name) => self.export(&name),
-                    None => self.opaque = true,
-                },
-                ObjectPropertyKind::SpreadProperty(spread) => self.source(&spread.argument),
+    fn keys(&mut self, object: P<Node>) {
+        for &property in object.as_object_literal_expression().properties.nodes() {
+            match property.kind() {
+                K::PropertyAssignment => {
+                    match static_prop_name(property.as_property_assignment().name()) {
+                        Some(name) => self.export(&name),
+                        None => self.opaque = true,
+                    }
+                }
+                K::ShorthandPropertyAssignment => {
+                    if let Some(name) = property.name() {
+                        self.export(name.text());
+                    } else {
+                        self.opaque = true;
+                    }
+                }
+                K::MethodDeclaration | K::GetAccessor | K::SetAccessor => {
+                    match property.name().and_then(static_prop_name) {
+                        Some(name) => self.export(&name),
+                        None => self.opaque = true,
+                    }
+                }
+                K::SpreadAssignment => self.source(property.as_spread_assignment().expression),
+                _ => self.opaque = true,
             }
         }
     }
 
     /// `expr` is what `module.exports` becomes, or is merged into it: its names are this file's.
-    fn source(&mut self, expr: &Expression) {
+    fn source(&mut self, expr: P<Node>) {
         if let Some(spec) = required(expr) {
             self.reexport(spec);
             return;
         }
-        match expr.get_inner_expression() {
-            // react's index.js: one build or the other, whichever NODE_ENV picks. Both are read.
-            Expression::ConditionalExpression(choice) => {
-                self.source(&choice.consequent);
-                self.source(&choice.alternate);
+        let expr = unwrap_parens(expr);
+        match expr.kind() {
+            K::ConditionalExpression => {
+                let cond = expr.as_conditional_expression();
+                self.source(cond.when_true);
+                self.source(cond.when_false);
             }
-            Expression::LogicalExpression(either) => {
-                self.source(&either.left);
-                self.source(&either.right);
-            }
-            Expression::SequenceExpression(sequence) => {
-                if let Some(last) = sequence.expressions.last() {
-                    self.source(last);
+            K::BinaryExpression => {
+                let bin = expr.as_binary_expression();
+                match bin.operator_token.kind() {
+                    K::AmpersandAmpersandToken | K::BarBarToken | K::QuestionQuestionToken => {
+                        self.source(bin.left);
+                        self.source(bin.right.get());
+                    }
+                    K::CommaToken => {
+                        self.source(bin.right.get());
+                    }
+                    _ => self.opaque = true,
                 }
             }
-            Expression::ObjectExpression(object) => self.keys(object),
-            Expression::Identifier(local) => {
-                if local.name != "exports" && !self.handed.iter().any(|seen| seen == local.name.as_str()) {
-                    self.handed.push(local.name.to_string());
+            K::ObjectLiteralExpression => self.keys(expr),
+            K::Identifier => {
+                let local = expr.text();
+                if local != "exports" && !self.handed.iter().any(|seen| seen == local) {
+                    self.handed.push(local.to_owned());
                 }
             }
-            Expression::CallExpression(call) if call.callee.is_specific_member_access("Object", "assign") => {
-                for argument in &call.arguments {
-                    match argument.as_expression() {
-                        Some(argument) => self.source(argument),
-                        None => self.opaque = true,
+            K::CallExpression
+                if is_specific_member(expr.as_call_expression().expression, "Object", "assign") =>
+            {
+                for &argument in expr.as_call_expression().arguments.nodes() {
+                    if argument.kind() == K::SpreadElement {
+                        self.opaque = true;
+                    } else {
+                        self.source(argument);
                     }
                 }
             }
-            // esbuild's `module.exports = __toCommonJS(src_exports)`: the names come from its
-            // `__export(src_exports, { .. })`, which is read where it is called.
-            Expression::CallExpression(call) if call.callee.is_specific_id("__toCommonJS") => {}
-            // A function or a class has no names of its own: what it carries is assigned as
-            // `module.exports.name = ..`, which is read where it is written.
-            Expression::FunctionExpression(_)
-            | Expression::ArrowFunctionExpression(_)
-            | Expression::ClassExpression(_)
-            | Expression::StringLiteral(_)
-            | Expression::NumericLiteral(_)
-            | Expression::BooleanLiteral(_)
-            | Expression::NullLiteral(_)
-            | Expression::TemplateLiteral(_)
-            | Expression::ArrayExpression(_) => {}
+            K::CallExpression
+                if is_specific_id(expr.as_call_expression().expression, "__toCommonJS") => {}
+            K::FunctionExpression
+            | K::ArrowFunction
+            | K::ClassExpression
+            | K::StringLiteral
+            | K::NumericLiteral
+            | K::TrueKeyword
+            | K::FalseKeyword
+            | K::NullKeyword
+            | K::TemplateExpression
+            | K::NoSubstitutionTemplateLiteral
+            | K::ArrayLiteralExpression => {}
             _ => self.opaque = true,
         }
     }
@@ -243,155 +439,182 @@ impl Scan {
             }
         }
     }
-}
 
-impl<'a> Visit<'a> for Scan {
-    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
-        if let BindingPatternKind::BindingIdentifier(id) = &it.id.kind
-            && let Some(init) = &it.init
-            && creates_require(init)
-            && !self.created.iter().any(|name| name == id.name.as_str())
-        {
-            self.created.push(id.name.to_string());
+    fn visit(&mut self, node: P<Node>) {
+        match node.kind() {
+            K::VariableDeclaration => {
+                let decl = node.as_variable_declaration();
+                if decl.name.kind() == K::Identifier
+                    && let Some(init) = node.initializer()
+                {
+                    let name = decl.name.text();
+                    if creates_require(init) && !self.created.iter().any(|n| n == name) {
+                        self.created.push(name.to_owned());
+                    }
+                    if let Some(spec) = required(init) {
+                        self.bound.push((name.to_owned(), spec));
+                    }
+                }
+            }
+            K::Identifier => {
+                if NAMES.contains(&node.text()) && is_identifier_reference(node) {
+                    self.free_name = true;
+                }
+            }
+            K::CallExpression => {
+                self.visit_call(node);
+            }
+            K::BinaryExpression => {
+                let bin = node.as_binary_expression();
+                if bin.operator_token.kind() == K::EqualsToken {
+                    let left = unwrap_parens(bin.left);
+                    let right = bin.right.get();
+                    match left.kind() {
+                        K::PropertyAccessExpression => {
+                            let member = left.as_property_access_expression();
+                            if is_exports(member.expression) {
+                                self.export(member.name.text());
+                            }
+                            if is_specific_id(member.expression, "module")
+                                && member.name.text() == "exports"
+                            {
+                                self.source(right);
+                            }
+                        }
+                        K::ElementAccessExpression => {
+                            let member = left.as_element_access_expression();
+                            if is_exports(member.expression) {
+                                match string_value(member.argument_expression) {
+                                    Some(name) => self.export(&name),
+                                    None => self.opaque = true,
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
         }
-        if let BindingPatternKind::BindingIdentifier(id) = &it.id.kind
-            && let Some(init) = &it.init
-            && let Some(spec) = required(init)
-        {
-            self.bound.push((id.name.to_string(), spec));
-        }
-        walk::walk_variable_declarator(self, it);
+        node.for_each_child(&mut |child| {
+            self.visit(child);
+            false
+        });
     }
 
-    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if NAMES.contains(&it.name.as_str()) {
-            self.free_name = true;
-        }
-    }
+    fn visit_call(&mut self, node: P<Node>) {
+        let call = node.as_call_expression();
+        let callee_raw = call.expression;
+        let callee = unwrap_parens(callee_raw);
+        let args = call.arguments.nodes();
+        let arg_expr = |index: usize| {
+            args.get(index)
+                .copied()
+                .filter(|a| a.kind() != K::SpreadElement)
+        };
 
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        // `__export(require("./x"))`, `__exportStar(require("./x"), exports)`, `tslib.__exportStar(...)`:
-        // the names of the required file are names of this one.
-        let helper = match &call.callee {
-            Expression::Identifier(callee) => Some(callee.name.as_str()),
-            Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+        let helper = match callee_raw.kind() {
+            K::Identifier => Some(callee_raw.text()),
+            K::PropertyAccessExpression => Some(callee_raw.as_property_access_expression().name.text()),
             _ => None,
         };
-        let argument = |index: usize| call.arguments.get(index).and_then(|argument| argument.as_expression());
         if matches!(helper, Some("__export" | "__exportStar"))
-            && let Some(first) = argument(0)
+            && let Some(first) = arg_expr(0)
             && let Some(spec) = required(first)
         {
             self.reexport(spec);
         }
-        // esbuild: `__export(target, { name: () => name, .. })` and `__reExport(target, require("x"))`.
         if helper == Some("__export")
-            && let Some(Expression::ObjectExpression(object)) = argument(1)
+            && let Some(second) = arg_expr(1).map(unwrap_parens)
+            && second.kind() == K::ObjectLiteralExpression
         {
-            self.keys(object);
+            self.keys(second);
         }
         if helper == Some("__reExport")
-            && let Some(second) = argument(1)
+            && let Some(second) = arg_expr(1)
         {
             self.source(second);
         }
-        // `Object.defineProperty(exports, "name", { get() { .. } })`: TypeScript's and Babel's getters.
-        if call.callee.is_specific_member_access("Object", "defineProperty")
-            && argument(0).is_some_and(is_exports)
+
+        if is_specific_member(callee_raw, "Object", "defineProperty")
+            && arg_expr(0).is_some_and(is_exports)
         {
-            match argument(1).map(Expression::get_inner_expression) {
-                Some(Expression::StringLiteral(name)) => self.export(&name.value),
+            match arg_expr(1).and_then(string_value) {
+                Some(name) => self.export(&name),
+                None => self.opaque = true,
+            }
+        }
+        if is_specific_member(callee_raw, "Object", "defineProperties")
+            && arg_expr(0).is_some_and(is_exports)
+        {
+            match arg_expr(1).map(unwrap_parens) {
+                Some(obj) if obj.kind() == K::ObjectLiteralExpression => self.keys(obj),
                 _ => self.opaque = true,
             }
         }
-        if call.callee.is_specific_member_access("Object", "defineProperties")
-            && argument(0).is_some_and(is_exports)
+        if is_specific_member(callee_raw, "Object", "assign")
+            && arg_expr(0).is_some_and(is_exports)
         {
-            match argument(1).map(Expression::get_inner_expression) {
-                Some(Expression::ObjectExpression(object)) => self.keys(object),
-                _ => self.opaque = true,
-            }
-        }
-        // `Object.assign(exports, require("./x"), { a })`: everything after the target lands on it.
-        if call.callee.is_specific_member_access("Object", "assign") && argument(0).is_some_and(is_exports) {
-            for argument in call.arguments.iter().skip(1) {
-                match argument.as_expression() {
-                    Some(argument) => self.source(argument),
-                    None => self.opaque = true,
+            for &argument in args.iter().skip(1) {
+                if argument.kind() == K::SpreadElement {
+                    self.opaque = true;
+                } else {
+                    self.source(argument);
                 }
             }
         }
+
         // Babel's re-export: `Object.keys(_x).forEach(function (key) { .. exports[key] = _x[key] .. })`.
-        if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression()
-            && member.property.name == "forEach"
-            && let Expression::CallExpression(keys) = member.object.get_inner_expression()
-            && keys.callee.is_specific_member_access("Object", "keys")
-            && let Some(source) = keys.arguments.first().and_then(|argument| argument.as_expression())
-            && let Some(callback) = argument(0)
-            && mentions_exports(|mentions| mentions.visit_expression(callback))
-        {
-            self.source(source);
+        if callee.kind() == K::PropertyAccessExpression {
+            let member = callee.as_property_access_expression();
+            if member.name.text() == "forEach" {
+                let obj = unwrap_parens(member.expression);
+                if obj.kind() == K::CallExpression {
+                    let keys_call = obj.as_call_expression();
+                    if is_specific_member(keys_call.expression, "Object", "keys")
+                        && let Some(&source) = keys_call.arguments.nodes().first()
+                        && source.kind() != K::SpreadElement
+                        && let Some(callback) = arg_expr(0)
+                        && mentions_exports(callback)
+                    {
+                        self.source(source);
+                    }
+                }
+            }
         }
-        // `(() => createRequire(import.meta.url))()("x")`: rolldown inlines its `__require` where
-        // it is used once. The require is made and called in one expression, so the call is filed
-        // under a name no binding can have, which counts as created. Only that shape, an arrow or
-        // function called on the spot: a plain `createRequire(import.meta.url)("x")` is written by
-        // hand, usually on a path taken only on some platform, and stays a call that is resolved
-        // where it runs.
-        if call.arguments.len() == 1
-            && let Argument::StringLiteral(text) = &call.arguments[0]
-            && let Expression::CallExpression(maker) = call.callee.get_inner_expression()
+
+        // `(() => createRequire(import.meta.url))()("x")`
+        if args.len() == 1
+            && args[0].kind() == K::StringLiteral
+            && callee.kind() == K::CallExpression
             && matches!(
-                maker.callee.get_inner_expression(),
-                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                unwrap_parens(callee.as_call_expression().expression).kind(),
+                K::ArrowFunction | K::FunctionExpression
             )
-            && creates_require(call.callee.get_inner_expression())
+            && creates_require(callee)
         {
-            let call = (INLINE_CREATED.to_owned(), text.value.to_string());
-            if !self.calls.contains(&call) {
-                self.calls.push(call);
+            let entry = (INLINE_CREATED.to_owned(), args[0].text().to_owned());
+            if !self.calls.contains(&entry) {
+                self.calls.push(entry);
             }
             if !self.created.iter().any(|name| name == INLINE_CREATED) {
                 self.created.push(INLINE_CREATED.to_owned());
             }
         }
-        if let Expression::Identifier(callee) = &call.callee
-            && call.arguments.len() == 1
-            && let Argument::StringLiteral(text) = &call.arguments[0]
+
+        if callee_raw.kind() == K::Identifier
+            && args.len() == 1
+            && args[0].kind() == K::StringLiteral
         {
-            let spec = text.value.to_string();
-            let call = (callee.name.to_string(), spec.clone());
-            if !self.calls.contains(&call) {
-                self.calls.push(call);
+            let spec = args[0].text().to_owned();
+            let entry = (callee_raw.text().to_owned(), spec.clone());
+            if !self.calls.contains(&entry) {
+                self.calls.push(entry);
             }
-            if callee.name == "require" && !self.requires.contains(&spec) {
+            if callee_raw.text() == "require" && !self.requires.contains(&spec) {
                 self.requires.push(spec);
             }
         }
-        walk::walk_call_expression(self, call);
-    }
-
-    fn visit_assignment_expression(&mut self, assign: &AssignmentExpression<'a>) {
-        match &assign.left {
-            AssignmentTarget::StaticMemberExpression(member) => {
-                if is_exports(&member.object) {
-                    self.export(member.property.name.as_str());
-                }
-                // `module.exports = ..`: whatever it is, its names are the file's.
-                if member.object.is_specific_id("module") && member.property.name == "exports" {
-                    self.source(&assign.right);
-                }
-            }
-            AssignmentTarget::ComputedMemberExpression(member) if is_exports(&member.object) => {
-                match member.static_property_name() {
-                    Some(name) => self.export(name.as_str()),
-                    // `exports[key] = ..`: a name the scan cannot know.
-                    None => self.opaque = true,
-                }
-            }
-            _ => {}
-        }
-        walk::walk_assignment_expression(self, assign);
     }
 }
 
@@ -401,16 +624,6 @@ impl<'a> Visit<'a> for Scan {
 pub struct Shape {
     pub names: Vec<String>,
     pub opaque: bool,
-}
-
-/// Which of the five names `program` uses without declaring them itself.
-fn unresolved_names(program: &Program) -> Vec<&'static str> {
-    let semantic = SemanticBuilder::new().build(program).semantic;
-    let scoping = semantic.scoping();
-    NAMES
-        .into_iter()
-        .filter(|name| scoping.root_unresolved_references().keys().any(|key| **key == **name))
-        .collect()
 }
 
 /// A file's shape, with the modification time it was read at.
@@ -432,7 +645,11 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
     if !(path.ends_with(".js") || path.ends_with(".cjs")) {
         return None;
     }
-    let modified = if crate::vfs::contains(path) { None } else { std::fs::metadata(path).and_then(|meta| meta.modified()).ok() };
+    let modified = if crate::vfs::contains(path) {
+        None
+    } else {
+        std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
+    };
     if let Some(cached) = SHAPES.with(|shapes| {
         shapes
             .borrow()
@@ -442,34 +659,33 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
     }) {
         return cached;
     }
-    // A cycle of files handing each other on: the names come from the first visit, and the one
-    // that comes back round adds nothing.
     if seen.iter().any(|visited| visited == path) || seen.len() > 16 {
         return Some(Shape::default());
     }
     seen.push(path.to_owned());
     let shape = crate::vfs::fs_read_to_string(path).ok().and_then(|code| {
-        // None of the names a CommonJS file reads: not one, and no parse is needed to say so.
         if !path.ends_with(".cjs") && !NAMES.iter().any(|name| code.contains(name)) {
             return None;
         }
         crate::compile::count_parse(path, "commonjs shape");
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, &code, SourceType::unambiguous())
-            .with_options(ParseOptions {
-                parse_regular_expression: false,
-                allow_return_outside_function: true,
-                ..ParseOptions::default()
-            })
-            .parse();
-        if parsed.panicked || !parsed.errors.is_empty() || parsed.module_record.has_module_syntax {
+        let region = tsrs_core::arena::Region::new_scratch(65536);
+        let _scope = region.enter();
+        let file = tsrs_parser::parse_source_file(
+            SourceFileParseOptions {
+                file_name: "/input.js".into(),
+                ..Default::default()
+            },
+            &code,
+            ScriptKind::JS,
+        );
+        if file.diagnostics().iter().any(|d| d.code() != 1108) || has_module_syntax(file) {
             return None;
         }
-        if !path.ends_with(".cjs") && unresolved_names(&parsed.program).is_empty() {
+        if !path.ends_with(".cjs") && unresolved_names(file).is_empty() {
             return None;
         }
         let mut scan = Scan::default();
-        scan.visit_program(&parsed.program);
+        scan.visit(file.as_node());
         scan.settle();
         Some(followed(path, scan, seen))
     });
@@ -481,7 +697,10 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
 /// The names of a scanned file, with those of the files it hands on added: a file handed on that is
 /// not CommonJS, or not found, leaves the file opaque.
 fn followed(path: &str, scan: Scan, seen: &mut Vec<String>) -> Shape {
-    let mut shape = Shape { names: scan.exports, opaque: scan.opaque };
+    let mut shape = Shape {
+        names: scan.exports,
+        opaque: scan.opaque,
+    };
     for spec in &scan.reexports {
         let target = crate::resolve::resolve_require(path, spec).ok();
         match target.and_then(|target| shape_of(&target, seen)) {
@@ -511,10 +730,7 @@ fn opaque(path: &str, spec: &str, keep: &dyn Fn(&str) -> bool) -> bool {
         .is_some_and(|shape| shape.opaque)
 }
 
-/// Every specifier the text writes after a `from`, without parsing it: a superset of the ones
-/// `import .. from` and `export .. from` name, since a `from` in a string counts too. `None` when
-/// the text has a `from` this cannot read for certain -- a comment or an escape where the string
-/// would be -- and only a parse can say.
+/// Every specifier the text writes after a `from`, without parsing it.
 fn imported_from(code: &str) -> Option<Vec<&str>> {
     let bytes = code.as_bytes();
     let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
@@ -542,8 +758,6 @@ fn imported_from(code: &str) -> Option<Vec<&str>> {
                 }
                 found.push(&rest[..end]);
             }
-            // `from /* .. */ 'x'`: a declaration with a comment in it, or a division. Either way,
-            // the parse decides.
             Some(b'/') => return None,
             _ => {}
         }
@@ -551,100 +765,127 @@ fn imported_from(code: &str) -> Option<Vec<&str>> {
     Some(found)
 }
 
+fn module_export_name_text(node: P<Node>) -> String {
+    node.text().to_owned()
+}
+
 /// An ES module's imports of CommonJS files the scan cannot read to the end, turned into reads off
 /// `module.exports` after it has run.
-///
-/// `import { x } from './opaque.cjs'` is linked before any CommonJS runs, so a name the scan did
-/// not find is not an export, and the link fails -- for a name that will be there. For such a
-/// file (see `Shape::opaque`) the import becomes the default import, which is `module.exports`,
-/// and each name a `const` read off it at the top of the module: by then the file has run, as it
-/// has for any import. `import * as ns` becomes an object of the same names plus `default`.
-/// A file the scan reads completely keeps real imports, and a name it does not have stays a link
-/// error, as in node.
-///
-/// `keep` says which specifiers are modules the engine already knows: those are left alone.
-fn interop(path: &str, code: &str, program: &Program, keep: &dyn Fn(&str) -> bool) -> Option<String> {
+fn interop(path: &str, code: &str, file: P<SourceFile>, keep: &dyn Fn(&str) -> bool) -> Option<String> {
     let mut edits: Vec<(u32, u32, String)> = Vec::new();
     let mut prelude = String::new();
     let mut count = 0;
     let opaque = |spec: &str| opaque(path, spec, keep);
-    for statement in &program.body {
-        match statement {
-            Statement::ImportDeclaration(import) => {
-                if import.import_kind == ImportOrExportKind::Type || import.phase.is_some() {
+    for &statement in file.statements().nodes() {
+        match statement.kind() {
+            K::ImportDeclaration => {
+                let import = statement.as_import_declaration();
+                let Some(clause_node) = import.import_clause else {
+                    continue;
+                };
+                let clause = clause_node.as_import_clause();
+                if matches!(
+                    clause.phase_modifier(),
+                    K::TypeKeyword | K::DeferKeyword | K::SourceKeyword
+                ) {
                     continue;
                 }
-                let Some(specifiers) = &import.specifiers else { continue };
-                if specifiers.is_empty()
-                    || specifiers
-                        .iter()
-                        .all(|specifier| matches!(specifier, ImportDeclarationSpecifier::ImportDefaultSpecifier(_)))
-                    || !opaque(&import.source.value)
-                {
+                let Some(bindings) = clause.named_bindings else {
+                    continue;
+                };
+                let spec_text = import.module_specifier.text();
+                if !opaque(spec_text) {
                     continue;
                 }
                 let local = format!("__xcjs{count}");
                 count += 1;
-                for specifier in specifiers {
-                    match specifier {
-                        ImportDeclarationSpecifier::ImportSpecifier(named) => {
-                            if named.import_kind == ImportOrExportKind::Type {
-                                continue;
-                            }
-                            let imported = named.imported.name();
-                            let read = if imported == "default" {
-                                local.clone()
-                            } else {
-                                format!("{local}[{}]", quote(&imported))
-                            };
-                            prelude.push_str(&format!("const {}={read};", named.local.name));
+                if let Some(default_name) = clause.name {
+                    prelude.push_str(&format!("const {}={local};", default_name.text()));
+                }
+                if bindings.kind() == K::NamespaceImport {
+                    let ns = bindings.as_namespace_import().name();
+                    prelude.push_str(&format!(
+                        "const {}=Object.freeze(Object.assign(Object.create(null,{{[Symbol.toStringTag]:{{value:'Module'}}}}),{local},{{default:{local}}}));",
+                        ns.text()
+                    ));
+                } else if bindings.kind() == K::NamedImports {
+                    for &item in bindings.as_named_imports().elements.nodes() {
+                        let spec = item.as_import_specifier();
+                        if spec.is_type_only {
+                            continue;
                         }
-                        ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
-                            prelude.push_str(&format!("const {}={local};", default.local.name));
-                        }
-                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
-                            prelude.push_str(&format!(
-                                "const {}=Object.freeze(Object.assign(Object.create(null,{{[Symbol.toStringTag]:{{value:'Module'}}}}),{local},{{default:{local}}}));",
-                                namespace.local.name
-                            ));
-                        }
+                        let imported = module_export_name_text(
+                            spec.property_name().unwrap_or_else(|| spec.name()),
+                        );
+                        let read = if imported == "default" {
+                            local.clone()
+                        } else {
+                            format!("{local}[{}]", quote(&imported))
+                        };
+                        prelude.push_str(&format!("const {}={read};", spec.name().text()));
                     }
                 }
-                let span = import.span;
-                edits.push((span.start, span.end, format!("import {local} from {};", quote(&import.source.value))));
+                let start = node_start(code, statement);
+                let end = statement.end().source_offset().unwrap_or(start);
+                edits.push((
+                    start,
+                    end,
+                    format!("import {local} from {};", quote(spec_text)),
+                ));
             }
-            Statement::ExportNamedDeclaration(export) => {
-                let Some(source) = &export.source else { continue };
-                if export.export_kind == ImportOrExportKind::Type
-                    || export.specifiers.is_empty()
-                    || !opaque(&source.value)
-                {
+            K::ExportDeclaration => {
+                let export = statement.as_export_declaration();
+                let Some(source) = export.module_specifier else {
+                    continue;
+                };
+                if export.is_type_only {
+                    continue;
+                }
+                let Some(clause) = export
+                    .export_clause
+                    .filter(|c| c.kind() == K::NamedExports)
+                else {
+                    continue;
+                };
+                let elements = clause.as_named_exports().elements.nodes();
+                let source_text = source.text();
+                if elements.is_empty() || !opaque(source_text) {
                     continue;
                 }
                 let local = format!("__xcjs{count}");
                 count += 1;
                 let mut names = Vec::new();
-                for (index, specifier) in export.specifiers.iter().enumerate() {
-                    if specifier.export_kind == ImportOrExportKind::Type {
+                for (index, &item) in elements.iter().enumerate() {
+                    let specifier = item.as_export_specifier();
+                    if specifier.is_type_only {
                         continue;
                     }
-                    let imported = specifier.local.name();
+                    let imported = module_export_name_text(
+                        specifier.property_name.unwrap_or(specifier.name),
+                    );
                     let read = if imported == "default" {
                         local.clone()
                     } else {
                         format!("{local}[{}]", quote(&imported))
                     };
                     prelude.push_str(&format!("const {local}_{index}={read};"));
-                    let exported = match &specifier.exported {
-                        ModuleExportName::StringLiteral(text) => quote(&text.value),
-                        other => export_name(&other.name()),
+                    let exported = if specifier.name.kind() == K::StringLiteral {
+                        quote(specifier.name.text())
+                    } else {
+                        export_name(specifier.name.text())
                     };
                     names.push(format!("{local}_{index} as {exported}"));
                 }
+                let start = node_start(code, statement);
+                let end = statement.end().source_offset().unwrap_or(start);
                 edits.push((
-                    export.span.start,
-                    export.span.end,
-                    format!("import {local} from {};export {{{}}};", quote(&source.value), names.join(",")),
+                    start,
+                    end,
+                    format!(
+                        "import {local} from {};export {{{}}};",
+                        quote(source_text),
+                        names.join(",")
+                    ),
                 ));
             }
             _ => {}
@@ -654,9 +895,11 @@ fn interop(path: &str, code: &str, program: &Program, keep: &dyn Fn(&str) -> boo
         return None;
     }
     let mut out = String::with_capacity(code.len() + prelude.len() + 64);
-    // The reads go first: imports are hoisted, so by the first statement every imported file has
-    // run. A hashbang has to stay the first line.
-    let start = if code.starts_with("#!") { code.find('\n').map_or(code.len(), |end| end + 1) } else { 0 };
+    let start = if code.starts_with("#!") {
+        code.find('\n').map_or(code.len(), |end| end + 1)
+    } else {
+        0
+    };
     out.push_str(&code[..start]);
     out.push_str(&prelude);
     out.push('\n');
@@ -671,17 +914,6 @@ fn interop(path: &str, code: &str, program: &Program, keep: &dyn Fn(&str) -> boo
 }
 
 /// The imports behind a `require` that `createRequire` made, and the statement that hands them to it.
-///
-/// That require runs in `runtime/js/module.js`, and it is a plain call: it cannot load a file while
-/// code is running any more than the shell's require can. So the same thing is done: every
-/// `name("literal")` whose `name` was bound to a `createRequire(...)` result is imported up front,
-/// and its namespace is filed under the path it resolves to (or the specifier, for a name the engine
-/// knows) in a table that require reads. A specifier that resolves to nothing is not imported: the
-/// call throws MODULE_NOT_FOUND where it is written, as it would in node.
-///
-/// The paths are resolved against the file itself, which is what `createRequire(import.meta.url)`
-/// and `createRequire(__filename)` ask for. A require made for some other place looks its paths up
-/// in the same table and finds them only if they are the same files.
 fn created_requires(path: &str, scan: &Scan, keep: &dyn Fn(&str) -> bool) -> String {
     let mut imports = String::new();
     let mut entries = Vec::new();
@@ -719,9 +951,15 @@ fn created_requires(path: &str, scan: &Scan, keep: &dyn Fn(&str) -> bool) -> Str
 /// otherwise (`Object.defineProperty(exports, "a-b", ..)`).
 fn export_name(name: &str) -> String {
     let mut chars = name.chars();
-    let identifier = chars.next().is_some_and(|c| c == '_' || c == '$' || c.is_alphabetic())
+    let identifier = chars
+        .next()
+        .is_some_and(|c| c == '_' || c == '$' || c.is_alphabetic())
         && chars.all(|c| c == '_' || c == '$' || c.is_alphanumeric());
-    if identifier { name.to_owned() } else { quote(name) }
+    if identifier {
+        name.to_owned()
+    } else {
+        quote(name)
+    }
 }
 
 fn is_local_or_unprovided_scheme(spec: &str) -> bool {
@@ -765,13 +1003,6 @@ fn quote(text: &str) -> String {
 
 /// The shell around `code` when it is a CommonJS file, or just a `require` when it is a module that
 /// calls one; nothing when it needs neither.
-///
-/// `keep` says which specifiers are names the engine already knows (the shipped modules), which are
-/// imported as written. `optional` says which ones the requiring package declares it can live
-/// without: those get no static import at all, and the `require` that asks for one throws where it
-/// is written, which is the only place a `try/catch` can take it -- a static import is linked
-/// before any of the file runs. `main` says the file is the one the program started at: it becomes
-/// `require.main`, with the id `.`.
 pub fn wrap(
     path: &str,
     code: &str,
@@ -780,67 +1011,64 @@ pub fn wrap(
     main: bool,
 ) -> Option<String> {
     let cjs_name = path.ends_with(".cjs");
-    if !cjs_name && !NAMES.iter().any(|name| code.contains(name)) && !code.contains("createRequire") {
-        // A file that never writes any of the CommonJS names is not CommonJS, wants no `require`
-        // and builds none, so all the parse below could find is an import of an opaque CommonJS
-        // file. When no `from` in the text names one, the file is left alone without a parse --
-        // which is every plain ES module, and every bundle that imports only what the runtime ships.
+    if !cjs_name && !NAMES.iter().any(|name| code.contains(name)) && !code.contains("createRequire")
+    {
         if !code.contains("import") && !code.contains("export") {
             return None;
         }
-        if imported_from(code).is_some_and(|specs| !specs.iter().any(|spec| opaque(path, spec, keep))) {
+        if imported_from(code)
+            .is_some_and(|specs| !specs.iter().any(|spec| opaque(path, spec, keep)))
+        {
             return None;
         }
     }
-    let allocator = Allocator::default();
-    let parse = |source_type: SourceType, allow_return: bool| {
-        crate::compile::count_parse(path, "commonjs");
-        Parser::new(&allocator, code, source_type)
-            .with_options(ParseOptions {
-                parse_regular_expression: false,
-                allow_return_outside_function: allow_return,
-                ..ParseOptions::default()
-            })
-            .parse()
-    };
-    // A CommonJS file may `return` at its top; a module may `await` at its top, and the parser
-    // allows the one only by giving up the other. So the file is read as either, and when that fails
-    // it is read once more as a module: a bundle that inlines a dynamic import awaits it at the top
-    // (rolldown's single-file output does), and its `createRequire` has to be found all the same.
-    let mut parsed = parse(SourceType::unambiguous(), true);
-    if (parsed.panicked || !parsed.errors.is_empty()) && !cjs_name {
-        parsed = parse(SourceType::mjs(), false);
-    }
-    if parsed.panicked || !parsed.errors.is_empty() {
+    crate::compile::count_parse(path, "commonjs");
+    let region = tsrs_core::arena::Region::new_scratch(65536);
+    let _scope = region.enter();
+    let file = tsrs_parser::parse_source_file(
+        SourceFileParseOptions {
+            file_name: "/input.js".into(),
+            ..Default::default()
+        },
+        code,
+        ScriptKind::JS,
+    );
+    if file.diagnostics().iter().any(|d| d.code() != 1108) {
         return None;
     }
-    let is_module = parsed.module_record.has_module_syntax;
-    // An import of a CommonJS file whose names the scan cannot all read becomes a read off its
-    // module.exports, so a name the file does have is found.
-    let rewritten = if is_module { interop(path, code, &parsed.program, keep) } else { None };
+    let is_module = has_module_syntax(file);
+    let rewritten = if is_module {
+        interop(path, code, file, keep)
+    } else {
+        None
+    };
     let code = rewritten.as_deref().unwrap_or(code);
-    let unresolved = unresolved_names(&parsed.program);
+    let unresolved = unresolved_names(file);
     let wants_require = unresolved.contains(&"require");
     let is_cjs = !is_module && (cjs_name || !unresolved.is_empty());
     let mut scan = Scan::default();
-    scan.visit_program(&parsed.program);
+    scan.visit(file.as_node());
     let created = created_requires(path, &scan, keep);
     if !is_cjs && !(is_module && wants_require) {
-        // A module that only builds its own require with createRequire: it needs no shell, just
-        // the files that require asks for, loaded before it runs.
         if created.is_empty() {
             return rewritten;
         }
         return Some(format!("{created}{code}"));
     }
     scan.settle();
-    // The names of the files this one hands on are its names too: `module.exports = require(..)`.
-    let names = followed(path, Scan { exports: scan.exports.clone(), reexports: scan.reexports.clone(), ..Scan::default() }, &mut vec![path.to_owned()]).names;
+    let names = followed(
+        path,
+        Scan {
+            exports: scan.exports.clone(),
+            reexports: scan.reexports.clone(),
+            ..Scan::default()
+        },
+        &mut vec![path.to_owned()],
+    )
+    .names;
 
     let mut shell = created;
     let mut table = Vec::new();
-    // Specifiers with no static import, and why: the call site throws this, so a file that guards a
-    // require with try/catch keeps working when the package is not installed.
     let mut absent = Vec::new();
     let mut index = 0;
     for spec in scan.requires.iter() {
@@ -853,40 +1081,39 @@ pub fn wrap(
                     is_cjs_dep = shape(&target).is_some();
                     target
                 }
-                // Declared optional by the package that wrote it: nothing is installed for it and
-                // nothing is linked, because the require is allowed to fail. A '#name' the package's
-                // imports do not define, an unshipped 'node:*' builtin, a missing local path, or an
-                // unprovided non-remote scheme (e.g. 'bun:sqlite') is the same: a conditional
-                // `try { require(...) } catch {}` or unused helper rejects at call time rather than
-                // failing static module linking.
                 Err(reason)
                     if optional(spec)
                         || spec.starts_with('#')
                         || spec.starts_with("node:")
                         || is_local_or_unprovided_scheme(spec) =>
                 {
-                    if !absent.iter().any(|entry: &(String, String)| &entry.0 == spec) {
+                    if !absent
+                        .iter()
+                        .any(|entry: &(String, String)| &entry.0 == spec)
+                    {
                         absent.push((spec.clone(), reason));
                     }
                     continue;
                 }
-                // Not optional: left to the loader, which may install the package on demand.
                 Err(_) => spec.clone(),
             }
         };
         shell.push_str(&format!("import * as __d{index} from {};", quote(&key)));
-        table.push(format!("[{},[__d{index},{},{is_cjs_dep}]]", quote(spec), quote(&key)));
+        table.push(format!(
+            "[{},[__d{index},{},{is_cjs_dep}]]",
+            quote(spec),
+            quote(&key)
+        ));
         index += 1;
     }
     let quoted = quote(path);
-    // The module table lives in runtime/js/module.js, shared with createRequire and node:module:
-    // `__rt.record` is this file's entry in it, `__rt.load` what every require of a file goes
-    // through, so `require.cache` is the table and not a copy of it.
     shell.push_str(
         "const __rt=globalThis[Symbol.for('xmas.cjs.rt')];const __r=(globalThis[Symbol.for('xmas.cjs')]??=new Map());",
     );
     if is_cjs {
-        let directory = path.rsplit_once('/').map_or(".", |(directory, _)| directory);
+        let directory = path
+            .rsplit_once('/')
+            .map_or(".", |(directory, _)| directory);
         shell.push_str(&format!(
             "const module=__rt.record({quoted});module.cjs=true;{}\
              const exports=module.exports;const __filename={quoted};const __dirname={};",
@@ -900,9 +1127,6 @@ pub fn wrap(
         .map(|(spec, reason)| format!("[{},{}]", quote(spec), quote(reason)))
         .collect();
     shell.push_str(&format!("const __absent=new Map([{}]);", absent.join(",")));
-    // One require per module, so the files it asks for are that module's children. A specifier the
-    // scan did not see is looked up when the call is made: a file some require already loaded is
-    // in the table, and that is enough.
     shell.push_str(&format!(
         "const __mkreq=__m=>{{const require=s=>{{const d=__deps.get(s);\
          if(!d){{const why=__absent.get(s);\
@@ -914,7 +1138,7 @@ pub fn wrap(
          return __rt.load(k,__m,ns,s)}};\
          require.resolve=s=>{{const k=String(s);\
          if(globalThis.__module_module&&globalThis.__module_module.isBuiltin(k))return globalThis.__module_module.builtinModules.includes(k)?k:k.replace(/^node:/,'');\
-         try{{return __xmas_require_resolve({quoted},k);}}catch(e){{throw Object.assign(new Error(e&&e.message?e.message:`Cannot resolve '${{k}}'`),{{code:'MODULE_NOT_FOUND'}});}}}};\
+         try{{return __xmas_require_resolve({quoted},k);}}catch(e){{throw Object.assign(new Error(e&&e.message?e.message:`Cannot resolve '${{k}}'`),{{code:'MODULE_NOT_FOUND'}});}}}};
          require.cache=__rt.cache;\
          Object.defineProperty(require,'main',{{get:__rt.main,enumerable:true,configurable:true}});\
          __rt.own(__m,require);return require}};\
@@ -925,15 +1149,15 @@ pub fn wrap(
         shell.push_str(code);
         return Some(shell);
     }
-    // Live ESM bindings updated by `module.__sync()` whenever `module.__exec()` finishes.
-    // Numbered locals exported as aliases keep identifiers out of module scope so CJS exports like
-    // `String` never shadow globals in TDZ (linkedom's cjs/shared/utils.js).
     shell.push_str("let __xdef;\nexport {__xdef as default};\n");
     for (index, name) in names.iter().enumerate() {
         if name == "default" {
             continue;
         }
-        shell.push_str(&format!("let __xe{index};\nexport {{__xe{index} as {}}};\n", export_name(name)));
+        shell.push_str(&format!(
+            "let __xe{index};\nexport {{__xe{index} as {}}};\n",
+            export_name(name)
+        ));
     }
     shell.push_str("module.__sync=()=>{const __xexp=module.exports;__xdef=__xexp;");
     for (index, name) in names.iter().enumerate() {
@@ -946,8 +1170,6 @@ pub fn wrap(
         ));
     }
     shell.push_str("};\n");
-    // The body is a function of its module: the shell's own record runs it first, and a module made
-    // fresh after `delete require.cache[file]` runs it again with a require of its own.
     shell.push_str("const __body=function(exports,require,module,__filename,__dirname){");
     shell.push_str(code);
     shell.push_str(&format!(
@@ -957,9 +1179,6 @@ pub fn wrap(
          try{{__body.call(module.exports,exports,require,module,__filename,__dirname);module.loaded=true;__xok=true;\
          }}finally{{if(!__xok)__rt.drop(module);module.__sync();}}return module.exports;}};\n",
     ));
-    // Defer execution if any transitive CJS dependency is still in ESM evaluation (TDZ), so the
-    // outermost cycle root invokes `__exec()` top-down in Node require order and then drains any
-    // remaining members of the strongly connected component.
     shell.push_str(
         "{const __xwait=new Set();\
          for(const[__xns,__xk,__xc]of __deps.values()){\
