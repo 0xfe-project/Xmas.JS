@@ -457,7 +457,10 @@ fn fetch_abort_signal_closes_streaming_body_socket() {
                     flag.store(true, Ordering::SeqCst);
                     return;
                 }
-                Err(e) if e.kind() != std::io::ErrorKind::WouldBlock && e.kind() != std::io::ErrorKind::TimedOut => {
+                Err(e)
+                    if e.kind() != std::io::ErrorKind::WouldBlock
+                        && e.kind() != std::io::ErrorKind::TimedOut =>
+                {
                     flag.store(true, Ordering::SeqCst);
                     return;
                 }
@@ -491,5 +494,8 @@ fn fetch_abort_signal_closes_streaming_body_socket() {
     idle(&mut h);
     server.join().expect("server");
     assert_eq!(h.expect_text("String(errName)"), "AbortError");
-    assert!(closed_on_server.load(Ordering::SeqCst), "server did not see client disconnect");
+    assert!(
+        closed_on_server.load(Ordering::SeqCst),
+        "server did not see client disconnect"
+    );
 }

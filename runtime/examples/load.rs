@@ -22,9 +22,18 @@ fn content_length(head: &[u8]) -> usize {
 }
 
 fn main() {
-    let port: u16 = std::env::var("PORT").ok().and_then(|value| value.parse().ok()).unwrap_or(8787);
-    let conns: usize = std::env::var("CONNS").ok().and_then(|value| value.parse().ok()).unwrap_or(8);
-    let reqs: usize = std::env::var("REQS").ok().and_then(|value| value.parse().ok()).unwrap_or(2000);
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(8787);
+    let conns: usize = std::env::var("CONNS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(8);
+    let reqs: usize = std::env::var("REQS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(2000);
     let path = std::env::var("REQ_PATH").unwrap_or_else(|_| "/hello".to_string());
 
     let started = Instant::now();
@@ -34,7 +43,8 @@ fn main() {
         threads.push(std::thread::spawn(move || {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
             stream.set_nodelay(true).ok();
-            let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n");
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n");
             let mut latencies: Vec<Duration> = Vec::with_capacity(reqs);
             let mut buffer = vec![0u8; 16384];
             for _ in 0..reqs {

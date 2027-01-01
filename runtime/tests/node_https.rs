@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
 use libxmasrt::entry;
 use libxmasrt::host::Host;
+use serde_json::Value;
 
 const CA: &str = include_str!("tls/ca.pem");
 const SERVER_CERT: &str = include_str!("tls/server.pem");
@@ -317,8 +317,15 @@ const server = https.createServer({ key: TLS.serverKey, cert: TLS.serverCert }, 
     );
     let port = seen["port"].as_u64().expect("port");
     assert_eq!(seen["ok"]["status"], 200, "{seen}");
-    assert_eq!(seen["ok"]["body"], format!("127.0.0.1:{port}|localhost"), "{seen}");
+    assert_eq!(
+        seen["ok"]["body"],
+        format!("127.0.0.1:{port}|localhost"),
+        "{seen}"
+    );
     assert_eq!(seen["customHost"]["status"], 200, "{seen}");
-    assert_eq!(seen["customHost"]["body"], "custom.test|localhost", "{seen}");
+    assert_eq!(
+        seen["customHost"]["body"], "custom.test|localhost",
+        "{seen}"
+    );
     assert!(seen["wrongSni"]["error"].is_string(), "{seen}");
 }

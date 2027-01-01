@@ -42,8 +42,11 @@ fn harness() -> Harness {
 #[test]
 fn a_command_answers_with_its_output() {
     let mut h = harness();
-    h.eval(&format!("globalThis.line = {};", js(&then("echo hi", "echo there"))))
-        .expect("line");
+    h.eval(&format!(
+        "globalThis.line = {};",
+        js(&then("echo hi", "echo there"))
+    ))
+    .expect("line");
     h.eval(
         r#"(async () => {
             const out = await $`${$.raw(line)}`;
@@ -83,8 +86,11 @@ fn a_failing_command_throws_with_its_code() {
 #[test]
 fn nothrow_hands_back_the_output_of_a_failing_command() {
     let mut h = harness();
-    h.eval(&format!("globalThis.line = {};", js(&then("printf gone", "exit 2"))))
-        .expect("line");
+    h.eval(&format!(
+        "globalThis.line = {};",
+        js(&then("printf gone", "exit 2"))
+    ))
+    .expect("line");
     h.eval(
         r#"(async () => {
             const out = await $`${$.raw(line)}`.nothrow();
@@ -397,8 +403,11 @@ fn glob_finds_files_by_pattern() {
     std::fs::write(root.join("src/a.ts"), "").expect("file");
     std::fs::write(root.join("src/deep/b.ts"), "").expect("file");
     std::fs::write(root.join("readme.md"), "").expect("file");
-    h.eval(&format!("$.cwd = '{}';", root.display().to_string().replace('\\', "/")))
-        .expect("cwd");
+    h.eval(&format!(
+        "$.cwd = '{}';",
+        root.display().to_string().replace('\\', "/")
+    ))
+    .expect("cwd");
     h.eval(
         r#"(async () => {
             globalThis.top = glob.sync('*.md').join(',');
@@ -577,10 +586,8 @@ fn retry_runs_the_callback_when_a_backoff_comes_second() {
 fn every_entry_point_is_a_module_and_there_is_no_shared_object() {
     let mut h = harness();
     // No shared runtime object: every entry point is a module now, and this one is gone for good.
-    h.eval(
-        "globalThis.seen = [typeof globalThis.Xmas, typeof globalThis.zx].join('/');",
-    )
-    .expect("eval");
+    h.eval("globalThis.seen = [typeof globalThis.Xmas, typeof globalThis.zx].join('/');")
+        .expect("eval");
     assert_eq!(h.expect_text("String(seen)"), "undefined/undefined");
 
     // The helpers as a module of this runtime's own.
@@ -773,7 +780,10 @@ fn the_default_env_is_process_env_as_js_left_it() {
     )
     .expect("eval");
     run(&mut h, "done");
-    assert_eq!(h.expect_text("String(globalThis.result)"), "true/true/true/true");
+    assert_eq!(
+        h.expect_text("String(globalThis.result)"),
+        "true/true/true/true"
+    );
 }
 
 #[cfg(unix)]
@@ -847,10 +857,17 @@ fn abort_signal_and_timeout_with_background_descendant() {
         r#"{"abortMsg":"stopped","out":"ok"}"#
     );
     std::thread::sleep(std::time::Duration::from_millis(50));
-    let bg_pid: i32 = std::fs::read_to_string(&bg_pid_file).unwrap().trim().parse().unwrap();
+    let bg_pid: i32 = std::fs::read_to_string(&bg_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     let alive = unsafe { libc::kill(bg_pid, 0) } == 0;
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(!alive, "background descendant {bg_pid} should have been killed");
+    assert!(
+        !alive,
+        "background descendant {bg_pid} should have been killed"
+    );
 }
 
 #[test]
@@ -957,5 +974,8 @@ fn custom_shell_option_is_used_for_template_execution() {
         .expect("start");
     }
     run(&mut h, "done");
-    assert_eq!(h.expect_text("String(globalThis.result)"), if cfg!(windows) { "hi" } else { "ok" });
+    assert_eq!(
+        h.expect_text("String(globalThis.result)"),
+        if cfg!(windows) { "hi" } else { "ok" }
+    );
 }

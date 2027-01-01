@@ -48,7 +48,8 @@ fn coded_error(
                 Ok(g) => g,
                 Err(e) => return e,
             };
-            let key = PropertyKey::from_js_string(JsString::try_from_utf8("Error").expect("Error key"));
+            let key =
+                PropertyKey::from_js_string(JsString::try_from_utf8("Error").expect("Error key"));
             let ctor_val = match scope.get_property(&global, &key) {
                 Ok(v) => v,
                 Err(e) => return e,
@@ -301,42 +302,34 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
     driver
         .context()
-        .define_function(
-            &global,
-            "__crypto_hkdf",
-            5,
-            move |scope: &mut Scope<'_>| {
-                let digest = arg_string(scope.arg(0));
-                let ikm_val = scope.arg(1);
-                let ikm = bytes::take(scope, &ikm_val)?;
-                let salt_val = scope.arg(2);
-                let salt = bytes::take(scope, &salt_val)?;
-                let info_val = scope.arg(3);
-                let info = bytes::take(scope, &info_val)?;
-                let keylen = arg_u64(scope.arg(4)) as usize;
-                match hkdf_derive(&digest, &ikm, &salt, &info, keylen) {
-                    Ok(out) => bytes::give(scope, &out),
-                    Err(HkdfError::InvalidDigest(name)) => Err(coded_error(
-                        scope,
-                        Some(NativeErrorKind::Type),
-                        Some("ERR_CRYPTO_INVALID_DIGEST"),
-                        &format!("Invalid digest: {name}"),
-                    )),
-                    Err(HkdfError::InvalidKeyLen) => Err(coded_error(
-                        scope,
-                        Some(NativeErrorKind::Range),
-                        Some("ERR_CRYPTO_INVALID_KEYLEN"),
-                        "Invalid key length",
-                    )),
-                    Err(HkdfError::DeriveFailed) => Err(coded_error(
-                        scope,
-                        None,
-                        None,
-                        "Deriving bits failed",
-                    )),
+        .define_function(&global, "__crypto_hkdf", 5, move |scope: &mut Scope<'_>| {
+            let digest = arg_string(scope.arg(0));
+            let ikm_val = scope.arg(1);
+            let ikm = bytes::take(scope, &ikm_val)?;
+            let salt_val = scope.arg(2);
+            let salt = bytes::take(scope, &salt_val)?;
+            let info_val = scope.arg(3);
+            let info = bytes::take(scope, &info_val)?;
+            let keylen = arg_u64(scope.arg(4)) as usize;
+            match hkdf_derive(&digest, &ikm, &salt, &info, keylen) {
+                Ok(out) => bytes::give(scope, &out),
+                Err(HkdfError::InvalidDigest(name)) => Err(coded_error(
+                    scope,
+                    Some(NativeErrorKind::Type),
+                    Some("ERR_CRYPTO_INVALID_DIGEST"),
+                    &format!("Invalid digest: {name}"),
+                )),
+                Err(HkdfError::InvalidKeyLen) => Err(coded_error(
+                    scope,
+                    Some(NativeErrorKind::Range),
+                    Some("ERR_CRYPTO_INVALID_KEYLEN"),
+                    "Invalid key length",
+                )),
+                Err(HkdfError::DeriveFailed) => {
+                    Err(coded_error(scope, None, None, "Deriving bits failed"))
                 }
-            },
-        )
+            }
+        })
         .map_err(|error| format!("__crypto_hkdf: {error}"))?;
 
     driver
@@ -589,9 +582,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match cbc.finish() {
                         Ok(out) => bytes::give(scope, &out),
-                        Err((code, msg)) => {
-                            Err(coded_error(scope, None, Some(code), msg))
-                        }
+                        Err((code, msg)) => Err(coded_error(scope, None, Some(code), msg)),
                     }
                 },
             )
@@ -749,9 +740,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 2,
                 move |scope: &mut Scope<'_>, id_a: f64, id_b: f64| {
                     let state = state.borrow();
-                    let (Some(a), Some(b)) =
-                        (state.keys.get(&(id_a as u64)), state.keys.get(&(id_b as u64)))
-                    else {
+                    let (Some(a), Some(b)) = (
+                        state.keys.get(&(id_a as u64)),
+                        state.keys.get(&(id_b as u64)),
+                    ) else {
                         return Err(unknown(scope, "key object is gone"));
                     };
                     Ok(a.equals(b))
@@ -773,12 +765,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let named_curve = arg_string(scope.arg(1));
                     let modulus_length = arg_u64(scope.arg(2)) as usize;
                     let public_exponent = arg_u64(scope.arg(3));
-                    let (pub_key, priv_key) =
-                        match generate_keypair(&key_type, &named_curve, modulus_length, public_exponent)
-                        {
-                            Ok(pair) => pair,
-                            Err(msg) => return Err(throw(scope, &msg)),
-                        };
+                    let (pub_key, priv_key) = match generate_keypair(
+                        &key_type,
+                        &named_curve,
+                        modulus_length,
+                        public_exponent,
+                    ) {
+                        Ok(pair) => pair,
+                        Err(msg) => return Err(throw(scope, &msg)),
+                    };
                     let mut state = state.borrow_mut();
                     let pub_id = state.take();
                     state.keys.insert(pub_id, pub_key);
@@ -814,7 +809,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         };
                         key.clone()
                     };
-                    match asymmetric::public_encrypt(&key, &data, padding, &oaep_hash, &oaep_label) {
+                    match asymmetric::public_encrypt(&key, &data, padding, &oaep_hash, &oaep_label)
+                    {
                         Ok(out) => bytes::give(scope, &out),
                         Err(msg) => Err(coded_error(scope, None, None, &msg)),
                     }
@@ -846,7 +842,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         };
                         key.clone()
                     };
-                    match asymmetric::private_decrypt(&key, &data, padding, &oaep_hash, &oaep_label) {
+                    match asymmetric::private_decrypt(&key, &data, padding, &oaep_hash, &oaep_label)
+                    {
                         Ok(out) => bytes::give(scope, &out),
                         Err(msg) => Err(coded_error(scope, None, None, &msg)),
                     }
@@ -860,32 +857,27 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let state = state.clone();
         driver
             .context()
-            .define_function(
-                &global,
-                "__crypto_sign",
-                6,
-                move |scope: &mut Scope<'_>| {
-                    let alg = arg_string(scope.arg(0));
-                    let data_val = scope.arg(1);
-                    let data = bytes::take(scope, &data_val)?;
-                    let key_id = arg_u64(scope.arg(2));
-                    let padding = arg_i64(scope.arg(3));
-                    let salt_length = arg_i64(scope.arg(4));
-                    let dsa_encoding = arg_string(scope.arg(5));
-                    let key = {
-                        let state = state.borrow();
-                        let Some(key) = state.keys.get(&key_id) else {
-                            return Err(unknown(scope, "key object is gone"));
-                        };
-                        key.clone()
+            .define_function(&global, "__crypto_sign", 6, move |scope: &mut Scope<'_>| {
+                let alg = arg_string(scope.arg(0));
+                let data_val = scope.arg(1);
+                let data = bytes::take(scope, &data_val)?;
+                let key_id = arg_u64(scope.arg(2));
+                let padding = arg_i64(scope.arg(3));
+                let salt_length = arg_i64(scope.arg(4));
+                let dsa_encoding = arg_string(scope.arg(5));
+                let key = {
+                    let state = state.borrow();
+                    let Some(key) = state.keys.get(&key_id) else {
+                        return Err(unknown(scope, "key object is gone"));
                     };
-                    match asymmetric::sign_bytes(&alg, &data, &key, padding, salt_length, &dsa_encoding)
-                    {
-                        Ok(sig) => bytes::give(scope, &sig),
-                        Err(msg) => Err(coded_error(scope, None, None, &msg)),
-                    }
-                },
-            )
+                    key.clone()
+                };
+                match asymmetric::sign_bytes(&alg, &data, &key, padding, salt_length, &dsa_encoding)
+                {
+                    Ok(sig) => bytes::give(scope, &sig),
+                    Err(msg) => Err(coded_error(scope, None, None, &msg)),
+                }
+            })
             .map_err(|error| format!("__crypto_sign: {error}"))?;
     }
 

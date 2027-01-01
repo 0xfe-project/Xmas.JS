@@ -12,7 +12,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .eval("globalThis.__diagnostics_channel_module")
         .map_err(|error| format!("diagnostics_channel exports: {error}"))?;
     let names = [
-        "channel", "hasSubscribers", "subscribe", "unsubscribe", "tracingChannel", "Channel",
+        "channel",
+        "hasSubscribers",
+        "subscribe",
+        "unsubscribe",
+        "tracingChannel",
+        "Channel",
         "TracingChannel",
     ];
     let mut exports = super::collect(driver, &module, &names)?;

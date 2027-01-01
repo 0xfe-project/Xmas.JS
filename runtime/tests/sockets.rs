@@ -465,17 +465,13 @@ fn the_prelude_leaves_no_helpers_on_the_global() {
 #[test]
 fn net_pipe_server_and_client_roundtrip() {
     let mut h = Harness::with_modules();
-    let dir = std::env::temp_dir().join(format!(
-        "xmas-net-pipe-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("xmas-net-pipe-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
     let sock_path = dir.join("test.sock");
     let sock_json = serde_json::to_string(sock_path.to_string_lossy().as_ref()).expect("json");
     let pipe_json = if cfg!(windows) {
-        serde_json::to_string(&format!(r"\\.\pipe\xmas-test-{}", std::process::id()))
-            .expect("json")
+        serde_json::to_string(&format!(r"\\.\pipe\xmas-test-{}", std::process::id())).expect("json")
     } else {
         "null".to_string()
     };

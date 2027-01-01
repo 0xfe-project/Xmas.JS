@@ -5,12 +5,16 @@ mod common;
 use common::tree;
 use libxmasrt::host::Host;
 use libxmasrt::host::console::Console;
-use libxmasrt::testrun::{run_file, Options};
+use libxmasrt::testrun::{Options, run_file};
 
 fn run(files: &[(&str, &str)], entry: &str) -> libxmasrt::testrun::FileResult {
     let dir = tree(files);
     let console = Console::capture();
-    let result = run_file(&dir.join(entry), &Options::default(), Host::with_console(console.clone()));
+    let result = run_file(
+        &dir.join(entry),
+        &Options::default(),
+        Host::with_console(console.clone()),
+    );
     // What the run reported, failures included: the harness shows it for a test that fails.
     print!("{}", console.take());
     result
@@ -42,7 +46,10 @@ fn fs_has_named_sync_exports_and_streams() {
 
 #[test]
 fn diagnostics_channel_exists() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import dc, { channel, hasSubscribers, tracingChannel } from 'node:diagnostics_channel';
         test('dc', () => {
           expect(hasSubscribers('x')).toBe(false);
@@ -55,31 +62,49 @@ fn diagnostics_channel_exists() {
           expect(t.traceSync(() => 5)).toBe(5);
           expect(dc.channel).toBe(channel);
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
 #[test]
 fn workspace_packages_resolve_without_node_modules() {
-    let r = run(&[
-        ("package.json", r#"{"workspaces":["packages/*"]}"#),
-        ("packages/lib/package.json", r#"{"name":"@scope/lib","main":"./src/index.ts"}"#),
-        ("packages/lib/src/index.ts", "export const lib = 'lib'; export * from './more';"),
-        ("packages/lib/src/more.ts", "export const more = 'more';"),
-        ("packages/lib/src/deep/x.ts", "export const x = 'x';"),
-        ("packages/app/package.json", r#"{"name":"@scope/app"}"#),
-        ("packages/app/a.test.ts", "
+    let r = run(
+        &[
+            ("package.json", r#"{"workspaces":["packages/*"]}"#),
+            (
+                "packages/lib/package.json",
+                r#"{"name":"@scope/lib","main":"./src/index.ts"}"#,
+            ),
+            (
+                "packages/lib/src/index.ts",
+                "export const lib = 'lib'; export * from './more';",
+            ),
+            ("packages/lib/src/more.ts", "export const more = 'more';"),
+            ("packages/lib/src/deep/x.ts", "export const x = 'x';"),
+            ("packages/app/package.json", r#"{"name":"@scope/app"}"#),
+            (
+                "packages/app/a.test.ts",
+                "
             import { lib, more } from '@scope/lib';
             import { x } from '@scope/lib/src/deep/x';
             test('ws', () => { expect([lib, more, x]).toEqual(['lib', 'more', 'x']); });
-        "),
-    ], "packages/app/a.test.ts");
+        ",
+            ),
+        ],
+        "packages/app/a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
 #[test]
 fn events_timers_module_and_fs_descriptors() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import { EventEmitter, once, addAbortListener } from 'node:events';
         import { scheduler, setTimeout as sleep } from 'node:timers/promises';
         import { createRequire, isBuiltin } from 'node:module';
@@ -112,13 +137,19 @@ fn events_timers_module_and_fs_descriptors() {
           rmSync(file);
           expect(existsSync(file)).toBe(false);
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (4, 0), "{:?}", r.error);
 }
 
 #[test]
 fn read_file_sync_hands_back_bytes_a_text_read_would_refuse() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import { readFileSync, writeFileSync, rmSync } from 'node:fs';
         import { gunzipSync, gzipSync } from 'node:zlib';
         import { tmpdir } from 'node:os';
@@ -142,13 +173,19 @@ fn read_file_sync_hands_back_bytes_a_text_read_would_refuse() {
           const packed = gzipSync(Buffer.from('a tar header or any binary'));
           expect(gunzipSync(packed).toString()).toBe('a tar header or any binary');
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
 }
 
 #[test]
 fn create_require_serves_the_shipped_modules() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import { createRequire } from 'node:module';
         test('builtin', () => {
           const require = createRequire(import.meta.url);
@@ -162,13 +199,19 @@ fn create_require_serves_the_shipped_modules() {
           try { require('nope-not-a-module'); } catch (error) { code = error.code; }
           expect(code).toBe('MODULE_NOT_FOUND');
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (2, 0), "{:?}", r.error);
 }
 
 #[test]
 fn process_has_all_three_standard_streams() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         test('stdin', () => {
           expect(typeof process.stdin).toBe('object');
           expect(typeof process.stdin.isTTY).toBe('boolean');
@@ -180,30 +223,54 @@ fn process_has_all_three_standard_streams() {
           expect(typeof process.stderr.isTTY).toBe('boolean');
           expect(typeof process.stdout.write).toBe('function');
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (2, 0), "{:?}", r.error);
 }
 
 #[test]
 fn wildcard_exports_and_commonjs_reexports() {
-    let r = run(&[
-        ("a.test.ts", "
+    let r = run(
+        &[
+            (
+                "a.test.ts",
+                "
             import { wild } from 'pkg/utils/thing';
             import { inner, other } from 'cjs';
             test('x', () => { expect([wild, inner, other]).toEqual(['w', 'i', 'o']); });
-        "),
-        ("node_modules/pkg/package.json", r#"{"name":"pkg","exports":{"./utils/*":{"import":"./dist/utils/*.js"}}}"#),
-        ("node_modules/pkg/dist/utils/thing.js", "export const wild = 'w';"),
-        ("node_modules/cjs/package.json", r#"{"name":"cjs","main":"./index.js"}"#),
-        ("node_modules/cjs/index.js", "function __export(m){for(var p in m) if(!exports.hasOwnProperty(p)) exports[p]=m[p];}\nObject.defineProperty(exports,'__esModule',{value:true});\n__export(require('./src'));\nexports.other = 'o';"),
-        ("node_modules/cjs/src.js", "exports.inner = 'i';"),
-    ], "a.test.ts");
+        ",
+            ),
+            (
+                "node_modules/pkg/package.json",
+                r#"{"name":"pkg","exports":{"./utils/*":{"import":"./dist/utils/*.js"}}}"#,
+            ),
+            (
+                "node_modules/pkg/dist/utils/thing.js",
+                "export const wild = 'w';",
+            ),
+            (
+                "node_modules/cjs/package.json",
+                r#"{"name":"cjs","main":"./index.js"}"#,
+            ),
+            (
+                "node_modules/cjs/index.js",
+                "function __export(m){for(var p in m) if(!exports.hasOwnProperty(p)) exports[p]=m[p];}\nObject.defineProperty(exports,'__esModule',{value:true});\n__export(require('./src'));\nexports.other = 'o';",
+            ),
+            ("node_modules/cjs/src.js", "exports.inner = 'i';"),
+        ],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
 #[test]
 fn path_win32_follows_windows_rules() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import path from 'node:path';
         import win32 from 'node:path/win32';
         import { win32 as w2 } from 'node:path';
@@ -221,7 +288,10 @@ fn path_win32_follows_windows_rules() {
           expect(path.sep).toBe(process.platform === 'win32' ? '\\\\' : '/');
           expect(path.posix.sep).toBe('/');
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
@@ -301,14 +371,20 @@ fn fs_descriptors_stats_and_links_are_real() {
 
 #[test]
 fn os_signals_come_from_the_platform() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import os from 'node:os';
         test('signals', () => {
           expect(os.constants.signals.SIGTERM).toBe(15);
           expect(os.constants.signals.SIGKILL).toBe(9);
           expect(os.constants.signals.SIGINT).toBe(2);
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
@@ -396,12 +472,15 @@ fn spawn_of_a_missing_program_has_streams_and_a_code() {
 
 #[test]
 fn child_stderr_delivers_every_chunk_while_the_child_runs() {
-    let r = run(&[
-        (
-            "fake.sh",
-            "#!/bin/sh\nprintf 'a\\n' >&2; read line\nprintf 'b\\n' >&2; read line\nprintf 'c\\n' >&2; read line\n",
-        ),
-        ("a.test.ts", "
+    let r = run(
+        &[
+            (
+                "fake.sh",
+                "#!/bin/sh\nprintf 'a\\n' >&2; read line\nprintf 'b\\n' >&2; read line\nprintf 'c\\n' >&2; read line\n",
+            ),
+            (
+                "a.test.ts",
+                "
         import { spawn } from 'node:child_process';
         import { fileURLToPath } from 'node:url';
         test('chunks arrive before exit', async () => {
@@ -426,7 +505,11 @@ fn child_stderr_delivers_every_chunk_while_the_child_runs() {
           clearTimeout(fallback);
           expect(seen).toEqual(['a', 'b', 'c']);
         });
-    ")], "a.test.ts");
+    ",
+            ),
+        ],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
@@ -470,22 +553,29 @@ fn structured_clone_copies_what_the_algorithm_copies() {
 
 #[test]
 fn a_file_beats_a_directory_without_an_index() {
-    let r = run(&[
-        ("a.test.ts", "
+    let r = run(
+        &[
+            (
+                "a.test.ts",
+                "
             import { which } from './metrics';
             test('file', () => { expect(which).toBe('file'); });
-        "),
-        ("metrics.ts", "export const which = 'file';"),
-        ("metrics/output-rate.ts", "export const other = 1;"),
-    ], "a.test.ts");
+        ",
+            ),
+            ("metrics.ts", "export const which = 'file';"),
+            ("metrics/output-rate.ts", "export const other = 1;"),
+        ],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
 #[test]
 fn a_file_handle_syncs_truncates_and_errors_carry_a_code() {
-    let r = run(&[(
-        "a.test.ts",
-        "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import { open, mkdtemp, rm, readFile } from 'node:fs/promises';
         import { tmpdir } from 'node:os';
         import { join } from 'node:path';
@@ -504,7 +594,9 @@ fn a_file_handle_syncs_truncates_and_errors_carry_a_code() {
             await rm(dir, { recursive: true, force: true });
         });
     ",
-    )], "a.test.ts");
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
@@ -530,7 +622,10 @@ fn run_file_runs_a_module_until_its_timers_are_done() {
 
 #[test]
 fn dns_lookup_callback_takes_address_and_family_like_node() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import dns from 'node:dns';
         import { lookup } from 'node:dns/promises';
         test('default', async () => {
@@ -563,13 +658,19 @@ fn dns_lookup_callback_takes_address_and_family_like_node() {
           expect(typeof answer.address).toBe('string');
           expect([4, 6]).toContain(answer.family);
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (4, 0), "{:?}", r.error);
 }
 
 #[test]
 fn receive_message_on_port_takes_the_waiting_message_synchronously() {
-    let r = run(&[("a.test.ts", "
+    let r = run(
+        &[(
+            "a.test.ts",
+            "
         import { MessageChannel, receiveMessageOnPort } from 'node:worker_threads';
         test('receive', async () => {
             const { port1, port2 } = new MessageChannel();
@@ -586,7 +687,10 @@ fn receive_message_on_port_takes_the_waiting_message_synchronously() {
             expect(receiveMessageOnPort(port2)).toBe(undefined);
             expect(() => receiveMessageOnPort({} as any)).toThrow();
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
@@ -629,7 +733,10 @@ fn process_kill_with_signal_0_tells_whether_a_pid_is_alive() {
 /// `undefined` without it), and `-x` finds the option whose `short` is x.
 #[test]
 fn parse_args_defaults_and_short_aliases() {
-    let r = run(&[("a.test.ts", r"
+    let r = run(
+        &[(
+            "a.test.ts",
+            r"
         import { test, expect } from 'xmas:test';
         import { parseArgs } from 'node:util';
         const options = {
@@ -655,13 +762,19 @@ fn parse_args_defaults_and_short_aliases() {
           first.push('changed');
           expect(parseArgs({ args: [], options }).values.tag).toEqual(['a']);
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
 }
 
 #[test]
 fn fs_eexist_rmdir_and_url_search_params_sync() {
-    let r = run(&[("a.test.ts", r"
+    let r = run(
+        &[(
+            "a.test.ts",
+            r"
         import { test, expect } from 'xmas:test';
         import fs from 'node:fs/promises';
         import os from 'node:os';
@@ -717,13 +830,19 @@ fn fs_eexist_rmdir_and_url_search_params_sync() {
           u.searchParams.delete('foo');
           expect(u.href.includes('foo=')).toBe(false);
         });
-    ")], "a.test.ts");
+    ",
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (3, 0), "{:?}", r.error);
 }
 
 #[test]
 fn large_http_ws_payloads_and_fetch_redirect_error_and_multipart() {
-    let r = run(&[("a.test.ts", r##"
+    let r = run(
+        &[(
+            "a.test.ts",
+            r##"
         import { test, expect } from 'xmas:test';
         import { serve } from 'xmas:server';
 
@@ -835,17 +954,29 @@ fn large_http_ws_payloads_and_fetch_redirect_error_and_multipart() {
             await server.stop(true);
           }
         }, 15_000);
-    "##)], "a.test.ts");
+    "##,
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (1, 0), "{:?}", r.error);
 }
 
 #[test]
 fn cjs_resolve_events_textdecoder_fs_access_and_detached_spawn() {
-    let r = run(&[
-        ("node_modules/cjs-resolve-pkg/package.json", r#"{"name":"cjs-resolve-pkg","main":"index.js"}"#),
-        ("node_modules/cjs-resolve-pkg/index.js", "module.exports = 'pkg';"),
-        ("sub/target.cjs", "module.exports = 42;"),
-        ("entry.cjs", r#"
+    let r = run(
+        &[
+            (
+                "node_modules/cjs-resolve-pkg/package.json",
+                r#"{"name":"cjs-resolve-pkg","main":"index.js"}"#,
+            ),
+            (
+                "node_modules/cjs-resolve-pkg/index.js",
+                "module.exports = 'pkg';",
+            ),
+            ("sub/target.cjs", "module.exports = 42;"),
+            (
+                "entry.cjs",
+                r#"
             const pkgJson = require.resolve('cjs-resolve-pkg/package.json');
             const target = require.resolve('./sub/target.cjs');
             let unknownBuiltinCode = '';
@@ -855,8 +986,11 @@ fn cjs_resolve_events_textdecoder_fs_access_and_detached_spawn() {
               unknownBuiltinCode = e.code || '';
             }
             module.exports = { pkgJson, target, unknownBuiltinCode };
-        "#),
-        ("a.test.ts", r##"
+        "#,
+            ),
+            (
+                "a.test.ts",
+                r##"
             import { test, expect } from 'xmas:test';
             import { createRequire } from 'node:module';
             import events, { EventEmitter } from 'node:events';
@@ -946,8 +1080,11 @@ fn cjs_resolve_events_textdecoder_fs_access_and_detached_spawn() {
                 await closed;
               }
             });
-        "##),
-    ], "a.test.ts");
+        "##,
+            ),
+        ],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (5, 0), "{:?}", r.error);
 }
 
@@ -969,7 +1106,10 @@ fn process_exit_code_is_returned_by_entry_runners() {
 
 #[test]
 fn abort_timeout_streams_net_lookup_crypto_perf_worker_globals_and_stack() {
-    let r = run(&[("a.test.ts", r##"
+    let r = run(
+        &[(
+            "a.test.ts",
+            r##"
         import { test, expect } from 'xmas:test';
         import crypto from 'node:crypto';
         import net from 'node:net';
@@ -1181,7 +1321,10 @@ fn abort_timeout_streams_net_lookup_crypto_perf_worker_globals_and_stack() {
           });
           dataSrv.close();
         });
-    "##)], "a.test.ts");
+    "##,
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (9, 0), "{:?}", r.error);
 }
 
@@ -1208,7 +1351,10 @@ fn unhandled_rejection_listener_and_error_cause_render() {
     std::fs::write(&entry, script).unwrap();
     let err = libxmasrt::entry::run_file_with_preloads_exit(&entry, &[], None)
         .expect_err("re-rejected promise must fail");
-    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "CAUGHT:nobody waited");
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "CAUGHT:nobody waited"
+    );
     assert!(err.contains("nobody waited"), "{err}");
     assert!(err.contains("Caused by: Error: the real reason"), "{err}");
 }
@@ -1218,7 +1364,11 @@ fn fs_mode_url_utimes_dir_open_ino_stream_destroy_and_cpu_usage() {
     let dir = tree(&[("sample.txt", "hello"), ("sub/item.txt", "nested")]);
     let sample = dir.join("sample.txt");
     let sub = dir.join("sub");
-    let r = run(&[("a.test.ts", &format!(r##"
+    let r = run(
+        &[(
+            "a.test.ts",
+            &format!(
+                r##"
         import {{ test, expect }} from 'xmas:test';
         import fs, {{ promises as fsp }} from 'node:fs';
         import {{ pathToFileURL }} from 'node:url';
@@ -1296,8 +1446,13 @@ fn fs_mode_url_utimes_dir_open_ino_stream_destroy_and_cpu_usage() {
             expect(process.env.XMAS_CASE_TEST).toBeUndefined();
           }}
         }});
-    "##, sample = sample, sub = sub, dir = dir))], "a.test.ts");
+    "##,
+                sample = sample,
+                sub = sub,
+                dir = dir
+            ),
+        )],
+        "a.test.ts",
+    );
     assert_eq!((r.pass, r.fail), (7, 0), "{:?}", r.error);
 }
-
-

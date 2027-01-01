@@ -182,7 +182,13 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                 let vs = stmt.as_variable_statement();
                 let is_export = has_export_modifier(stmt);
                 let decl_list = vs.declaration_list.as_variable_declaration_list();
-                let list_start = skip_trivia(code, vs.declaration_list.pos().source_offset().unwrap_or_default() as usize);
+                let list_start = skip_trivia(
+                    code,
+                    vs.declaration_list
+                        .pos()
+                        .source_offset()
+                        .unwrap_or_default() as usize,
+                );
                 let is_const = code[list_start..].starts_with("const")
                     && !code
                         .as_bytes()
@@ -218,7 +224,10 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                 }
                 let fd = stmt.as_function_declaration();
                 let is_default = has_default_modifier(stmt);
-                let stmt_start = skip_trivia(code, stmt.pos().source_offset().unwrap_or_default() as usize);
+                let stmt_start = skip_trivia(
+                    code,
+                    stmt.pos().source_offset().unwrap_or_default() as usize,
+                );
                 let stmt_end = stmt.end().source_offset().unwrap_or_default() as usize;
                 let fn_text = strip_export_default_prefix(&code[stmt_start..stmt_end]);
 
@@ -227,9 +236,8 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                         .name()
                         .map(|n| n.as_identifier().text().to_owned())
                         .unwrap_or_else(|| "__xmas_hmr_default".to_owned());
-                    let replacement = format!(
-                        "let {local} = {fn_text}; export {{ {local} as default }};"
-                    );
+                    let replacement =
+                        format!("let {local} = {fn_text}; export {{ {local} as default }};");
                     edits.push(Edit {
                         start: stmt_start,
                         end: stmt_end,
@@ -238,8 +246,7 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                     slots.push(("default".to_owned(), local));
                 } else if let Some(name_node) = fd.name() {
                     let name = name_node.as_identifier().text().to_owned();
-                    let replacement =
-                        format!("let {name} = {fn_text}; export {{ {name} }};");
+                    let replacement = format!("let {name} = {fn_text}; export {{ {name} }};");
                     edits.push(Edit {
                         start: stmt_start,
                         end: stmt_end,
@@ -254,7 +261,10 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                 }
                 let cd = stmt.as_class_declaration();
                 let is_default = has_default_modifier(stmt);
-                let stmt_start = skip_trivia(code, stmt.pos().source_offset().unwrap_or_default() as usize);
+                let stmt_start = skip_trivia(
+                    code,
+                    stmt.pos().source_offset().unwrap_or_default() as usize,
+                );
                 let stmt_end = stmt.end().source_offset().unwrap_or_default() as usize;
                 let cls_text = strip_export_default_prefix(&code[stmt_start..stmt_end]);
 
@@ -263,9 +273,8 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                         .name()
                         .map(|n| n.as_identifier().text().to_owned())
                         .unwrap_or_else(|| "__xmas_hmr_default".to_owned());
-                    let replacement = format!(
-                        "let {local} = {cls_text}; export {{ {local} as default }};"
-                    );
+                    let replacement =
+                        format!("let {local} = {cls_text}; export {{ {local} as default }};");
                     edits.push(Edit {
                         start: stmt_start,
                         end: stmt_end,
@@ -274,8 +283,7 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                     slots.push(("default".to_owned(), local));
                 } else if let Some(name_node) = cd.name() {
                     let name = name_node.as_identifier().text().to_owned();
-                    let replacement =
-                        format!("let {name} = {cls_text}; export {{ {name} }};");
+                    let replacement = format!("let {name} = {cls_text}; export {{ {name} }};");
                     edits.push(Edit {
                         start: stmt_start,
                         end: stmt_end,
@@ -289,9 +297,15 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                 if ea.is_export_equals {
                     continue;
                 }
-                let stmt_start = skip_trivia(code, stmt.pos().source_offset().unwrap_or_default() as usize);
+                let stmt_start = skip_trivia(
+                    code,
+                    stmt.pos().source_offset().unwrap_or_default() as usize,
+                );
                 let stmt_end = stmt.end().source_offset().unwrap_or_default() as usize;
-                let expr_start = skip_trivia(code, ea.expression().pos().source_offset().unwrap_or_default() as usize);
+                let expr_start = skip_trivia(
+                    code,
+                    ea.expression().pos().source_offset().unwrap_or_default() as usize,
+                );
                 let expr_end = ea.expression().end().source_offset().unwrap_or_default() as usize;
                 let expr_text = code[expr_start..expr_end].trim_end_matches(';');
                 let replacement = format!(
@@ -309,19 +323,19 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
                 if ed.module_specifier.is_some() {
                     continue;
                 }
-                if let Some(clause) = ed.export_clause {
-                    if clause.kind() == Kind::NamedExports {
-                        let named = clause.as_named_exports();
-                        for spec in named.elements.nodes().iter() {
-                            let es = spec.as_export_specifier();
-                            let exported = es.name.as_identifier().text().to_owned();
-                            let local = es
-                                .property_name
-                                .map(|n| n.as_identifier().text().to_owned())
-                                .unwrap_or_else(|| exported.clone());
-                            exported_locals.insert(local.clone());
-                            slots.push((exported, local));
-                        }
+                if let Some(clause) = ed.export_clause
+                    && clause.kind() == Kind::NamedExports
+                {
+                    let named = clause.as_named_exports();
+                    for spec in named.elements.nodes().iter() {
+                        let es = spec.as_export_specifier();
+                        let exported = es.name.as_identifier().text().to_owned();
+                        let local = es
+                            .property_name
+                            .map(|n| n.as_identifier().text().to_owned())
+                            .unwrap_or_else(|| exported.clone());
+                        exported_locals.insert(local.clone());
+                        slots.push((exported, local));
                     }
                 }
             }
@@ -333,19 +347,19 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
     // reassigned in-place during HMR.
     let mut upgraded_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
     for local in &exported_locals {
-        if let Some(&span) = const_decls.get(local) {
-            if upgraded_spans.insert(span) {
-                edits.push(Edit {
-                    start: span.0,
-                    end: span.1,
-                    replacement: "let".to_owned(),
-                });
-            }
+        if let Some(&span) = const_decls.get(local)
+            && upgraded_spans.insert(span)
+        {
+            edits.push(Edit {
+                start: span.0,
+                end: span.1,
+                replacement: "let".to_owned(),
+            });
         }
     }
 
     // Apply edits from back to front so byte offsets stay valid.
-    edits.sort_by(|a, b| b.start.cmp(&a.start));
+    edits.sort_by_key(|a| std::cmp::Reverse(a.start));
     let mut out = code.to_owned();
     for edit in edits {
         if edit.start <= edit.end && edit.end <= out.len() {
@@ -360,34 +374,40 @@ pub fn instrument_exports(canonical_path: &str, code: &str) -> String {
         "if (globalThis.__xmas_hmr && import.meta.hot === undefined) {{ Object.defineProperty(import.meta, \"hot\", {{ value: globalThis.__xmas_hmr.createHot({id_json}, import.meta.resolve), configurable: true, enumerable: true }}); }}\n"
     );
     out.insert_str(0, &header);
-    out.push_str("
-;globalThis.__xmas_hmr?.register(");
+    out.push_str(
+        "
+;globalThis.__xmas_hmr?.register(",
+    );
     out.push_str(&id_json);
-    out.push_str(", (__next) => {
-");
+    out.push_str(
+        ", (__next) => {
+",
+    );
     for (exported, local) in &slots {
         let key_json = serde_json::to_string(exported).unwrap_or_else(|_| "\"\"".to_owned());
-        out.push_str(&format!("  if ({key_json} in __next) {local} = __next[{key_json}];
-"));
+        out.push_str(&format!(
+            "  if ({key_json} in __next) {local} = __next[{key_json}];
+"
+        ));
     }
-    out.push_str("});
-");
+    out.push_str(
+        "});
+",
+    );
     out
 }
 
 fn has_export_modifier(node: P<Node>) -> bool {
     node.modifiers()
-        .map(|mods| {
-            mods.nodes().iter()
-                .any(|m| m.kind() == Kind::ExportKeyword)
-        })
+        .map(|mods| mods.nodes().iter().any(|m| m.kind() == Kind::ExportKeyword))
         .unwrap_or(false)
 }
 
 fn has_default_modifier(node: P<Node>) -> bool {
     node.modifiers()
         .map(|mods| {
-            mods.nodes().iter()
+            mods.nodes()
+                .iter()
                 .any(|m| m.kind() == Kind::DefaultKeyword)
         })
         .unwrap_or(false)
@@ -400,8 +420,10 @@ fn collect_binding_names(node: P<Node>, out: &mut Vec<String>) {
         }
         Kind::ObjectBindingPattern | Kind::ArrayBindingPattern => {
             node.for_each_child(&mut |child| {
-                if child.kind() == Kind::BindingElement {
-                    if let Some(name) = child.as_binding_element().name { collect_binding_names(name, out); }
+                if child.kind() == Kind::BindingElement
+                    && let Some(name) = child.as_binding_element().name
+                {
+                    collect_binding_names(name, out);
                 }
                 false
             });
@@ -427,8 +449,7 @@ fn skip_trivia(code: &str, mut offset: usize) -> usize {
         }
         if b == b'/' && bytes.get(offset + 1) == Some(&b'*') {
             offset += 2;
-            while offset + 1 < bytes.len()
-                && !(bytes[offset] == b'*' && bytes[offset + 1] == b'/')
+            while offset + 1 < bytes.len() && !(bytes[offset] == b'*' && bytes[offset + 1] == b'/')
             {
                 offset += 1;
             }
@@ -543,8 +564,8 @@ pub fn run_file_hmr(
         watch_paths.to_vec()
     };
 
-    let watcher = watch(effective_paths.iter().map(|p| p.as_ref()))
-        .map_err(|e| format!("watch: {e:#}"))?;
+    let watcher =
+        watch(effective_paths.iter().map(|p| p.as_ref())).map_err(|e| format!("watch: {e:#}"))?;
 
     let mut generation: u64 = 0;
 
@@ -626,7 +647,8 @@ pub fn run_file_hmr(
                         if !failed {
                             for (importer, dep) in &dep_notifications {
                                 if let Some(var_name) = reloaded_vars.get(dep) {
-                                    let _ = notify_dep_accepted(&mut driver, importer, dep, var_name);
+                                    let _ =
+                                        notify_dep_accepted(&mut driver, importer, dep, var_name);
                                 }
                             }
                         }
@@ -687,7 +709,10 @@ fn js_bool_call(driver: &mut Driver, method: &str, args: &[&str]) -> bool {
         .iter()
         .map(|a| serde_json::to_string(a).unwrap_or_else(|_| "\"\"".to_owned()))
         .collect();
-    let script = format!("Boolean(globalThis.__xmas_hmr?.{method}({}))", args_json.join(", "));
+    let script = format!(
+        "Boolean(globalThis.__xmas_hmr?.{method}({}))",
+        args_json.join(", ")
+    );
     match driver.eval(&script) {
         Ok(Value::Bool(b)) => b,
         _ => false,
@@ -710,7 +735,8 @@ fn hot_reload_module(
     var_name: &str,
 ) -> Result<(), String> {
     let id_json = serde_json::to_string(canonical_id).unwrap_or_else(|_| "\"\"".to_owned());
-    let spec_json = serde_json::to_string(versioned_specifier).unwrap_or_else(|_| "\"\"".to_owned());
+    let spec_json =
+        serde_json::to_string(versioned_specifier).unwrap_or_else(|_| "\"\"".to_owned());
     let script = format!(
         "import({spec_json}).then((ns) => {{ globalThis.{var_name} = ns; globalThis.__xmas_hmr?.applyUpdate({id_json}, ns); }}).catch((e) => {{ globalThis.__xmas_hmr_err = String(e); }});"
     );
@@ -765,9 +791,18 @@ export default 42;
         assert!(out.contains("export let count = 1;"), "out: {out}");
         assert!(out.contains("let greet = function greet"), "out: {out}");
         assert!(out.contains("let __xmas_hmr_default = (42);"), "out: {out}");
-        assert!(out.contains("globalThis.__xmas_hmr?.register(\"/app/mod.ts\""), "out: {out}");
-        assert!(out.contains("if (\"count\" in __next) count = __next[\"count\"];"), "out: {out}");
-        assert!(out.contains("if (\"greet\" in __next) greet = __next[\"greet\"];"), "out: {out}");
+        assert!(
+            out.contains("globalThis.__xmas_hmr?.register(\"/app/mod.ts\""),
+            "out: {out}"
+        );
+        assert!(
+            out.contains("if (\"count\" in __next) count = __next[\"count\"];"),
+            "out: {out}"
+        );
+        assert!(
+            out.contains("if (\"greet\" in __next) greet = __next[\"greet\"];"),
+            "out: {out}"
+        );
         assert!(
             out.contains("if (\"default\" in __next) __xmas_hmr_default = __next[\"default\"];"),
             "out: {out}"

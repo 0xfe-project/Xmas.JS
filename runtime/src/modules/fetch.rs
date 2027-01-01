@@ -109,7 +109,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         "manual" => http::Redirect::Manual,
                         "error" => http::Redirect::Error,
                         other => {
-                            return Err(bytes::error(scope, &format!("invalid redirect mode: {other}")));
+                            return Err(bytes::error(
+                                scope,
+                                &format!("invalid redirect mode: {other}"),
+                            ));
                         }
                     };
                     let cancel = Arc::new(AtomicBool::new(false));
@@ -156,10 +159,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                                     Encoding::Identity
                                 };
                                 let body = response.body;
-                                crate::host::io_runtime().spawn(
-                                    async move { pump(body, encoding, chunk_tx, abort, stop_rx).await },
-                                );
-                                crate::host::io_runtime().spawn(async move { serve(request_rx, chunk_rx).await });
+                                crate::host::io_runtime().spawn(async move {
+                                    pump(body, encoding, chunk_tx, abort, stop_rx).await
+                                });
+                                crate::host::io_runtime()
+                                    .spawn(async move { serve(request_rx, chunk_rx).await });
                                 parked.finish(Ok(Payload::Text(description)));
                             }
                             Err(message) => parked.finish(Err(message)),
@@ -351,7 +355,10 @@ fn settle(context: &mut Context, capability: PromiseCapability, reply: Reply) {
 }
 
 /// Hand the chunks to whoever asks for them, one read at a time.
-async fn serve(mut requests: tokio::sync::mpsc::UnboundedReceiver<Job>, mut chunks: tokio::sync::mpsc::Receiver<Chunk>) {
+async fn serve(
+    mut requests: tokio::sync::mpsc::UnboundedReceiver<Job>,
+    mut chunks: tokio::sync::mpsc::Receiver<Chunk>,
+) {
     while let Some(job) = requests.recv().await {
         let reply = match chunks.recv().await {
             Some(Chunk::Data(bytes)) => Ok(Payload::Bytes(bytes)),

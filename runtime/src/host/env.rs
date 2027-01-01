@@ -64,10 +64,7 @@ impl Env {
 
     pub fn set(&self, key: &str, value: &str) {
         let actual = self.resolve_key(key).unwrap_or_else(|| key.to_owned());
-        self.0
-            .borrow_mut()
-            .vars
-            .insert(actual, value.to_owned());
+        self.0.borrow_mut().vars.insert(actual, value.to_owned());
     }
 
     pub fn remove(&self, key: &str) -> Option<String> {

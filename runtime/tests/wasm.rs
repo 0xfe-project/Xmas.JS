@@ -6,7 +6,7 @@
 //! be a WebAssembly.Module, bad bytes have to throw a CompileError rather than a
 //! TypeError, and validate has to answer instead of throwing.
 
-use libxmasrt::testkit::{text_of, Harness};
+use libxmasrt::testkit::{Harness, text_of};
 
 fn eval(script: &str) -> String {
     let mut h = Harness::with_modules();
@@ -77,7 +77,9 @@ fn the_three_error_classes_are_error_subclasses() {
 #[test]
 fn validate_says_yes_to_an_empty_module() {
     assert_eq!(
-        eval(&format!("String(WebAssembly.validate(new Uint8Array({EMPTY})))")),
+        eval(&format!(
+            "String(WebAssembly.validate(new Uint8Array({EMPTY})))"
+        )),
         "true"
     );
 }
@@ -117,7 +119,10 @@ fn a_module_compiles_and_reports_its_class() {
 fn bad_bytes_throw_a_compile_error() {
     let (name, message) = throws("new WebAssembly.Module(new Uint8Array([1,2,3,4,5,6,7,8]))");
     assert_eq!(name, "CompileError");
-    assert!(!message.is_empty(), "CompileError carries the engine's reason");
+    assert!(
+        !message.is_empty(),
+        "CompileError carries the engine's reason"
+    );
 }
 
 /// Settles `expression` (a promise) and returns what it resolved or rejected
@@ -225,7 +230,6 @@ fn new_instance_wants_a_module() {
     assert_eq!(name, "TypeError");
 }
 
-
 #[test]
 fn an_imported_function_is_called_from_wasm() {
     let answer = eval(&format!(
@@ -287,10 +291,7 @@ fn a_memory_export_is_one_page_of_bytes() {
             ]);
         }})()"
     ));
-    assert_eq!(
-        answer,
-        r#"[true,"WebAssembly.Memory",65536,1]"#
-    );
+    assert_eq!(answer, r#"[true,"WebAssembly.Memory",65536,1]"#);
 }
 
 #[test]
@@ -691,13 +692,13 @@ fn excess_args_are_ignored_and_coercions_and_table_and_globals_work() {
     let code = section(
         10,
         &[
-            3,
-            2, 0, 0x0b,
-            12, 0, 0x20, 0, 0xb7, 0x20, 1, 0xbb, 0xa0, 0x20, 2, 0xa0, 0x0b,
-            6, 0, 0x20, 0, 0x10, 0, 0x0b,
+            3, 2, 0, 0x0b, 12, 0, 0x20, 0, 0xb7, 0x20, 1, 0xbb, 0xa0, 0x20, 2, 0xa0, 0x0b, 6, 0,
+            0x20, 0, 0x10, 0, 0x0b,
         ],
     );
-    let bytes = format_bytes(&wasm_module(&[types, imports, funcs, tables, globals, exports, elems, code]));
+    let bytes = format_bytes(&wasm_module(&[
+        types, imports, funcs, tables, globals, exports, elems, code,
+    ]));
     let source = format!(
         "(function () {{
             var m = new WebAssembly.Module(new Uint8Array({bytes}));
@@ -724,7 +725,10 @@ fn excess_args_are_ignored_and_coercions_and_table_and_globals_work() {
             return [z === undefined, m1, Number.isNaN(mNan), seenImportArgs.join('|'), imp, indirect, biErr, gBefore, gAfter].join(',');
         }})()"
     );
-    assert_eq!(eval(&source), "true,4.75,true,100|200,101,201,TypeError,10,-7");
+    assert_eq!(
+        eval(&source),
+        "true,4.75,true,100|200,101,201,TypeError,10,-7"
+    );
 }
 
 #[test]
@@ -754,12 +758,13 @@ fn reentrant_call_from_import_to_export_and_table_ref() {
     let code = section(
         10,
         &[
-            2,
-            10, 0, 0x20, 0, 0x41, 2, 0x6c, 0x41, 1, 0x6a, 0x0b,
-            9, 0, 0x20, 0, 0x10, 0, 0x41, 10, 0x6a, 0x0b,
+            2, 10, 0, 0x20, 0, 0x41, 2, 0x6c, 0x41, 1, 0x6a, 0x0b, 9, 0, 0x20, 0, 0x10, 0, 0x41,
+            10, 0x6a, 0x0b,
         ],
     );
-    let bytes = format_bytes(&wasm_module(&[types, imports, funcs, tables, exports, elems, code]));
+    let bytes = format_bytes(&wasm_module(&[
+        types, imports, funcs, tables, exports, elems, code,
+    ]));
     let source = format!(
         "(function () {{
             var m = new WebAssembly.Module(new Uint8Array({bytes}));
@@ -809,7 +814,11 @@ fn reentrant_import_throw_and_catch_preserves_js_errors() {
     let funcs = section(3, &[2, 0, 0]);
     let tables = section(4, &[1, 0x70, 0x00, 1]);
     let mut export_p = vec![3];
-    for (name, kind, idx) in [("call_inner", 0x00u8, 2u8), ("call_outer", 0x00, 3), ("tbl", 0x01, 0)] {
+    for (name, kind, idx) in [
+        ("call_inner", 0x00u8, 2u8),
+        ("call_outer", 0x00, 3),
+        ("tbl", 0x01, 0),
+    ] {
         export_p.push(name.len() as u8);
         export_p.extend_from_slice(name.as_bytes());
         export_p.push(kind);
@@ -820,12 +829,12 @@ fn reentrant_import_throw_and_catch_preserves_js_errors() {
     let code = section(
         10,
         &[
-            2,
-            6, 0, 0x20, 0, 0x10, 1, 0x0b,
-            6, 0, 0x20, 0, 0x10, 0, 0x0b,
+            2, 6, 0, 0x20, 0, 0x10, 1, 0x0b, 6, 0, 0x20, 0, 0x10, 0, 0x0b,
         ],
     );
-    let bytes = format_bytes(&wasm_module(&[types, imports, funcs, tables, exports, elems, code]));
+    let bytes = format_bytes(&wasm_module(&[
+        types, imports, funcs, tables, exports, elems, code,
+    ]));
     let source = format!(
         "(function () {{
             var m = new WebAssembly.Module(new Uint8Array({bytes}));
@@ -861,5 +870,8 @@ fn reentrant_import_throw_and_catch_preserves_js_errors() {
             return [recovered, caught, uncaught].join('|');
         }})()"
     );
-    assert_eq!(eval(&source), "77|RangeError:inner boom|RangeError:inner boom");
+    assert_eq!(
+        eval(&source),
+        "77|RangeError:inner boom|RangeError:inner boom"
+    );
 }

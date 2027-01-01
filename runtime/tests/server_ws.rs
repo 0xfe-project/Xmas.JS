@@ -152,7 +152,10 @@ impl Ws {
             }
             let mut chunk = [0u8; 8192];
             let read = self.stream.read(&mut chunk).expect("read");
-            assert!(read > 0, "the server closed the connection during the handshake");
+            assert!(
+                read > 0,
+                "the server closed the connection during the handshake"
+            );
             self.buffer.extend_from_slice(&chunk[..read]);
         }
     }

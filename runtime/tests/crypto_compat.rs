@@ -23,12 +23,9 @@ fn eval_json(h: &mut Harness, script: &str) -> serde_json::Value {
         .unwrap_or_else(|e| panic!("module eval failed: {e}"));
     idle(h);
     let raw = h.expect_text("__test_out");
-    let parsed: serde_json::Value = serde_json::from_str(&raw)
-        .unwrap_or_else(|e| panic!("invalid JSON output {raw:?}: {e}"));
-    assert_eq!(
-        parsed["ok"], true,
-        "JS test threw: {parsed}"
-    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|e| panic!("invalid JSON output {raw:?}: {e}"));
+    assert_eq!(parsed["ok"], true, "JS test threw: {parsed}");
     parsed["v"].clone()
 }
 
@@ -81,7 +78,10 @@ fn surface_constants_and_ciphers() {
         .map(|s| s.as_str().unwrap())
         .collect();
     for expected in ["aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "aes-256-gcm"] {
-        assert!(ciphers.contains(&expected), "missing cipher {expected} in {ciphers:?}");
+        assert!(
+            ciphers.contains(&expected),
+            "missing cipher {expected} in {ciphers:?}"
+        );
     }
     assert_eq!(
         v["constants"],
@@ -160,7 +160,10 @@ fn hkdf_sync_and_async_match_node24() {
     );
 
     for row in v["results"].as_array().unwrap() {
-        assert_eq!(row["isArrayBuffer"], true, "hkdfSync must return ArrayBuffer: {row}");
+        assert_eq!(
+            row["isArrayBuffer"], true,
+            "hkdfSync must return ArrayBuffer: {row}"
+        );
         assert_eq!(row["hex"], row["expected"], "hkdfSync mismatch for {row}");
     }
     assert_eq!(v["fromKeyObjHex"], v["results"][1]["expected"]);
@@ -269,12 +272,18 @@ fn aes_cbc_streaming_matches_node24_and_rejects_bad_padding() {
         assert_eq!(row["ctMatch"], true, "encrypt mismatch: {row}");
         assert_eq!(row["decMatch"], true, "decrypt mismatch: {row}");
         assert_eq!(row["strMatch"], true, "string encoding mismatch: {row}");
-        assert_eq!(row["exactMatch"], true, "exact block padding mismatch: {row}");
+        assert_eq!(
+            row["exactMatch"], true,
+            "exact block padding mismatch: {row}"
+        );
         assert_eq!(row["noPadMatch"], true, "no-padding mismatch: {row}");
     }
     assert_eq!(v["badPad"]["code"], "ERR_OSSL_BAD_DECRYPT");
     assert_eq!(v["shortDec"]["code"], "ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH");
-    assert_eq!(v["shortNoPadEnc"]["code"], "ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH");
+    assert_eq!(
+        v["shortNoPadEnc"]["code"],
+        "ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH"
+    );
     assert_eq!(v["badKeyLen"]["name"], "RangeError");
     assert_eq!(v["badKeyLen"]["code"], "ERR_CRYPTO_INVALID_KEYLEN");
     assert_eq!(v["badIvLen"]["name"], "TypeError");

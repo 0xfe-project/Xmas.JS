@@ -108,7 +108,11 @@ fn unrefd_timers_do_not_keep_the_process_alive() {
          t.unref();
          console.log('hasRef', t.hasRef());",
     );
-    assert!(outcome.stdout.contains("hasRef false"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("hasRef false"),
+        "{}",
+        outcome.stdout
+    );
     assert!(!outcome.stdout.contains("fired"), "{}", outcome.stdout);
 }
 
@@ -119,8 +123,16 @@ fn unrefd_timer_still_fires_while_something_else_holds_the_loop() {
         "setTimeout(() => console.log('unrefd fired'), 20).unref();
          setTimeout(() => console.log('keeper fired'), 200);",
     );
-    assert!(outcome.stdout.contains("unrefd fired"), "{}", outcome.stdout);
-    assert!(outcome.stdout.contains("keeper fired"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("unrefd fired"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("keeper fired"),
+        "{}",
+        outcome.stdout
+    );
 }
 
 #[test]
@@ -134,7 +146,11 @@ fn timers_that_are_not_cleared_still_fire() {
          let n = 0;
          const i = setInterval(() => { n++; if (n === 3) { clearInterval(i); console.log('ticks', n); } }, 20);",
     );
-    assert!(outcome.stdout.contains("reffed fired true"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("reffed fired true"),
+        "{}",
+        outcome.stdout
+    );
     assert!(outcome.stdout.contains("ticks 3"), "{}", outcome.stdout);
 }
 
@@ -146,5 +162,9 @@ fn refresh_restarts_the_timer() {
          const t = setTimeout(() => console.log('refreshed fired', Date.now() - started >= 450), 300);
          setTimeout(() => t.refresh(), 200);",
     );
-    assert!(outcome.stdout.contains("refreshed fired true"), "{}", outcome.stdout);
+    assert!(
+        outcome.stdout.contains("refreshed fired true"),
+        "{}",
+        outcome.stdout
+    );
 }

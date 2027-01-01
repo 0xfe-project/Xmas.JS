@@ -100,27 +100,32 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     // The link-layer address of one interface, where the kernel publishes it (Linux sysfs).
     driver
         .context()
-        .define_function(&global, "__os_mac", 1, move |_: &mut Scope<'_>, name: String| {
-            #[cfg(target_os = "linux")]
-            {
-                // The name comes from getifaddrs, so it cannot contain a path separator; it is
-                // still spliced into a path and read as text, and the answer is undefined when
-                // the file is not there, which is what "this host does not publish it" means.
-                let text = std::fs::read_to_string(format!("/sys/class/net/{name}/address"));
-                match text {
-                    Ok(mac) => match JsString::try_from_utf8(mac.trim()) {
-                        Ok(mac) => Ok(Value::String(mac)),
+        .define_function(
+            &global,
+            "__os_mac",
+            1,
+            move |_: &mut Scope<'_>, name: String| {
+                #[cfg(target_os = "linux")]
+                {
+                    // The name comes from getifaddrs, so it cannot contain a path separator; it is
+                    // still spliced into a path and read as text, and the answer is undefined when
+                    // the file is not there, which is what "this host does not publish it" means.
+                    let text = std::fs::read_to_string(format!("/sys/class/net/{name}/address"));
+                    match text {
+                        Ok(mac) => match JsString::try_from_utf8(mac.trim()) {
+                            Ok(mac) => Ok(Value::String(mac)),
+                            Err(_) => Ok(Value::Undefined),
+                        },
                         Err(_) => Ok(Value::Undefined),
-                    },
-                    Err(_) => Ok(Value::Undefined),
+                    }
                 }
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                let _ = name;
-                Ok(Value::Undefined)
-            }
-        })
+                #[cfg(not(target_os = "linux"))]
+                {
+                    let _ = name;
+                    Ok(Value::Undefined)
+                }
+            },
+        )
         .map_err(|error| format!("__os_mac: {error}"))?;
 
     // os.networkInterfaces: every address on the host, as JSON the prelude shapes into Node's map.
@@ -309,8 +314,41 @@ fn snapshot(env: &Env) -> String {
 /// The platform's own signal numbers, as Node's os.constants.signals reports them.
 #[cfg(all(unix, feature = "libc"))]
 fn signals_json() -> String {
-    let list: &[(&str, i32)] = &[("SIGHUP", libc::SIGHUP), ("SIGINT", libc::SIGINT), ("SIGQUIT", libc::SIGQUIT), ("SIGILL", libc::SIGILL), ("SIGTRAP", libc::SIGTRAP), ("SIGABRT", libc::SIGABRT), ("SIGBUS", libc::SIGBUS), ("SIGFPE", libc::SIGFPE), ("SIGKILL", libc::SIGKILL), ("SIGUSR1", libc::SIGUSR1), ("SIGSEGV", libc::SIGSEGV), ("SIGUSR2", libc::SIGUSR2), ("SIGPIPE", libc::SIGPIPE), ("SIGALRM", libc::SIGALRM), ("SIGTERM", libc::SIGTERM), ("SIGCHLD", libc::SIGCHLD), ("SIGCONT", libc::SIGCONT), ("SIGSTOP", libc::SIGSTOP), ("SIGTSTP", libc::SIGTSTP), ("SIGTTIN", libc::SIGTTIN), ("SIGTTOU", libc::SIGTTOU), ("SIGURG", libc::SIGURG), ("SIGXCPU", libc::SIGXCPU), ("SIGXFSZ", libc::SIGXFSZ), ("SIGVTALRM", libc::SIGVTALRM), ("SIGPROF", libc::SIGPROF), ("SIGWINCH", libc::SIGWINCH), ("SIGIO", libc::SIGIO), ("SIGSYS", libc::SIGSYS)];
-    let body: Vec<String> = list.iter().map(|(name, number)| format!("\"{name}\":{number}")).collect();
+    let list: &[(&str, i32)] = &[
+        ("SIGHUP", libc::SIGHUP),
+        ("SIGINT", libc::SIGINT),
+        ("SIGQUIT", libc::SIGQUIT),
+        ("SIGILL", libc::SIGILL),
+        ("SIGTRAP", libc::SIGTRAP),
+        ("SIGABRT", libc::SIGABRT),
+        ("SIGBUS", libc::SIGBUS),
+        ("SIGFPE", libc::SIGFPE),
+        ("SIGKILL", libc::SIGKILL),
+        ("SIGUSR1", libc::SIGUSR1),
+        ("SIGSEGV", libc::SIGSEGV),
+        ("SIGUSR2", libc::SIGUSR2),
+        ("SIGPIPE", libc::SIGPIPE),
+        ("SIGALRM", libc::SIGALRM),
+        ("SIGTERM", libc::SIGTERM),
+        ("SIGCHLD", libc::SIGCHLD),
+        ("SIGCONT", libc::SIGCONT),
+        ("SIGSTOP", libc::SIGSTOP),
+        ("SIGTSTP", libc::SIGTSTP),
+        ("SIGTTIN", libc::SIGTTIN),
+        ("SIGTTOU", libc::SIGTTOU),
+        ("SIGURG", libc::SIGURG),
+        ("SIGXCPU", libc::SIGXCPU),
+        ("SIGXFSZ", libc::SIGXFSZ),
+        ("SIGVTALRM", libc::SIGVTALRM),
+        ("SIGPROF", libc::SIGPROF),
+        ("SIGWINCH", libc::SIGWINCH),
+        ("SIGIO", libc::SIGIO),
+        ("SIGSYS", libc::SIGSYS),
+    ];
+    let body: Vec<String> = list
+        .iter()
+        .map(|(name, number)| format!("\"{name}\":{number}"))
+        .collect();
     format!("{{{}}}", body.join(","))
 }
 
@@ -347,9 +385,7 @@ fn os_version() -> String {
 #[cfg(windows)]
 fn windows_product_name() -> Option<String> {
     use windows_sys::Win32::Foundation::ERROR_SUCCESS;
-    use windows_sys::Win32::System::Registry::{
-        HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
-    };
+    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 
     let subkey: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0"
         .encode_utf16()
@@ -391,7 +427,10 @@ fn windows_product_name() -> Option<String> {
     }
     let units = ((out_size as usize) / 2).min(buf.len());
     let slice = &buf[..units];
-    let len = slice.iter().position(|&unit| unit == 0).unwrap_or(slice.len());
+    let len = slice
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(slice.len());
     let text = String::from_utf16_lossy(&slice[..len]).trim().to_owned();
     (!text.is_empty()).then_some(text)
 }

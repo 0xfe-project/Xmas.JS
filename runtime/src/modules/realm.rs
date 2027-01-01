@@ -170,7 +170,10 @@ impl Realms {
 
     /// The switch for realm `id`, for an embedder that has to kill it from another thread.
     pub fn switch(&self, id: usize) -> Option<KillSwitch> {
-        self.killed.borrow().get(id).map(|s| KillSwitch(Arc::clone(s)))
+        self.killed
+            .borrow()
+            .get(id)
+            .map(|s| KillSwitch(Arc::clone(s)))
     }
 
     /// Scope timeout checks and the single-turn deadline to one `run_pending_job()`.
@@ -182,9 +185,8 @@ impl Realms {
             .filter(|entry| self.alive(entry.realm))
             .filter_map(|entry| entry.turn_timeout_ms)
             .min();
-        self.turn_deadline.set(
-            min_turn_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms))),
-        );
+        self.turn_deadline
+            .set(min_turn_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms))));
         self.in_job.set(true);
         JobGuard {
             realms: self.clone(),
@@ -319,7 +321,11 @@ impl Realms {
 
     /// What the interrupt is looking at, for a test that has to see why it did not fire.
     pub fn watching(&self) -> Vec<usize> {
-        self.running.borrow().iter().map(|entry| entry.realm).collect()
+        self.running
+            .borrow()
+            .iter()
+            .map(|entry| entry.realm)
+            .collect()
     }
 
     /// An evaluation of realm `id` starts. Returns a token identifying this evaluation.
@@ -337,7 +343,8 @@ impl Realms {
         self.next_token.set(token + 1);
         let timeout_ms = timeout_ms.filter(|ms| *ms > 0);
         let turn_timeout_ms = turn_timeout_ms.filter(|ms| *ms > 0);
-        let deadline = timeout_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
+        let deadline =
+            timeout_ms.and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
         self.running.borrow_mut().push(RunningEval {
             realm: id,
             token,
@@ -378,14 +385,17 @@ impl Realms {
     /// it. Live evaluations whose deadlines have not expired go on being watched.
     pub fn end(&self) {
         let now = Instant::now();
-        self.running.borrow_mut().retain(|entry| {
-            self.alive(entry.realm) && entry.deadline.is_none_or(|d| now < d)
-        });
+        self.running
+            .borrow_mut()
+            .retain(|entry| self.alive(entry.realm) && entry.deadline.is_none_or(|d| now < d));
     }
 }
 
 /// An object's own string keys and their values, as a module definition takes them.
-pub(crate) fn entries(scope: &mut Scope<'_>, object: &Value) -> Result<Vec<(String, Value)>, String> {
+pub(crate) fn entries(
+    scope: &mut Scope<'_>,
+    object: &Value,
+) -> Result<Vec<(String, Value)>, String> {
     let Value::Object(object) = object else {
         return Err("provide: exports must be an object".into());
     };
@@ -422,9 +432,7 @@ pub fn abandon(driver: &mut Driver, reason: &str) -> bool {
 
 /// Rejects a single evaluation whose `timeoutMs` deadline expired, leaving its realm alive.
 pub fn abandon_timeout(driver: &mut Driver, id: usize, token: u64, ms: u64) -> bool {
-    let call = format!(
-        "globalThis.__realm_module.abandonTimeout({id}, {token}, {ms})"
-    );
+    let call = format!("globalThis.__realm_module.abandonTimeout({id}, {token}, {ms})");
     matches!(driver.context().eval(&call), Ok(Value::Bool(true)))
 }
 
@@ -444,12 +452,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let realms = realms.clone();
         driver
             .context()
-            .define_function(
-                &global,
-                "__realm_add",
-                0,
-                move |_: &mut Scope<'_>| Ok::<Value, RuntimeError>(Value::Float(realms.add() as f64)),
-            )
+            .define_function(&global, "__realm_add", 0, move |_: &mut Scope<'_>| {
+                Ok::<Value, RuntimeError>(Value::Float(realms.add() as f64))
+            })
             .map_err(|error| format!("__realm_add: {error}"))?;
     }
 
@@ -661,7 +666,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 3,
                 move |scope: &mut Scope<'_>, id: f64, identifier: String, source: String| {
                     if identifier.is_empty() {
-                        return Err(super::throw(scope, "evaluate: a module needs an identifier"));
+                        return Err(super::throw(
+                            scope,
+                            "evaluate: a module needs an identifier",
+                        ));
                     }
                     counter.set(counter.get() + 1);
                     let realm = id.max(0.0) as usize;
@@ -720,7 +728,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 3,
                 move |scope: &mut Scope<'_>, id: f64, identifier: String, exports: Value| {
                     if identifier.is_empty() {
-                        return Err(super::throw(scope, "evaluate: a module needs an identifier"));
+                        return Err(super::throw(
+                            scope,
+                            "evaluate: a module needs an identifier",
+                        ));
                     }
                     let list = match entries(scope, &exports) {
                         Ok(list) => list,

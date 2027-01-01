@@ -6,7 +6,9 @@ use libxmasrt::testkit::{Harness, text_of};
 fn run(name: &str, body: &str) -> String {
     let mut h = Harness::with_modules();
     let source = format!("export const result = String(await (async () => {{ {body} }})());\n");
-    let namespace = h.module(name, &source).unwrap_or_else(|error| panic!("{name}: {error}"));
+    let namespace = h
+        .module(name, &source)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
     text_of(&h.property(&namespace, "result").unwrap()).unwrap_or_default()
 }
 
@@ -99,7 +101,11 @@ fn close_in_the_worker_ends_it_and_the_parent_sees_close() {
 fn a_worker_from_a_file_with_imports() {
     let dir = std::env::temp_dir().join(format!("xmas-worker-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("helper.ts"), "export const twice = (n: number): number => n * 2;\n").unwrap();
+    std::fs::write(
+        dir.join("helper.ts"),
+        "export const twice = (n: number): number => n * 2;\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("worker.ts"),
         "import { twice } from './helper.ts';\nself.onmessage = ({ data }) => postMessage(twice(data as number));\n",
@@ -133,8 +139,14 @@ fn what_cannot_be_started_or_sent_throws() {
            return caught.join('\n');"#,
     );
     let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].contains("is not a blob URL this process made"), "{out}");
-    assert!(lines[1].contains("only blob: URLs, file: URLs and paths"), "{out}");
+    assert!(
+        lines[0].contains("is not a blob URL this process made"),
+        "{out}"
+    );
+    assert!(
+        lines[1].contains("only blob: URLs, file: URLs and paths"),
+        "{out}"
+    );
     assert!(lines[2].contains("could not be cloned"), "{out}");
     assert_eq!(lines[3], "no error", "{out}");
 }

@@ -96,8 +96,12 @@ pub fn try_run_embedded(version: &str) -> Option<Result<i32, String>> {
     let (kind, start, len) = read_trailer(&exe).ok().flatten()?;
     Some(match kind {
         Kind::Current => run(&exe, start),
-        Kind::V2 => read_range(&exe, start, len).map_err(|e| e.to_string()).and_then(|p| run_v2(&exe, &p, version)),
-        Kind::Legacy => read_range(&exe, start, len).map_err(|e| e.to_string()).and_then(|p| run_legacy(&p)),
+        Kind::V2 => read_range(&exe, start, len)
+            .map_err(|e| e.to_string())
+            .and_then(|p| run_v2(&exe, &p, version)),
+        Kind::Legacy => read_range(&exe, start, len)
+            .map_err(|e| e.to_string())
+            .and_then(|p| run_legacy(&p)),
     })
 }
 
@@ -141,13 +145,16 @@ fn read_range(exe: &Path, start: u64, len: u64) -> io::Result<Vec<u8>> {
 
 /// The payload at the end of the file at `exe`, if it has one: the whole of it.
 pub fn read_payload(exe: &Path) -> io::Result<Option<(Kind, Vec<u8>)>> {
-    let Some((kind, start, len)) = read_trailer(exe)? else { return Ok(None) };
+    let Some((kind, start, len)) = read_trailer(exe)? else {
+        return Ok(None);
+    };
     Ok(Some((kind, read_range(exe, start, len)?)))
 }
 
 /// The index of a format-3 payload starting at `start` in `file`, and where its data starts.
 fn read_index(file: &mut File, start: u64) -> Result<(Index, u64), String> {
-    file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(start))
+        .map_err(|e| e.to_string())?;
     let mut len = [0u8; 8];
     file.read_exact(&mut len).map_err(|e| e.to_string())?;
     let len = u64::from_le_bytes(len);
@@ -160,11 +167,17 @@ fn read_index(file: &mut File, start: u64) -> Result<(Index, u64), String> {
 /// The embedded file system of the executable at `exe`, installed for this process.
 pub fn mount(exe: &Path, start: u64) -> Result<&'static crate::vfs::Vfs, String> {
     let mut file = File::open(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
-    let (index, data) = read_index(&mut file, start).map_err(|e| format!("embedded program: {e}"))?;
+    let (index, data) =
+        read_index(&mut file, start).map_err(|e| format!("embedded program: {e}"))?;
     if index.format != FORMAT {
-        return Err(format!("embedded program: format {} (this xmas reads {FORMAT})", index.format));
+        return Err(format!(
+            "embedded program: format {} (this xmas reads {FORMAT})",
+            index.format
+        ));
     }
-    Ok(crate::vfs::install(crate::vfs::Vfs::new(exe, file, data, index)))
+    Ok(crate::vfs::install(crate::vfs::Vfs::new(
+        exe, file, data, index,
+    )))
 }
 
 fn run(exe: &Path, start: u64) -> Result<i32, String> {
@@ -179,7 +192,9 @@ fn run(exe: &Path, start: u64) -> Result<i32, String> {
 fn run_v2(exe: &Path, payload: &[u8], version: &str) -> Result<i32, String> {
     crate::compile_cache::disable();
     let mut archive = Archive::new(GzDecoder::new(payload));
-    let mut entries = archive.entries().map_err(|e| format!("embedded program: {e}"))?;
+    let mut entries = archive
+        .entries()
+        .map_err(|e| format!("embedded program: {e}"))?;
     let manifest = match entries.next() {
         Some(Ok(mut first)) if first.path().is_ok_and(|p| p == Path::new(MANIFEST)) => {
             let mut text = String::new();
@@ -189,7 +204,11 @@ fn run_v2(exe: &Path, payload: &[u8], version: &str) -> Result<i32, String> {
             serde_json::from_str::<Manifest>(&text)
                 .map_err(|e| format!("embedded program: {MANIFEST}: {e}"))?
         }
-        _ => return Err(format!("embedded program: the payload does not start with {MANIFEST}")),
+        _ => {
+            return Err(format!(
+                "embedded program: the payload does not start with {MANIFEST}"
+            ));
+        }
     };
 
     if manifest.memory {
@@ -318,11 +337,16 @@ pub fn ensure_unpacked(dir: &Path, payload: &[u8], hash: &str) -> Result<(), Str
     if is_complete(dir, hash) {
         return Ok(());
     }
-    let parent = dir.parent().ok_or_else(|| format!("{} has no parent", dir.display()))?;
+    let parent = dir
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", dir.display()))?;
     fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     sweep(parent);
 
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let temp = parent.join(format!(".{name}.tmp-{}", unique()));
     let unpacked = (|| -> Result<(), String> {
         fs::create_dir(&temp).map_err(|e| format!("mkdir {}: {e}", temp.display()))?;
@@ -330,7 +354,8 @@ pub fn ensure_unpacked(dir: &Path, payload: &[u8], hash: &str) -> Result<(), Str
             .unpack(&temp)
             .map_err(|e| format!("unpack into {}: {e}", temp.display()))?;
         let mut mark = File::create(temp.join(COMPLETE)).map_err(|e| format!("{COMPLETE}: {e}"))?;
-        mark.write_all(hash.as_bytes()).map_err(|e| format!("{COMPLETE}: {e}"))?;
+        mark.write_all(hash.as_bytes())
+            .map_err(|e| format!("{COMPLETE}: {e}"))?;
         mark.sync_all().map_err(|e| format!("{COMPLETE}: {e}"))?;
         Ok(())
     })();
@@ -377,7 +402,9 @@ pub fn ensure_unpacked(dir: &Path, payload: &[u8], hash: &str) -> Result<(), Str
 /// Remove what runs that were killed left beside the unpacked directories, once it is old enough
 /// that it cannot be a run still going.
 fn sweep(parent: &Path) {
-    let Ok(entries) = fs::read_dir(parent) else { return };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -429,16 +456,31 @@ pub fn make_payload(version: &str, entry: &str, files: &[PackFile]) -> Result<Ve
 }
 
 /// Like [`make_payload`], using fast deflate for low-latency incremental `xmas build`.
-pub fn make_payload_fast(version: &str, entry: &str, files: &[PackFile]) -> Result<Vec<u8>, String> {
+pub fn make_payload_fast(
+    version: &str,
+    entry: &str,
+    files: &[PackFile],
+) -> Result<Vec<u8>, String> {
     make_payload_inner(version, entry, files, &[], Compression::fast())
 }
 
 /// [`make_payload`], with empty directories that should exist too.
-pub fn make_payload_with_dirs(version: &str, entry: &str, files: &[PackFile], dirs: &[String]) -> Result<Vec<u8>, String> {
+pub fn make_payload_with_dirs(
+    version: &str,
+    entry: &str,
+    files: &[PackFile],
+    dirs: &[String],
+) -> Result<Vec<u8>, String> {
     make_payload_inner(version, entry, files, dirs, Compression::best())
 }
 
-fn make_payload_inner(version: &str, entry: &str, files: &[PackFile], dirs: &[String], level: Compression) -> Result<Vec<u8>, String> {
+fn make_payload_inner(
+    version: &str,
+    entry: &str,
+    files: &[PackFile],
+    dirs: &[String],
+    level: Compression,
+) -> Result<Vec<u8>, String> {
     if !files.iter().any(|file| file.name == entry) {
         return Err(format!("the payload has no {entry}"));
     }
@@ -498,7 +540,8 @@ pub fn append_payload_to_exe(exe_path: &Path, payload: &[u8]) -> Result<(), Stri
         .open(exe_path)
         .map_err(|e| format!("open {}: {e}", exe_path.display()))?;
     f.write_all(payload).map_err(|e| e.to_string())?;
-    f.write_all(&(payload.len() as u64).to_le_bytes()).map_err(|e| e.to_string())?;
+    f.write_all(&(payload.len() as u64).to_le_bytes())
+        .map_err(|e| e.to_string())?;
     f.write_all(MAGIC).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -516,13 +559,19 @@ pub fn payload_file(payload: &[u8], name: &str) -> Result<Vec<u8>, String> {
     let index = payload_index(payload)?;
     let len = u64::from_le_bytes(payload[..8].try_into().expect("eight bytes")) as usize;
     let data = &payload[8 + len..];
-    let file = index.files.iter().find(|f| f.path == name).ok_or_else(|| format!("no {name}"))?;
+    let file = index
+        .files
+        .iter()
+        .find(|f| f.path == name)
+        .ok_or_else(|| format!("no {name}"))?;
     let stored = &data[file.offset as usize..(file.offset + file.stored) as usize];
     if !file.deflate {
         return Ok(stored.to_vec());
     }
     let mut out = Vec::new();
-    flate2::read::DeflateDecoder::new(stored).read_to_end(&mut out).map_err(|e| e.to_string())?;
+    flate2::read::DeflateDecoder::new(stored)
+        .read_to_end(&mut out)
+        .map_err(|e| e.to_string())?;
     Ok(out)
 }
 
@@ -530,7 +579,13 @@ pub fn payload_file(payload: &[u8], name: &str) -> Result<Vec<u8>, String> {
 pub fn list_payload(payload: &[u8]) -> Result<(Index, Vec<String>), String> {
     let index = payload_index(payload)?;
     let mut names: Vec<String> = vec![index.entry.clone()];
-    names.extend(index.files.iter().filter(|f| f.path != index.entry).map(|f| f.path.clone()));
+    names.extend(
+        index
+            .files
+            .iter()
+            .filter(|f| f.path != index.entry)
+            .map(|f| f.path.clone()),
+    );
     Ok((index, names))
 }
 
@@ -541,7 +596,12 @@ pub fn make_v2_payload(version: &str, entry: &str, files: &[PackFile]) -> Result
     let Some(main) = files.iter().find(|file| file.name == entry) else {
         return Err(format!("the payload has no {entry}"));
     };
-    let manifest = Manifest { format: 2, xmas: version.to_owned(), entry: entry.to_owned(), memory: files.len() == 1 };
+    let manifest = Manifest {
+        format: 2,
+        xmas: version.to_owned(),
+        entry: entry.to_owned(),
+        memory: files.len() == 1,
+    };
     let manifest = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     let mut tar = Builder::new(GzEncoder::new(Vec::new(), Compression::best()));
     let mut append = |name: &str, data: &[u8], executable: bool| -> Result<(), String> {
@@ -550,7 +610,8 @@ pub fn make_v2_payload(version: &str, entry: &str, files: &[PackFile]) -> Result
         header.set_mode(if executable { 0o755 } else { 0o644 });
         header.set_mtime(0);
         header.set_entry_type(tar::EntryType::Regular);
-        tar.append_data(&mut header, name, data).map_err(|e| format!("{name}: {e}"))
+        tar.append_data(&mut header, name, data)
+            .map_err(|e| format!("{name}: {e}"))
     };
     append(MANIFEST, &manifest, false)?;
     append(&main.name, &main.data, main.executable)?;
@@ -573,20 +634,36 @@ mod tests {
     }
 
     fn file(name: &str, data: &str) -> PackFile {
-        PackFile { name: name.into(), data: data.as_bytes().to_vec(), executable: false }
+        PackFile {
+            name: name.into(),
+            data: data.as_bytes().to_vec(),
+            executable: false,
+        }
     }
 
     #[test]
     fn the_index_lists_every_file_and_reads_each_back() {
         let big = "x".repeat(4096);
-        let payload = make_payload("1.2.3", "main.js", &[file("z.txt", "z"), file("main.js", &big), file("a.js", "a")]).unwrap();
+        let payload = make_payload(
+            "1.2.3",
+            "main.js",
+            &[file("z.txt", "z"), file("main.js", &big), file("a.js", "a")],
+        )
+        .unwrap();
         let (index, names) = list_payload(&payload).unwrap();
         assert_eq!(names, ["main.js", "a.js", "z.txt"]);
         assert_eq!(index.xmas, "1.2.3");
         assert_eq!(index.format, FORMAT);
         let main = index.files.iter().find(|f| f.path == "main.js").unwrap();
         assert!(main.deflate && main.stored < main.size, "{main:?}");
-        assert!(!index.files.iter().find(|f| f.path == "z.txt").unwrap().deflate);
+        assert!(
+            !index
+                .files
+                .iter()
+                .find(|f| f.path == "z.txt")
+                .unwrap()
+                .deflate
+        );
         assert_eq!(payload_file(&payload, "main.js").unwrap(), big.as_bytes());
         assert_eq!(payload_file(&payload, "z.txt").unwrap(), b"z");
     }
@@ -594,7 +671,10 @@ mod tests {
     #[test]
     fn the_same_program_is_the_same_payload() {
         let files = [file("main.js", "1"), file("b.txt", "b")];
-        assert_eq!(make_payload("1.2.3", "main.js", &files).unwrap(), make_payload("1.2.3", "main.js", &files).unwrap());
+        assert_eq!(
+            make_payload("1.2.3", "main.js", &files).unwrap(),
+            make_payload("1.2.3", "main.js", &files).unwrap()
+        );
     }
 
     #[test]
@@ -614,7 +694,12 @@ mod tests {
     #[test]
     fn unpacking_replaces_an_unfinished_directory_and_ignores_leftovers() {
         let root = scratch("unpack");
-        let payload = make_v2_payload("1.2.3", "main.js", &[file("main.js", "1"), file("data/x.txt", "x")]).unwrap();
+        let payload = make_v2_payload(
+            "1.2.3",
+            "main.js",
+            &[file("main.js", "1"), file("data/x.txt", "x")],
+        )
+        .unwrap();
         let hash = sha256_hex(&payload);
         let dir = root.join("app");
         // What an older, non-atomic unpacking killed half way leaves: the directory, no mark.
@@ -635,7 +720,12 @@ mod tests {
     #[test]
     fn many_at_once_agree_on_one_directory() {
         let root = scratch("race");
-        let payload = make_v2_payload("1.2.3", "main.js", &[file("main.js", "1"), file("b.js", "2")]).unwrap();
+        let payload = make_v2_payload(
+            "1.2.3",
+            "main.js",
+            &[file("main.js", "1"), file("b.js", "2")],
+        )
+        .unwrap();
         let hash = sha256_hex(&payload);
         let dir = root.join("app");
         let threads: Vec<_> = (0..8)
@@ -648,8 +738,16 @@ mod tests {
             thread.join().unwrap().unwrap();
         }
         assert!(is_complete(&dir, &hash));
-        let left: Vec<_> = fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
-        assert_eq!(left, [std::ffi::OsString::from("app")], "temporary directories left: {left:?}");
+        let left: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from("app")],
+            "temporary directories left: {left:?}"
+        );
         fs::remove_dir_all(root).ok();
     }
 }

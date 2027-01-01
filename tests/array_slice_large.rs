@@ -45,5 +45,8 @@ fn xmas_test_slices_19_670_425_elements_without_losing_one() {
         "xmas test failed ({:?})\n--- stdout\n{stdout}\n--- stderr\n{stderr}",
         output.status
     );
-    assert!(stdout.contains("1 pass") && stdout.contains("0 fail"), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("1 pass") && stdout.contains("0 fail"),
+        "{stdout}\n{stderr}"
+    );
 }

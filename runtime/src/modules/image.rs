@@ -86,11 +86,8 @@ fn process_image(
             }
         }
         "png" => {
-            let enc = PngEncoder::new_with_quality(
-                &mut out,
-                CompressionType::Fast,
-                PngFilterType::Sub,
-            );
+            let enc =
+                PngEncoder::new_with_quality(&mut out, CompressionType::Fast, PngFilterType::Sub);
             img.write_with_encoder(enc)
                 .map_err(|e| format!("png encode: {e}"))?;
         }

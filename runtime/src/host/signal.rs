@@ -481,11 +481,11 @@ mod platform {
     /// SIGKILL and SIGTERM end it, and anything else is ENOSYS.
     pub fn send(pid: i32, signal: i32) -> Result<(), &'static str> {
         use windows_sys::Win32::Foundation::{
-            CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, STILL_ACTIVE,
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, GetLastError, STILL_ACTIVE,
         };
         use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-            PROCESS_TERMINATE,
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+            TerminateProcess,
         };
         let access = match signal {
             0 => PROCESS_QUERY_LIMITED_INFORMATION,
@@ -534,7 +534,11 @@ mod platform {
         ("SIGSEGV", 11),
         ("SIGTERM", 15),
     ];
-    pub fn install(_signal: i32) -> Result<(), String> { Ok(()) }
+    pub fn install(_signal: i32) -> Result<(), String> {
+        Ok(())
+    }
     pub fn restore(_signal: i32) {}
-    pub fn send(_pid: i32, _signal: i32) -> Result<(), &'static str> { Err("ENOSYS") }
+    pub fn send(_pid: i32, _signal: i32) -> Result<(), &'static str> {
+        Err("ENOSYS")
+    }
 }

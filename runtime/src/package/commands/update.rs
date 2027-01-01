@@ -1,16 +1,16 @@
 //! Update command implementation.
 
-use color_eyre::eyre::eyre;
-use color_eyre::eyre::Result;
-use color_eyre::owo_colors::OwoColorize;
 use color_eyre::Help;
+use color_eyre::eyre::Result;
+use color_eyre::eyre::eyre;
+use color_eyre::owo_colors::OwoColorize;
 use std::time::Instant;
 
+use crate::package::Options;
 use crate::package::commands::init_storage;
 use crate::package::progress::PROGRESS_BAR;
 use crate::package::resolve::{Graph, Lockfile};
 use crate::package::util::{read_package, write_json};
-use crate::package::Options;
 
 /// Execute the update command.
 pub fn cmd_update(args: &Options) -> Result<()> {

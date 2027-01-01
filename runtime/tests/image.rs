@@ -110,8 +110,6 @@ fn webp_encode_returns_bytes() {
     assert_eq!(text_of(&value).unwrap(), "true:true");
 }
 
-
-
 // --- consecutive transforms (task #577) ------------------------------------------------------
 //
 // Each step must start from the previous step's pixels, not from the original image. The source
@@ -121,7 +119,11 @@ fn webp_encode_returns_bytes() {
 fn edge_png_b64() -> String {
     use base64::Engine as _;
     let img = image::RgbaImage::from_fn(200, 200, |x, _| {
-        if x < 100 { image::Rgba([0, 0, 0, 255]) } else { image::Rgba([255, 255, 255, 255]) }
+        if x < 100 {
+            image::Rgba([0, 0, 0, 255])
+        } else {
+            image::Rgba([255, 255, 255, 255])
+        }
     });
     let mut out = Vec::new();
     image::DynamicImage::ImageRgba8(img)
@@ -154,7 +156,9 @@ fn run_with_edge_image(body: &str) -> String {
 
 fn decode_png(b64: &str) -> image::RgbaImage {
     use base64::Engine as _;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .unwrap();
     image::load_from_memory(&bytes).unwrap().to_rgba8()
 }
 
@@ -162,7 +166,9 @@ fn decode_png(b64: &str) -> image::RgbaImage {
 /// the blurred band around the edge.
 fn gray_band(img: &image::RgbaImage) -> usize {
     let y = img.height() / 2;
-    (0..img.width()).filter(|&x| (32..=223).contains(&img.get_pixel(x, y)[0])).count()
+    (0..img.width())
+        .filter(|&x| (32..=223).contains(&img.get_pixel(x, y)[0]))
+        .count()
 }
 
 #[test]
@@ -202,15 +208,31 @@ fn second_resize_starts_from_the_first_result() {
          return pngs.join('|');",
     );
     let parts: Vec<&str> = out.split('|').collect();
-    let (chained, consecutive, direct) =
-        (decode_png(parts[0]), decode_png(parts[1]), decode_png(parts[2]));
+    let (chained, consecutive, direct) = (
+        decode_png(parts[0]),
+        decode_png(parts[1]),
+        decode_png(parts[2]),
+    );
     for img in [&chained, &consecutive, &direct] {
         assert_eq!(img.dimensions(), (50, 50));
     }
-    let (c, s, d) = (gray_band(&chained), gray_band(&consecutive), gray_band(&direct));
-    assert!(d <= 4, "a resize from the original keeps the edge sharp, got {d} gray pixels");
-    assert!(c >= 10, "chained resize should be blurred by the 4x4 step, got {c} gray pixels");
-    assert!(s >= 10, "consecutive resize should be blurred by the 4x4 step, got {s} gray pixels");
+    let (c, s, d) = (
+        gray_band(&chained),
+        gray_band(&consecutive),
+        gray_band(&direct),
+    );
+    assert!(
+        d <= 4,
+        "a resize from the original keeps the edge sharp, got {d} gray pixels"
+    );
+    assert!(
+        c >= 10,
+        "chained resize should be blurred by the 4x4 step, got {c} gray pixels"
+    );
+    assert!(
+        s >= 10,
+        "consecutive resize should be blurred by the 4x4 step, got {s} gray pixels"
+    );
     // Chaining and calling one after the other are the same operation.
     assert_eq!(chained.as_raw(), consecutive.as_raw());
 }
@@ -218,7 +240,11 @@ fn second_resize_starts_from_the_first_result() {
 #[test]
 fn large_png_resize_and_encode_completes_quickly_and_rejects_bad_bytes() {
     let img = image::RgbImage::from_fn(1450, 1450, |x, y| {
-        image::Rgb([((x * 31 + y) & 255) as u8, ((x + y * 17) & 255) as u8, ((x ^ y) & 255) as u8])
+        image::Rgb([
+            ((x * 31 + y) & 255) as u8,
+            ((x + y * 17) & 255) as u8,
+            ((x ^ y) & 255) as u8,
+        ])
     });
     let mut png = Vec::new();
     image::DynamicImage::ImageRgb8(img)
@@ -253,5 +279,9 @@ fn large_png_resize_and_encode_completes_quickly_and_rejects_bad_bytes() {
     assert_eq!(out["isU8"], true);
     assert_eq!(out["hasDecode"], true);
     assert_eq!(out["hasEncErr"], true);
-    assert!(elapsed < std::time::Duration::from_secs(4), "took {:?}", elapsed);
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "took {:?}",
+        elapsed
+    );
 }

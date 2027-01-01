@@ -62,12 +62,24 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
-                    let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
-                    let custom_shell = if shell.is_empty() { None } else { Some(shell.as_str()) };
+                    let cwd = if cwd.is_empty() {
+                        None
+                    } else {
+                        Some(cwd.as_str())
+                    };
+                    let custom_shell = if shell.is_empty() {
+                        None
+                    } else {
+                        Some(shell.as_str())
+                    };
                     let recipe = exec::Recipe::ShellWith(&command, custom_shell);
                     // A pipe on stdin unless the caller has nothing to say: a command that reads
                     // from a closed stdin gets EOF at once, which is what a script wants.
-                    let input = if writing { exec::Stdin::Pipe } else { exec::Stdin::Null };
+                    let input = if writing {
+                        exec::Stdin::Pipe
+                    } else {
+                        exec::Stdin::Null
+                    };
                     match exec::spawn(recipe, cwd, &env, input) {
                         Ok(running) => {
                             let pid = running.pid;
@@ -90,7 +102,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__exec_read",
                 2,
-                move |scope: &mut Scope<'_>, id: f64, which: String| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      which: String|
+                      -> Result<Value, RuntimeError> {
                     let reading = state.children.borrow().get(&(id as u64)).map(|child| {
                         if which == "stderr" {
                             child.stderr.clone()
@@ -180,7 +195,6 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__exec_close: {error}"))?;
     }
 
-
     {
         let state = Rc::clone(&state);
         let pending = pending.clone();
@@ -252,8 +266,16 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         Ok(env) => env,
                         Err(message) => return Err(throw(scope, &message)),
                     };
-                    let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
-                    let custom_shell = if shell.is_empty() { None } else { Some(shell.as_str()) };
+                    let cwd = if cwd.is_empty() {
+                        None
+                    } else {
+                        Some(cwd.as_str())
+                    };
+                    let custom_shell = if shell.is_empty() {
+                        None
+                    } else {
+                        Some(shell.as_str())
+                    };
                     let stdin = match &input {
                         Value::Undefined | Value::Null => None,
                         _ => Some(bytes::take(scope, &input)?),
@@ -321,8 +343,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     pending::start(scope, &pending, async move {
                         let line = crate::host::unblock(|| {
                             let mut line = String::new();
-                            match std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)
-                            {
+                            match std::io::BufRead::read_line(
+                                &mut std::io::stdin().lock(),
+                                &mut line,
+                            ) {
                                 Ok(0) => Ok(None),
                                 Ok(_) => Ok(Some(line)),
                                 Err(error) => Err(error.to_string()),
@@ -356,10 +380,38 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         driver,
         &shell,
         &[
-            "$", "cd", "within", "syncProcessCwd", "sleep", "echo", "stdin", "question", "retry",
-            "expBackoff", "spinner", "glob", "which", "tmpdir", "tmpfile", "minimist", "argv",
-            "dotenv", "chalk", "ps", "kill", "fs", "os", "path", "quote", "quotePowerShell",
-            "useBash", "usePowerShell", "usePwsh", "versions", "ProcessOutput", "ProcessError",
+            "$",
+            "cd",
+            "within",
+            "syncProcessCwd",
+            "sleep",
+            "echo",
+            "stdin",
+            "question",
+            "retry",
+            "expBackoff",
+            "spinner",
+            "glob",
+            "which",
+            "tmpdir",
+            "tmpfile",
+            "minimist",
+            "argv",
+            "dotenv",
+            "chalk",
+            "ps",
+            "kill",
+            "fs",
+            "os",
+            "path",
+            "quote",
+            "quotePowerShell",
+            "useBash",
+            "usePowerShell",
+            "usePwsh",
+            "versions",
+            "ProcessOutput",
+            "ProcessError",
             "ProcessPromise",
         ],
     )?;
@@ -367,4 +419,3 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
     Ok(())
 }
-

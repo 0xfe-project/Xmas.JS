@@ -3,8 +3,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 fn xmas() -> Command {
     Command::new(env!("CARGO_BIN_EXE_xmas"))
@@ -62,7 +62,9 @@ fn xmas_stub() -> &'static Path {
         if !features.is_empty() {
             cmd.arg("--features").arg(features.join(","));
         }
-        let out = cmd.output().expect("failed to invoke cargo build for xmas-stub");
+        let out = cmd
+            .output()
+            .expect("failed to invoke cargo build for xmas-stub");
         assert!(
             out.status.success(),
             "building xmas-stub failed:
@@ -73,7 +75,11 @@ stderr: {}",
         );
 
         let xmas_exe = PathBuf::from(env!("CARGO_BIN_EXE_xmas"));
-        let exe_name = if cfg!(windows) { "xmas-stub.exe" } else { "xmas-stub" };
+        let exe_name = if cfg!(windows) {
+            "xmas-stub.exe"
+        } else {
+            "xmas-stub"
+        };
         let stub = xmas_exe.parent().unwrap().join(exe_name);
         assert!(stub.is_file(), "expected xmas-stub at {}", stub.display());
         stub
@@ -117,7 +123,11 @@ stdout: {build_stdout}
 stderr: {build_stderr}",
         build_out.status,
     );
-    assert!(out_exe.is_file(), "xmas build did not produce {}", out_exe.display());
+    assert!(
+        out_exe.is_file(),
+        "xmas build did not produce {}",
+        out_exe.display()
+    );
 
     let aot_out = Command::new(&out_exe)
         .current_dir(dir)
@@ -132,8 +142,16 @@ stderr: {aot_stderr}",
         aot_out.status,
     );
 
-    assert_eq!(run_stdout.trim(), expected_stdout, "xmas run stdout mismatch");
-    assert_eq!(aot_stdout.trim(), run_stdout.trim(), "AOT vs interpreter stdout mismatch");
+    assert_eq!(
+        run_stdout.trim(),
+        expected_stdout,
+        "xmas run stdout mismatch"
+    );
+    assert_eq!(
+        aot_stdout.trim(),
+        run_stdout.trim(),
+        "AOT vs interpreter stdout mismatch"
+    );
 }
 
 #[test]
@@ -354,7 +372,10 @@ globalThis.__aot_direct_out = path.join("xmas", "aot", "ok");
         .driver_mut()
         .eval("globalThis.__aot_direct_out")
         .expect("eval global failed");
-    assert_eq!(libxmasrt::testkit::text_of(&val).as_deref(), Some("xmas/aot/ok"));
+    assert_eq!(
+        libxmasrt::testkit::text_of(&val).as_deref(),
+        Some("xmas/aot/ok")
+    );
 }
 /// Builds `entry` with `xmas build --stub <xmas-stub>`, copies ONLY the produced binary
 /// into a brand-new empty directory (no source files, no node_modules), runs it there,
@@ -381,7 +402,11 @@ stderr: {build_stderr}",
     );
 
     let isolated = scratch("isolated-run");
-    let copied = isolated.join(if cfg!(windows) { "standalone.exe" } else { "standalone" });
+    let copied = isolated.join(if cfg!(windows) {
+        "standalone.exe"
+    } else {
+        "standalone"
+    });
     std::fs::copy(&out_exe, &copied).expect("copy standalone exe");
     #[cfg(unix)]
     {
@@ -540,4 +565,3 @@ console.log("http=" + resp.status + ":" + body + ":" + fsVal);
     assert_standalone_isolated(&dir, &entry, "http=200:ok:c4f3b0:hello-fs");
     let _ = std::fs::remove_dir_all(&dir);
 }
-

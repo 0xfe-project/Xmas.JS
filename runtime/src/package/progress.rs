@@ -1,7 +1,7 @@
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
         LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -56,7 +56,13 @@ fn refresh() {
     let message = if status.in_flight.is_empty() {
         status.phase.clone()
     } else {
-        let names = status.in_flight.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+        let names = status
+            .in_flight
+            .iter()
+            .take(NAMED)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
         match status.in_flight.len().saturating_sub(NAMED) {
             0 => names,
             more => format!("{names} +{more}"),

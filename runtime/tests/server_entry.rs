@@ -4,7 +4,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{start_file, written, Client};
+use common::{Client, start_file, written};
 
 #[test]
 fn an_entry_that_exports_a_default_fetch_is_served() {

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{start_file, tree, Client};
+use common::{Client, start_file, tree};
 
 /// Serve `app.ts` written among `files` and answer one request to it.
 fn answered(files: &[(&str, &str)]) -> String {
@@ -67,7 +67,10 @@ fn a_nested_import_is_resolved_against_the_file_that_wrote_it() {
             "lib/one.ts",
             "import { two } from '../shared/two';\nexport function one(): string {\n  return 'one+' + two();\n}\n",
         ),
-        ("shared/two.ts", "export function two(): string {\n  return 'two';\n}\n"),
+        (
+            "shared/two.ts",
+            "export function two(): string {\n  return 'two';\n}\n",
+        ),
     ]);
     assert_eq!(body, "one+two");
 }
@@ -92,8 +95,14 @@ fn a_bare_import_comes_from_node_modules() {
             "app.ts",
             "import { shout } from 'shout';\nexport default {\n  fetch(): Response {\n    return new Response(shout());\n  },\n};\n",
         ),
-        ("node_modules/shout/package.json", "{\"name\":\"shout\",\"main\":\"lib/main.js\"}\n"),
-        ("node_modules/shout/lib/main.js", "export function shout() { return 'from a package'; }\n"),
+        (
+            "node_modules/shout/package.json",
+            "{\"name\":\"shout\",\"main\":\"lib/main.js\"}\n",
+        ),
+        (
+            "node_modules/shout/lib/main.js",
+            "export function shout() { return 'from a package'; }\n",
+        ),
     ]);
     assert_eq!(body, "from a package");
 }
@@ -103,11 +112,14 @@ fn a_bare_import_comes_from_node_modules_further_up() {
     let body = answered_at(
         "src/deep/app.ts",
         &[
-        (
-            "src/deep/app.ts",
-            "import { shout } from 'shout';\nexport default {\n  fetch(): Response {\n    return new Response(shout());\n  },\n};\n",
-        ),
-        ("node_modules/shout/index.ts", "export function shout(): string { return 'up here'; }\n"),
+            (
+                "src/deep/app.ts",
+                "import { shout } from 'shout';\nexport default {\n  fetch(): Response {\n    return new Response(shout());\n  },\n};\n",
+            ),
+            (
+                "node_modules/shout/index.ts",
+                "export function shout(): string { return 'up here'; }\n",
+            ),
         ],
     );
     assert_eq!(body, "up here");
@@ -125,31 +137,30 @@ fn a_package_with_exports_is_read_through_them() {
             "{\"name\":\"pkg\",\"exports\":{\".\":{\"import\":\"./main.js\"},\"./sub\":{\"import\":\"./src/sub.js\"}}}\n",
         ),
         ("node_modules/pkg/main.js", "export const root = 'root';\n"),
-        ("node_modules/pkg/src/sub.js", "export const sub = 'from exports';\n"),
+        (
+            "node_modules/pkg/src/sub.js",
+            "export const sub = 'from exports';\n",
+        ),
     ]);
     assert_eq!(body, "from exports");
 }
 
 #[test]
 fn a_missing_relative_import_says_which_file_asked() {
-    let error = refused(&[
-        (
-            "app.ts",
-            "import './nope.ts';\nexport default {\n  fetch(): Response {\n    return new Response('x');\n  },\n};\n",
-        ),
-    ]);
+    let error = refused(&[(
+        "app.ts",
+        "import './nope.ts';\nexport default {\n  fetch(): Response {\n    return new Response('x');\n  },\n};\n",
+    )]);
     assert!(error.contains("cannot find './nope.ts'"), "{error}");
     assert!(error.contains("app.ts"), "{error}");
 }
 
 #[test]
 fn a_missing_package_says_so() {
-    let error = refused(&[
-        (
-            "app.ts",
-            "import 'nowhere';\nexport default {\n  fetch(): Response {\n    return new Response('x');\n  },\n};\n",
-        ),
-    ]);
+    let error = refused(&[(
+        "app.ts",
+        "import 'nowhere';\nexport default {\n  fetch(): Response {\n    return new Response('x');\n  },\n};\n",
+    )]);
     assert!(error.contains("cannot find package 'nowhere'"), "{error}");
 }
 
@@ -171,7 +182,10 @@ fn a_node_module_this_runtime_does_not_ship_says_so() {
         "app.ts",
         "import cluster from 'node:cluster';\nexport default {\n  fetch(): Response {\n    return new Response(String(cluster));\n  },\n};\n",
     )]);
-    assert!(error.contains("'node:cluster' is not a module this runtime ships"), "{error}");
+    assert!(
+        error.contains("'node:cluster' is not a module this runtime ships"),
+        "{error}"
+    );
 }
 
 #[test]

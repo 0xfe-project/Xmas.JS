@@ -85,10 +85,7 @@ fn connect(port: u16) -> TcpStream {
 
 /// Where a complete response ends, or None while the head or the body is still short.
 fn complete_response(buffer: &[u8]) -> Option<(usize, usize)> {
-    let end = buffer
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")?
-        + 4;
+    let end = buffer.windows(4).position(|window| window == b"\r\n\r\n")? + 4;
     let head = String::from_utf8_lossy(&buffer[..end]).to_string();
     let length = head
         .lines()
@@ -155,7 +152,8 @@ server.listen(%PORT%, "127.0.0.1", () => {
     let (head, body) = response(&mut stream);
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
     assert!(
-        head.to_lowercase().contains("content-type: application/json"),
+        head.to_lowercase()
+            .contains("content-type: application/json"),
         "{head}"
     );
     assert_eq!(
@@ -449,7 +447,9 @@ http.get("http://127.0.0.1:1/wrong", { port: %PORT%, path: "/by-options" });
     );
 
     assert!(
-        heads.iter().any(|head| head.starts_with("GET /by-options HTTP/1.1")),
+        heads
+            .iter()
+            .any(|head| head.starts_with("GET /by-options HTTP/1.1")),
         "port and path from options were not used: {heads:?}"
     );
 
@@ -567,7 +567,13 @@ probe.listen(%PORT%, "127.0.0.1");
     .replace("%PORT%", &free_port().to_string());
     let port: u16 = script
         .lines()
-        .find_map(|line| line.strip_prefix("probe.listen(")?.split(',').next()?.parse().ok())
+        .find_map(|line| {
+            line.strip_prefix("probe.listen(")?
+                .split(',')
+                .next()?
+                .parse()
+                .ok()
+        })
         .expect("probe port");
     let _running = run(script);
     let mut stream = connect(port);

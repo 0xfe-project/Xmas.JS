@@ -93,7 +93,9 @@ fn wait_for_line(rx: &mpsc::Receiver<String>, needle: &str, timeout: Duration) -
     panic!("timed out waiting for '{needle}'; saw lines: {seen:?}");
 }
 
-fn spawn_hmr(entry: &std::path::Path) -> (ChildGuard, mpsc::Receiver<String>, mpsc::Receiver<String>) {
+fn spawn_hmr(
+    entry: &std::path::Path,
+) -> (ChildGuard, mpsc::Receiver<String>, mpsc::Receiver<String>) {
     let mut cmd = Command::new(xmas_bin());
     cmd.arg("run")
         .arg("--hmr")
@@ -186,8 +188,12 @@ fn hmr_dep_accept_notifies_importer_with_new_module() {
     let dep = dir.path().join("dep.ts");
     let entry = dir.path().join("entry.ts");
 
-    std::fs::write(&dep, "export const value = 'ONE';
-").unwrap();
+    std::fs::write(
+        &dep,
+        "export const value = 'ONE';
+",
+    )
+    .unwrap();
     std::fs::write(
         &entry,
         r#"import { value } from "./dep.ts";
@@ -207,8 +213,12 @@ setInterval(() => {}, 60_000);
     let (_guard, stdout_rx, _stderr_rx) = spawn_hmr(&entry);
     wait_for_line(&stdout_rx, "START:1:ONE", Duration::from_secs(10));
 
-    std::fs::write(&dep, "export const value = 'TWO';
-").unwrap();
+    std::fs::write(
+        &dep,
+        "export const value = 'TWO';
+",
+    )
+    .unwrap();
     wait_for_line(&stdout_rx, "ACCEPTED:1:TWO:TWO", Duration::from_secs(10));
 }
 
@@ -218,8 +228,12 @@ fn hmr_without_accept_boundary_falls_back_to_clean_restart() {
     let plain = dir.path().join("plain.ts");
     let entry = dir.path().join("entry.ts");
 
-    std::fs::write(&plain, "export const msg = 'M1';
-").unwrap();
+    std::fs::write(
+        &plain,
+        "export const msg = 'M1';
+",
+    )
+    .unwrap();
     std::fs::write(
         &entry,
         r#"import { msg } from "./plain.ts";
@@ -232,8 +246,16 @@ setInterval(() => {}, 60_000);
     let (_guard, stdout_rx, stderr_rx) = spawn_hmr(&entry);
     wait_for_line(&stdout_rx, "BOOT:M1", Duration::from_secs(10));
 
-    std::fs::write(&plain, "export const msg = 'M2';
-").unwrap();
-    wait_for_line(&stderr_rx, "falling back to full restart", Duration::from_secs(10));
+    std::fs::write(
+        &plain,
+        "export const msg = 'M2';
+",
+    )
+    .unwrap();
+    wait_for_line(
+        &stderr_rx,
+        "falling back to full restart",
+        Duration::from_secs(10),
+    );
     wait_for_line(&stdout_rx, "BOOT:M2", Duration::from_secs(10));
 }

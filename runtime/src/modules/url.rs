@@ -89,7 +89,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             1,
             |_scope: &mut Scope<'_>, domain: String| -> Result<Value, RuntimeError> {
                 let (answer, errors) = idna::domain_to_unicode(&domain);
-                let answer = if errors.is_ok() { answer } else { String::new() };
+                let answer = if errors.is_ok() {
+                    answer
+                } else {
+                    String::new()
+                };
                 Ok(Value::String(text(&answer)?))
             },
         )
@@ -101,17 +105,21 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     let module = driver
         .eval("globalThis.__url_module")
         .map_err(|error| format!("url module: {error}"))?;
-    let exports = super::collect(driver, &module, &[
-        "URL",
-        "URLSearchParams",
-        "fileURLToPath",
-        "pathToFileURL",
-        "format",
-        "domainToASCII",
-        "domainToUnicode",
-        "urlToHttpOptions",
-        "default",
-    ])?;
+    let exports = super::collect(
+        driver,
+        &module,
+        &[
+            "URL",
+            "URLSearchParams",
+            "fileURLToPath",
+            "pathToFileURL",
+            "format",
+            "domainToASCII",
+            "domainToUnicode",
+            "urlToHttpOptions",
+            "default",
+        ],
+    )?;
     super::define_with_alias(driver, "url", exports)
 }
 

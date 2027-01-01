@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use libxmasrt::driver::Driver;
 use libxmasrt::entry;
-use libxmasrt::host::server::Server;
 use libxmasrt::host::Host;
+use libxmasrt::host::server::Server;
 use libxmasrt::modules;
 
 /// Boot a realm the way the cli will: build it on the worker thread, install the modules, and run
@@ -126,7 +126,10 @@ impl Client {
             if let Some(index) = find(&self.buffer, b"\r\n\r\n") {
                 break index;
             }
-            assert!(self.fill_until(deadline) > 0, "server closed the connection");
+            assert!(
+                self.fill_until(deadline) > 0,
+                "server closed the connection"
+            );
         };
         let head = String::from_utf8_lossy(&self.buffer[..head_end]).to_string();
         let rest = self.buffer.split_off(head_end + 4);
@@ -143,7 +146,10 @@ impl Client {
             .unwrap_or(0);
 
         while self.buffer.len() < length {
-            assert!(self.fill_until(deadline) > 0, "server closed the connection");
+            assert!(
+                self.fill_until(deadline) > 0,
+                "server closed the connection"
+            );
         }
         let rest = self.buffer.split_off(length);
         let body = String::from_utf8_lossy(&self.buffer).to_string();
@@ -183,7 +189,9 @@ impl Client {
 }
 
 pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 pub fn count(haystack: &str, needle: &str) -> usize {

@@ -426,7 +426,12 @@ impl trillium::Handler for Forward {
         // Keep the actual transport here, so tearing down the realm mid-request
         // is an ordinary 503 rather than a lost connection or a panic.
         let mut conn = conn;
-        let body = match conn.request_body().with_max_len(128 * 1024 * 1024).read_bytes().await {
+        let body = match conn
+            .request_body()
+            .with_max_len(128 * 1024 * 1024)
+            .read_bytes()
+            .await
+        {
             Ok(body) => body,
             Err(err) => {
                 return conn

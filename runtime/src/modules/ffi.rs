@@ -151,7 +151,12 @@ struct FrameGuard;
 impl FrameGuard {
     fn push(scope: &mut Scope<'_>) -> FrameGuard {
         let scope = scope as *mut Scope<'_> as *mut ();
-        FRAMES.with(|frames| frames.borrow_mut().push(Frame { scope, thrown: None }));
+        FRAMES.with(|frames| {
+            frames.borrow_mut().push(Frame {
+                scope,
+                thrown: None,
+            })
+        });
         FrameGuard
     }
 
@@ -194,7 +199,9 @@ fn mismatch(scope: &mut Scope<'_>, value: &Value, ty: Ty, index: usize) -> Runti
             "a number"
         }
         Ty::Bool => "a boolean",
-        Ty::Ptr => "a pointer (a number, a BigInt, null, a TypedArray, an ArrayBuffer or a DataView)",
+        Ty::Ptr => {
+            "a pointer (a number, a BigInt, null, a TypedArray, an ArrayBuffer or a DataView)"
+        }
         Ty::CString => "a string or a pointer",
         Ty::Function => "a JSCallback, a function pointer or null",
         Ty::Buffer => "a TypedArray or a DataView",
@@ -202,11 +209,20 @@ fn mismatch(scope: &mut Scope<'_>, value: &Value, ty: Ty, index: usize) -> Runti
     };
     super::throw(
         scope,
-        &format!("argument {index} ({}) must be {expected}, got {}", ty.name(), describe(value)),
+        &format!(
+            "argument {index} ({}) must be {expected}, got {}",
+            ty.name(),
+            describe(value)
+        ),
     )
 }
 
-fn integer(scope: &mut Scope<'_>, value: &Value, ty: Ty, index: usize) -> Result<i128, RuntimeError> {
+fn integer(
+    scope: &mut Scope<'_>,
+    value: &Value,
+    ty: Ty,
+    index: usize,
+) -> Result<i128, RuntimeError> {
     let wide = matches!(ty, Ty::I64 | Ty::U64 | Ty::I64Fast | Ty::U64Fast);
     match value {
         Value::Int(n) => Ok(i128::from(*n)),
@@ -214,7 +230,10 @@ fn integer(scope: &mut Scope<'_>, value: &Value, ty: Ty, index: usize) -> Result
         Value::Float(_) => Ok(0),
         Value::Bool(flag) => Ok(i128::from(*flag)),
         Value::BigInt(big) if wide => bigint_value(big).ok_or_else(|| {
-            super::throw(scope, &format!("argument {index}: BigInt out of range for {}", ty.name()))
+            super::throw(
+                scope,
+                &format!("argument {index}: BigInt out of range for {}", ty.name()),
+            )
         }),
         other => Err(mismatch(scope, other, ty, index)),
     }
@@ -289,24 +308,34 @@ fn to_slot(
     keep: &mut Vec<CString>,
 ) -> Result<Slot, RuntimeError> {
     Ok(match ty {
-        Ty::Char | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 => {
-            Slot { u: integer(scope, value, ty, index)? as u64 }
-        }
-        Ty::I64 | Ty::U64 | Ty::I64Fast | Ty::U64Fast => {
-            Slot { u: integer(scope, value, ty, index)? as u64 }
-        }
+        Ty::Char | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 => Slot {
+            u: integer(scope, value, ty, index)? as u64,
+        },
+        Ty::I64 | Ty::U64 | Ty::I64Fast | Ty::U64Fast => Slot {
+            u: integer(scope, value, ty, index)? as u64,
+        },
         Ty::F32 | Ty::F64 => {
             let number = match value {
                 Value::Int(n) => f64::from(*n),
                 Value::Float(n) => *n,
                 other => return Err(mismatch(scope, other, ty, index)),
             };
-            if ty == Ty::F32 { Slot { f: number as f32 } } else { Slot { d: number } }
+            if ty == Ty::F32 {
+                Slot { f: number as f32 }
+            } else {
+                Slot { d: number }
+            }
         }
         Ty::Bool => match value {
-            Value::Bool(flag) => Slot { u: u64::from(*flag) },
-            Value::Int(n) => Slot { u: u64::from(*n != 0) },
-            Value::Float(n) => Slot { u: u64::from(*n != 0.0) },
+            Value::Bool(flag) => Slot {
+                u: u64::from(*flag),
+            },
+            Value::Int(n) => Slot {
+                u: u64::from(*n != 0),
+            },
+            Value::Float(n) => Slot {
+                u: u64::from(*n != 0.0),
+            },
             other => return Err(mismatch(scope, other, ty, index)),
         },
         Ty::CString => {
@@ -323,20 +352,26 @@ fn to_slot(
                 Slot { p: pointer }
             } else {
                 match address(scope, value, 0)? {
-                    Some(found) => Slot { p: found as *mut c_void },
+                    Some(found) => Slot {
+                        p: found as *mut c_void,
+                    },
                     None => return Err(mismatch(scope, value, ty, index)),
                 }
             }
         }
         Ty::Buffer => match value {
             Value::Object(object) => match view_address(scope, object)? {
-                Some(found) => Slot { p: found as *mut c_void },
+                Some(found) => Slot {
+                    p: found as *mut c_void,
+                },
                 None => return Err(mismatch(scope, value, ty, index)),
             },
             other => return Err(mismatch(scope, other, ty, index)),
         },
         Ty::Ptr | Ty::Function => match address(scope, value, 0)? {
-            Some(found) => Slot { p: found as *mut c_void },
+            Some(found) => Slot {
+                p: found as *mut c_void,
+            },
             None => return Err(mismatch(scope, value, ty, index)),
         },
         Ty::Void => Slot::ZERO,
@@ -356,7 +391,11 @@ fn fast(wide: i128) -> Value {
 }
 
 fn pointer_value(pointer: usize) -> Value {
-    if pointer == 0 { Value::Null } else { Value::Float(pointer as f64) }
+    if pointer == 0 {
+        Value::Null
+    } else {
+        Value::Float(pointer as f64)
+    }
 }
 
 unsafe fn c_string(pointer: *const u8, length: Option<usize>) -> String {
@@ -411,7 +450,9 @@ fn error(scope: &mut Scope<'_>, message: &str) -> RuntimeError {
             return Ok(super::throw(scope, message));
         };
         let message = Value::String(JsString::try_from_utf8(message)?);
-        Ok(RuntimeError::Exception(scope.construct(&constructor, &[message])?))
+        Ok(RuntimeError::Exception(
+            scope.construct(&constructor, &[message])?,
+        ))
     };
     match build(scope) {
         Ok(err) | Err(err) => err,
@@ -776,7 +817,9 @@ extern "C" fn xmas_ffi_callback_dispatch(slot_idx: u32, regs_ptr: *mut CallbackR
     let regs = unsafe { &mut *regs_ptr };
     let data_ptr = {
         let table = CALLBACK_SLOTS.lock().unwrap();
-        table.get(slot_idx as usize).and_then(|e| e.as_ref().map(|c| c.0))
+        table
+            .get(slot_idx as usize)
+            .and_then(|e| e.as_ref().map(|c| c.0))
     };
     let Some(data_ptr) = data_ptr else {
         return;
@@ -798,7 +841,10 @@ extern "C" fn xmas_ffi_callback_dispatch(slot_idx: u32, regs_ptr: *mut CallbackR
     }
 
     let frame = FRAMES.with(|frames| {
-        frames.borrow().last().map(|f| (f.scope, f.thrown.is_some()))
+        frames
+            .borrow()
+            .last()
+            .map(|f| (f.scope, f.thrown.is_some()))
     });
     let Some((scope_ptr, already_thrown)) = frame else {
         match &data.mailbox {
@@ -806,9 +852,7 @@ extern "C" fn xmas_ffi_callback_dispatch(slot_idx: u32, regs_ptr: *mut CallbackR
                 post_to_mailbox(mailbox, data, &arg_slots);
                 return;
             }
-            None => fail(
-                "a JSCallback was called on the JS thread while no FFI call was running",
-            ),
+            None => fail("a JSCallback was called on the JS thread while no FFI call was running"),
         }
     };
     if already_thrown {
@@ -859,7 +903,9 @@ extern "C" fn xmas_ffi_callback_dispatch(slot_idx: u32, regs_ptr: *mut CallbackR
 
 fn deliver(function: CallableRef, args: Vec<Ty>, console: Console) -> Deliver {
     Box::new(move |context: &mut Context, letter: Letter| {
-        let Ok(posted) = letter.downcast::<Posted>() else { return };
+        let Ok(posted) = letter.downcast::<Posted>() else {
+            return;
+        };
         let outcome = (|| -> Result<(), RuntimeError> {
             let mut values = Vec::with_capacity(args.len());
             for (owned, ty) in posted.0.into_iter().zip(args.iter()) {
@@ -973,7 +1019,10 @@ fn number_arg(scope: &mut Scope<'_>, index: usize) -> f64 {
 fn pointer_arg(scope: &mut Scope<'_>, index: usize, what: &str) -> Result<usize, RuntimeError> {
     let val = scope.arg(index);
     match address(scope, &val, 0)? {
-        Some(0) | None => Err(super::throw(scope, &format!("{what} must be a non-null pointer"))),
+        Some(0) | None => Err(super::throw(
+            scope,
+            &format!("{what} must be a non-null pointer"),
+        )),
         Some(found) => Ok(found),
     }
 }
@@ -984,7 +1033,10 @@ fn offset_arg(scope: &mut Scope<'_>, index: usize) -> Result<usize, RuntimeError
     }
     let n = number_arg(scope, index);
     if !(0.0..=SAFE).contains(&n) || n.fract() != 0.0 {
-        return Err(super::throw(scope, "byteOffset must be a non-negative integer"));
+        return Err(super::throw(
+            scope,
+            "byteOffset must be a non-negative integer",
+        ));
     }
     Ok(n as usize)
 }
@@ -995,7 +1047,10 @@ fn length_arg(scope: &mut Scope<'_>, index: usize) -> Result<Option<usize>, Runt
     }
     let n = number_arg(scope, index);
     if n.is_nan() || n.fract() != 0.0 || n > SAFE {
-        return Err(super::throw(scope, "byteLength must be a non-negative integer"));
+        return Err(super::throw(
+            scope,
+            "byteLength must be a non-negative integer",
+        ));
     }
     Ok((n >= 0.0).then_some(n as usize))
 }
@@ -1009,302 +1064,374 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
     {
         let state = state.clone();
-        define(driver, &global, "__ffi_open", 1, move |scope: &mut Scope<'_>| {
-            let path = scope.arg(0);
-            let opened = match &path {
-                Value::Null | Value::Undefined => this_process(),
-                Value::String(text) => {
-                    let name = text.to_utf8_lossy();
-                    let name = match crate::vfs::contains(&name) {
-                        true => match crate::vfs::real_path(&name) {
-                            Ok(real) => real.to_string_lossy().into_owned(),
-                            Err(err) => {
-                                return Ok(Value::String(JsString::try_from_utf8(&format!(
-                                    "dlopen failed: {name}: {err}"
-                                ))?));
-                            }
-                        },
-                        false => name,
-                    };
-                    unsafe { libloading::Library::new(name) }
+        define(
+            driver,
+            &global,
+            "__ffi_open",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let path = scope.arg(0);
+                let opened = match &path {
+                    Value::Null | Value::Undefined => this_process(),
+                    Value::String(text) => {
+                        let name = text.to_utf8_lossy();
+                        let name = match crate::vfs::contains(&name) {
+                            true => match crate::vfs::real_path(&name) {
+                                Ok(real) => real.to_string_lossy().into_owned(),
+                                Err(err) => {
+                                    return Ok(Value::String(JsString::try_from_utf8(&format!(
+                                        "dlopen failed: {name}: {err}"
+                                    ))?));
+                                }
+                            },
+                            false => name,
+                        };
+                        unsafe { libloading::Library::new(name) }
+                    }
+                    _ => return Err(super::throw(scope, "dlopen: path must be a string")),
+                };
+                match opened {
+                    Ok(lib) => {
+                        let mut st = state.borrow_mut();
+                        let id = st.next_id();
+                        st.libraries.insert(
+                            id,
+                            LibraryEntry {
+                                _lib: Some(lib),
+                                open: Rc::new(Cell::new(true)),
+                            },
+                        );
+                        Ok(Value::Float(f64::from(id)))
+                    }
+                    Err(err) => Ok(Value::String(JsString::try_from_utf8(&format!(
+                        "dlopen failed: {err}"
+                    ))?)),
                 }
-                _ => return Err(super::throw(scope, "dlopen: path must be a string")),
-            };
-            match opened {
-                Ok(lib) => {
-                    let mut st = state.borrow_mut();
-                    let id = st.next_id();
-                    st.libraries.insert(
-                        id,
-                        LibraryEntry {
-                            _lib: Some(lib),
-                            open: Rc::new(Cell::new(true)),
-                        },
-                    );
-                    Ok(Value::Float(f64::from(id)))
-                }
-                Err(err) => Ok(Value::String(JsString::try_from_utf8(&format!(
-                    "dlopen failed: {err}"
-                ))?)),
-            }
-        })?;
+            },
+        )?;
     }
 
     {
         let state = state.clone();
-        define(driver, &global, "__ffi_link", 0, move |_: &mut Scope<'_>| {
-            let mut st = state.borrow_mut();
-            let id = st.next_id();
-            st.libraries.insert(
-                id,
-                LibraryEntry {
-                    _lib: None,
-                    open: Rc::new(Cell::new(true)),
-                },
-            );
-            Ok(Value::Float(f64::from(id)))
-        })?;
+        define(
+            driver,
+            &global,
+            "__ffi_link",
+            0,
+            move |_: &mut Scope<'_>| {
+                let mut st = state.borrow_mut();
+                let id = st.next_id();
+                st.libraries.insert(
+                    id,
+                    LibraryEntry {
+                        _lib: None,
+                        open: Rc::new(Cell::new(true)),
+                    },
+                );
+                Ok(Value::Float(f64::from(id)))
+            },
+        )?;
     }
 
     {
         let state = state.clone();
-        define(driver, &global, "__ffi_symbol", 2, move |scope: &mut Scope<'_>| {
-            let id = number_arg(scope, 0) as u32;
-            let Value::String(sym_name) = scope.arg(1) else {
-                return Err(super::throw(scope, "a symbol name must be a string"));
-            };
-            let name = sym_name.to_utf8_lossy();
-            let st = state.borrow();
-            let Some(lib) = st.libraries.get(&id).and_then(|e| e._lib.as_ref()) else {
-                drop(st);
-                return Err(error(scope, "this library is closed"));
-            };
-            let mut bytes = name.as_bytes().to_vec();
-            bytes.push(0);
-            let found = unsafe { lib.get::<*const c_void>(bytes.as_slice()) };
-            match found {
-                Ok(sym) => Ok(Value::Float(*sym as usize as f64)),
-                Err(err) => {
+        define(
+            driver,
+            &global,
+            "__ffi_symbol",
+            2,
+            move |scope: &mut Scope<'_>| {
+                let id = number_arg(scope, 0) as u32;
+                let Value::String(sym_name) = scope.arg(1) else {
+                    return Err(super::throw(scope, "a symbol name must be a string"));
+                };
+                let name = sym_name.to_utf8_lossy();
+                let st = state.borrow();
+                let Some(lib) = st.libraries.get(&id).and_then(|e| e._lib.as_ref()) else {
                     drop(st);
-                    Err(error(scope, &format!("symbol \"{name}\" not found: {err}")))
+                    return Err(error(scope, "this library is closed"));
+                };
+                let mut bytes = name.as_bytes().to_vec();
+                bytes.push(0);
+                let found = unsafe { lib.get::<*const c_void>(bytes.as_slice()) };
+                match found {
+                    Ok(sym) => Ok(Value::Float(*sym as usize as f64)),
+                    Err(err) => {
+                        drop(st);
+                        Err(error(scope, &format!("symbol \"{name}\" not found: {err}")))
+                    }
                 }
-            }
-        })?;
+            },
+        )?;
     }
 
     {
         let state = state.clone();
-        define(driver, &global, "__ffi_is_open", 1, move |scope: &mut Scope<'_>| {
-            let id = number_arg(scope, 0) as u32;
-            let st = state.borrow();
-            let open = st.libraries.get(&id).is_some_and(|e| e.open.get());
-            Ok(Value::Bool(open))
-        })?;
+        define(
+            driver,
+            &global,
+            "__ffi_is_open",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let id = number_arg(scope, 0) as u32;
+                let st = state.borrow();
+                let open = st.libraries.get(&id).is_some_and(|e| e.open.get());
+                Ok(Value::Bool(open))
+            },
+        )?;
     }
 
     {
         let state = state.clone();
-        define(driver, &global, "__ffi_close", 1, move |scope: &mut Scope<'_>| {
-            let id = number_arg(scope, 0) as u32;
-            let removed = state.borrow_mut().libraries.remove(&id);
-            if let Some(entry) = removed {
-                entry.open.set(false);
-                drop(entry._lib);
-            }
-            Ok(Value::Undefined)
-        })?;
+        define(
+            driver,
+            &global,
+            "__ffi_close",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let id = number_arg(scope, 0) as u32;
+                let removed = state.borrow_mut().libraries.remove(&id);
+                if let Some(entry) = removed {
+                    entry.open.set(false);
+                    drop(entry._lib);
+                }
+                Ok(Value::Undefined)
+            },
+        )?;
     }
 
     // Exact 64-bit integer/pointer call path (up to 6 GPR args) for i64/u64 fidelity beyond f64's 53-bit mantissa.
-    define(driver, &global, "__ffi_call_exact64", 3, move |scope: &mut Scope<'_>| {
-        let target = pointer_arg(scope, 0, "exact64 target")?;
-        let args_val = scope.arg(1);
-        let ret_code = number_arg(scope, 2);
-        let Some(ret_ty) = Ty::from_code(ret_code) else {
-            return Err(super::throw(scope, "unknown return type"));
-        };
-        let mut gpr = [0u64; 6];
-        if let Value::Object(arr) = args_val {
-            let len = match scope.get_property(&arr, &key("length"))? {
-                Value::Int(n) if n > 0 => n as usize,
-                Value::Float(n) if n > 0.0 => n as usize,
-                _ => 0,
+    define(
+        driver,
+        &global,
+        "__ffi_call_exact64",
+        3,
+        move |scope: &mut Scope<'_>| {
+            let target = pointer_arg(scope, 0, "exact64 target")?;
+            let args_val = scope.arg(1);
+            let ret_code = number_arg(scope, 2);
+            let Some(ret_ty) = Ty::from_code(ret_code) else {
+                return Err(super::throw(scope, "unknown return type"));
             };
-            if len > 6 {
-                return Err(super::throw(scope, "exact64 supports at most 6 arguments"));
-            }
-            for i in 0..len {
-                let ik = PropertyKey::from_js_string(JsString::try_from_utf8(&i.to_string())?);
-                let v = scope.get_property(&arr, &ik)?;
-                gpr[i] = match v {
-                    Value::Int(n) => (n as i64) as u64,
-                    Value::Float(n) if n.is_finite() => (n.trunc() as i128) as u64,
-                    Value::Bool(b) => u64::from(b),
-                    Value::BigInt(ref big) => bigint_value(big).unwrap_or(0) as u64,
-                    Value::Null | Value::Undefined => 0,
+            let mut gpr = [0u64; 6];
+            if let Value::Object(arr) = args_val {
+                let len = match scope.get_property(&arr, &key("length"))? {
+                    Value::Int(n) if n > 0 => n as usize,
+                    Value::Float(n) if n > 0.0 => n as usize,
                     _ => 0,
                 };
-            }
-        }
-        let guard = FrameGuard::push(scope);
-        let f: unsafe extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
-            unsafe { std::mem::transmute(target) };
-        let raw = unsafe { f(gpr[0], gpr[1], gpr[2], gpr[3], gpr[4], gpr[5]) };
-        if let Some(thrown) = guard.take_thrown() {
-            return Err(thrown);
-        }
-        from_slot(Slot { u: raw }, ret_ty)
-    })?;
-
-    define(driver, &global, "__ffi_call_with_frame", 2, move |scope: &mut Scope<'_>| {
-        let Value::Object(fn_obj) = scope.arg(0) else {
-            return Err(super::throw(scope, "__ffi_call_with_frame: expected function"));
-        };
-        let Some(callable) = scope.as_callable(&fn_obj)? else {
-            return Err(super::throw(scope, "__ffi_call_with_frame: expected function"));
-        };
-        let args_val = scope.arg(1);
-        let mut call_args = Vec::new();
-        if let Value::Object(arr) = args_val {
-            let len = match scope.get_property(&arr, &key("length"))? {
-                Value::Int(n) if n > 0 => n as usize,
-                Value::Float(n) if n > 0.0 => n as usize,
-                _ => 0,
-            };
-            for i in 0..len {
-                let ik = PropertyKey::from_js_string(JsString::try_from_utf8(&i.to_string())?);
-                call_args.push(scope.get_property(&arr, &ik)?);
-            }
-        }
-        let guard = FrameGuard::push(scope);
-        let res = scope.call(&callable, Value::Undefined, &call_args);
-        if let Some(thrown) = guard.take_thrown() {
-            return Err(thrown);
-        }
-        res
-    })?;
-
-    define(driver, &global, "__ffi_check_arg", 3, move |scope: &mut Scope<'_>| {
-        let code = number_arg(scope, 0);
-        let value = scope.arg(1);
-        let index = number_arg(scope, 2) as usize;
-        let Some(ty) = Ty::from_code(code) else {
-            return Err(super::throw(scope, "unknown FFI type"));
-        };
-        match ty {
-            Ty::Char | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 => {
-                let n = integer(scope, &value, ty, index)?;
-                Ok(Value::Float(n as f64))
-            }
-            Ty::I64 | Ty::U64 | Ty::I64Fast | Ty::U64Fast => {
-                let n = integer(scope, &value, ty, index)?;
-                if (n as f64).abs() <= SAFE {
-                    Ok(Value::Float(n as f64))
-                } else {
-                    Ok(Value::BigInt(JsBigInt::from(n)))
+                if len > 6 {
+                    return Err(super::throw(scope, "exact64 supports at most 6 arguments"));
+                }
+                for (i, slot) in gpr.iter_mut().enumerate().take(len) {
+                    let ik = PropertyKey::from_js_string(JsString::try_from_utf8(&i.to_string())?);
+                    let v = scope.get_property(&arr, &ik)?;
+                    *slot = match v {
+                        Value::Int(n) => (n as i64) as u64,
+                        Value::Float(n) if n.is_finite() => (n.trunc() as i128) as u64,
+                        Value::Bool(b) => u64::from(b),
+                        Value::BigInt(ref big) => bigint_value(big).unwrap_or(0) as u64,
+                        Value::Null | Value::Undefined => 0,
+                        _ => 0,
+                    };
                 }
             }
-            Ty::F32 | Ty::F64 => match value {
-                Value::Int(n) => Ok(Value::Float(f64::from(n))),
-                Value::Float(n) => Ok(Value::Float(n)),
-                other => Err(mismatch(scope, &other, ty, index)),
-            },
-            Ty::Bool => match value {
-                Value::Bool(b) => Ok(Value::Bool(b)),
-                Value::Int(n) => Ok(Value::Bool(n != 0)),
-                Value::Float(n) => Ok(Value::Bool(n != 0.0)),
-                other => Err(mismatch(scope, &other, ty, index)),
-            },
-            Ty::Ptr | Ty::Function => match address(scope, &value, 0)? {
-                Some(found) => Ok(Value::Float(found as f64)),
-                None => Err(mismatch(scope, &value, ty, index)),
-            },
-            Ty::Buffer => match &value {
-                Value::Object(obj) => match view_address(scope, obj)? {
+            let guard = FrameGuard::push(scope);
+            let f: unsafe extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(target) };
+            let raw = unsafe { f(gpr[0], gpr[1], gpr[2], gpr[3], gpr[4], gpr[5]) };
+            if let Some(thrown) = guard.take_thrown() {
+                return Err(thrown);
+            }
+            from_slot(Slot { u: raw }, ret_ty)
+        },
+    )?;
+
+    define(
+        driver,
+        &global,
+        "__ffi_call_with_frame",
+        2,
+        move |scope: &mut Scope<'_>| {
+            let Value::Object(fn_obj) = scope.arg(0) else {
+                return Err(super::throw(
+                    scope,
+                    "__ffi_call_with_frame: expected function",
+                ));
+            };
+            let Some(callable) = scope.as_callable(&fn_obj)? else {
+                return Err(super::throw(
+                    scope,
+                    "__ffi_call_with_frame: expected function",
+                ));
+            };
+            let args_val = scope.arg(1);
+            let mut call_args = Vec::new();
+            if let Value::Object(arr) = args_val {
+                let len = match scope.get_property(&arr, &key("length"))? {
+                    Value::Int(n) if n > 0 => n as usize,
+                    Value::Float(n) if n > 0.0 => n as usize,
+                    _ => 0,
+                };
+                for i in 0..len {
+                    let ik = PropertyKey::from_js_string(JsString::try_from_utf8(&i.to_string())?);
+                    call_args.push(scope.get_property(&arr, &ik)?);
+                }
+            }
+            let guard = FrameGuard::push(scope);
+            let res = scope.call(&callable, Value::Undefined, &call_args);
+            if let Some(thrown) = guard.take_thrown() {
+                return Err(thrown);
+            }
+            res
+        },
+    )?;
+
+    define(
+        driver,
+        &global,
+        "__ffi_check_arg",
+        3,
+        move |scope: &mut Scope<'_>| {
+            let code = number_arg(scope, 0);
+            let value = scope.arg(1);
+            let index = number_arg(scope, 2) as usize;
+            let Some(ty) = Ty::from_code(code) else {
+                return Err(super::throw(scope, "unknown FFI type"));
+            };
+            match ty {
+                Ty::Char | Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 | Ty::I32 | Ty::U32 => {
+                    let n = integer(scope, &value, ty, index)?;
+                    Ok(Value::Float(n as f64))
+                }
+                Ty::I64 | Ty::U64 | Ty::I64Fast | Ty::U64Fast => {
+                    let n = integer(scope, &value, ty, index)?;
+                    if (n as f64).abs() <= SAFE {
+                        Ok(Value::Float(n as f64))
+                    } else {
+                        Ok(Value::BigInt(JsBigInt::from(n)))
+                    }
+                }
+                Ty::F32 | Ty::F64 => match value {
+                    Value::Int(n) => Ok(Value::Float(f64::from(n))),
+                    Value::Float(n) => Ok(Value::Float(n)),
+                    other => Err(mismatch(scope, &other, ty, index)),
+                },
+                Ty::Bool => match value {
+                    Value::Bool(b) => Ok(Value::Bool(b)),
+                    Value::Int(n) => Ok(Value::Bool(n != 0)),
+                    Value::Float(n) => Ok(Value::Bool(n != 0.0)),
+                    other => Err(mismatch(scope, &other, ty, index)),
+                },
+                Ty::Ptr | Ty::Function => match address(scope, &value, 0)? {
                     Some(found) => Ok(Value::Float(found as f64)),
                     None => Err(mismatch(scope, &value, ty, index)),
                 },
-                other => Err(mismatch(scope, other, ty, index)),
-            },
-            Ty::CString => {
-                if matches!(value, Value::String(_)) {
-                    Ok(value)
-                } else {
-                    match address(scope, &value, 0)? {
+                Ty::Buffer => match &value {
+                    Value::Object(obj) => match view_address(scope, obj)? {
                         Some(found) => Ok(Value::Float(found as f64)),
                         None => Err(mismatch(scope, &value, ty, index)),
+                    },
+                    other => Err(mismatch(scope, other, ty, index)),
+                },
+                Ty::CString => {
+                    if matches!(value, Value::String(_)) {
+                        Ok(value)
+                    } else {
+                        match address(scope, &value, 0)? {
+                            Some(found) => Ok(Value::Float(found as f64)),
+                            None => Err(mismatch(scope, &value, ty, index)),
+                        }
                     }
                 }
+                Ty::Void => Ok(Value::Undefined),
             }
-            Ty::Void => Ok(Value::Undefined),
-        }
-    })?;
+        },
+    )?;
 
     {
         let state = state.clone();
         let pending = driver.host.pending.clone();
         let console = driver.host.console.clone();
-        define(driver, &global, "__ffi_callback", 4, move |scope: &mut Scope<'_>| {
-            let arg0 = scope.arg(0);
-            let function: CallableRef = FromJs::from_js(scope, arg0)
-                .map_err(|_| super::throw(scope, "JSCallback needs a function"))?;
-            let arg1 = scope.arg(1);
-            let arg_codes: Vec<f64> = FromJs::from_js(scope, arg1)?;
-            let ret_code = number_arg(scope, 2);
-            let threadsafe = matches!(scope.arg(3), Value::Bool(true));
-            let mut args = Vec::with_capacity(arg_codes.len());
-            for code in arg_codes {
-                let Some(ty) = Ty::from_code(code) else {
-                    return Err(super::throw(scope, "JSCallback: unknown argument type"));
-                };
-                if ty == Ty::Buffer {
-                    return Err(super::throw(scope, "a JSCallback cannot take a buffer argument; use ptr"));
+        define(
+            driver,
+            &global,
+            "__ffi_callback",
+            4,
+            move |scope: &mut Scope<'_>| {
+                let arg0 = scope.arg(0);
+                let function: CallableRef = FromJs::from_js(scope, arg0)
+                    .map_err(|_| super::throw(scope, "JSCallback needs a function"))?;
+                let arg1 = scope.arg(1);
+                let arg_codes: Vec<f64> = FromJs::from_js(scope, arg1)?;
+                let ret_code = number_arg(scope, 2);
+                let threadsafe = matches!(scope.arg(3), Value::Bool(true));
+                let mut args = Vec::with_capacity(arg_codes.len());
+                for code in arg_codes {
+                    let Some(ty) = Ty::from_code(code) else {
+                        return Err(super::throw(scope, "JSCallback: unknown argument type"));
+                    };
+                    if ty == Ty::Buffer {
+                        return Err(super::throw(
+                            scope,
+                            "a JSCallback cannot take a buffer argument; use ptr",
+                        ));
+                    }
+                    args.push(ty);
                 }
-                args.push(ty);
-            }
-            let Some(returns) = Ty::from_code(ret_code) else {
-                return Err(super::throw(scope, "JSCallback: unknown return type"));
-            };
-            let posted = threadsafe.then(|| {
-                let mailbox = Mailbox::new();
-                let listener = pending.attach(
-                    &mailbox,
-                    false,
-                    deliver(function.clone(), args.clone(), console.clone()),
-                );
-                (mailbox, listener, pending.clone())
-            });
-            let data = Box::into_raw(Box::new(CallbackData {
-                function,
-                args,
-                returns,
-                thread: std::thread::current().id(),
-                mailbox: posted.as_ref().map(|(m, _, _)| m.clone()),
-            }));
-            let Some((slot, pointer)) = alloc_callback_slot(data) else {
-                drop(unsafe { Box::from_raw(data) });
-                return Err(error(scope, "JSCallback: no free trampoline slots (max 64)"));
-            };
-            let mut st = state.borrow_mut();
-            let id = st.next_id();
-            st.callbacks.insert(id, Callback { slot, data, posted });
-            drop(st);
-            let pair = scope.new_array_from_values(vec![
-                Value::Float(f64::from(id)),
-                Value::Float(pointer as f64),
-            ])?;
-            Ok(Value::Object(pair))
-        })?;
+                let Some(returns) = Ty::from_code(ret_code) else {
+                    return Err(super::throw(scope, "JSCallback: unknown return type"));
+                };
+                let posted = threadsafe.then(|| {
+                    let mailbox = Mailbox::new();
+                    let listener = pending.attach(
+                        &mailbox,
+                        false,
+                        deliver(function.clone(), args.clone(), console.clone()),
+                    );
+                    (mailbox, listener, pending.clone())
+                });
+                let data = Box::into_raw(Box::new(CallbackData {
+                    function,
+                    args,
+                    returns,
+                    thread: std::thread::current().id(),
+                    mailbox: posted.as_ref().map(|(m, _, _)| m.clone()),
+                }));
+                let Some((slot, pointer)) = alloc_callback_slot(data) else {
+                    drop(unsafe { Box::from_raw(data) });
+                    return Err(error(
+                        scope,
+                        "JSCallback: no free trampoline slots (max 64)",
+                    ));
+                };
+                let mut st = state.borrow_mut();
+                let id = st.next_id();
+                st.callbacks.insert(id, Callback { slot, data, posted });
+                drop(st);
+                let pair = scope.new_array_from_values(vec![
+                    Value::Float(f64::from(id)),
+                    Value::Float(pointer as f64),
+                ])?;
+                Ok(Value::Object(pair))
+            },
+        )?;
     }
 
     {
         let state = state.clone();
-        define(driver, &global, "__ffi_callback_close", 1, move |scope: &mut Scope<'_>| {
-            let id = number_arg(scope, 0) as u32;
-            let removed = state.borrow_mut().callbacks.remove(&id);
-            drop(removed);
-            Ok(Value::Undefined)
-        })?;
+        define(
+            driver,
+            &global,
+            "__ffi_callback_close",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let id = number_arg(scope, 0) as u32;
+                let removed = state.borrow_mut().callbacks.remove(&id);
+                drop(removed);
+                Ok(Value::Undefined)
+            },
+        )?;
     }
 
     define(driver, &global, "__ffi_ptr", 1, |scope: &mut Scope<'_>| {
@@ -1315,38 +1442,57 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         };
         match found {
             Some(found) => Ok(Value::Float(found as f64)),
-            None => Err(super::throw(scope, "ptr() needs a TypedArray, an ArrayBuffer or a DataView")),
+            None => Err(super::throw(
+                scope,
+                "ptr() needs a TypedArray, an ArrayBuffer or a DataView",
+            )),
         }
     })?;
 
-    define(driver, &global, "__ffi_to_array_buffer", 5, |scope: &mut Scope<'_>| {
-        let base = pointer_arg(scope, 0, "toArrayBuffer's ptr")?;
-        let offset = offset_arg(scope, 1)?;
-        let start = base + offset;
-        let length = match length_arg(scope, 2)? {
-            Some(len) => len,
-            None => unsafe { std::ffi::CStr::from_ptr(start as *const std::ffi::c_char) }
-                .to_bytes()
-                .len(),
-        };
-        let context = {
-            let val = scope.arg(3);
-            address(scope, &val, 0)?.unwrap_or(0)
-        };
-        let function = {
-            let val = scope.arg(4);
-            match val {
-                Value::Undefined | Value::Null => 0,
-                v => match address(scope, &v, 0)? {
-                    Some(found) => found,
-                    None => return Err(super::throw(scope, "the deallocator must be a function pointer")),
-                },
-            }
-        };
-        let owner = Box::new(Deallocator { base: start, function, context });
-        let buffer = unsafe { scope.new_array_buffer_over(start as *mut u8, length, length, 0, owner) }?;
-        Ok(Value::Object(buffer))
-    })?;
+    define(
+        driver,
+        &global,
+        "__ffi_to_array_buffer",
+        5,
+        |scope: &mut Scope<'_>| {
+            let base = pointer_arg(scope, 0, "toArrayBuffer's ptr")?;
+            let offset = offset_arg(scope, 1)?;
+            let start = base + offset;
+            let length = match length_arg(scope, 2)? {
+                Some(len) => len,
+                None => unsafe { std::ffi::CStr::from_ptr(start as *const std::ffi::c_char) }
+                    .to_bytes()
+                    .len(),
+            };
+            let context = {
+                let val = scope.arg(3);
+                address(scope, &val, 0)?.unwrap_or(0)
+            };
+            let function = {
+                let val = scope.arg(4);
+                match val {
+                    Value::Undefined | Value::Null => 0,
+                    v => match address(scope, &v, 0)? {
+                        Some(found) => found,
+                        None => {
+                            return Err(super::throw(
+                                scope,
+                                "the deallocator must be a function pointer",
+                            ));
+                        }
+                    },
+                }
+            };
+            let owner = Box::new(Deallocator {
+                base: start,
+                function,
+                context,
+            });
+            let buffer =
+                unsafe { scope.new_array_buffer_over(start as *mut u8, length, length, 0, owner) }?;
+            Ok(Value::Object(buffer))
+        },
+    )?;
 
     define(driver, &global, "__ffi_read", 3, |scope: &mut Scope<'_>| {
         let code = number_arg(scope, 0);
@@ -1359,11 +1505,21 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let slot = unsafe {
             match ty {
                 Ty::I8 | Ty::U8 => Slot { u: u64::from(*at) },
-                Ty::I16 | Ty::U16 => Slot { u: u64::from((at as *const u16).read_unaligned()) },
-                Ty::I32 | Ty::U32 => Slot { u: u64::from((at as *const u32).read_unaligned()) },
-                Ty::F32 => Slot { f: (at as *const f32).read_unaligned() },
-                Ty::F64 => Slot { d: (at as *const f64).read_unaligned() },
-                _ => Slot { u: (at as *const u64).read_unaligned() },
+                Ty::I16 | Ty::U16 => Slot {
+                    u: u64::from((at as *const u16).read_unaligned()),
+                },
+                Ty::I32 | Ty::U32 => Slot {
+                    u: u64::from((at as *const u32).read_unaligned()),
+                },
+                Ty::F32 => Slot {
+                    f: (at as *const f32).read_unaligned(),
+                },
+                Ty::F64 => Slot {
+                    d: (at as *const f64).read_unaligned(),
+                },
+                _ => Slot {
+                    u: (at as *const u64).read_unaligned(),
+                },
             }
         };
         match ty {
@@ -1373,22 +1529,35 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         }
     })?;
 
-    define(driver, &global, "__ffi_strlen", 2, |scope: &mut Scope<'_>| {
-        let base = pointer_arg(scope, 0, "CString's ptr")?;
-        let offset = offset_arg(scope, 1)?;
-        let length = unsafe { std::ffi::CStr::from_ptr((base + offset) as *const std::ffi::c_char) }
-            .to_bytes()
-            .len();
-        Ok(Value::Float(length as f64))
-    })?;
+    define(
+        driver,
+        &global,
+        "__ffi_strlen",
+        2,
+        |scope: &mut Scope<'_>| {
+            let base = pointer_arg(scope, 0, "CString's ptr")?;
+            let offset = offset_arg(scope, 1)?;
+            let length =
+                unsafe { std::ffi::CStr::from_ptr((base + offset) as *const std::ffi::c_char) }
+                    .to_bytes()
+                    .len();
+            Ok(Value::Float(length as f64))
+        },
+    )?;
 
-    define(driver, &global, "__ffi_cstring", 3, |scope: &mut Scope<'_>| {
-        let base = pointer_arg(scope, 0, "CString's ptr")?;
-        let offset = offset_arg(scope, 1)?;
-        let length = length_arg(scope, 2)?;
-        let text = unsafe { c_string((base + offset) as *const u8, length) };
-        Ok(Value::String(JsString::try_from_utf8(&text)?))
-    })?;
+    define(
+        driver,
+        &global,
+        "__ffi_cstring",
+        3,
+        |scope: &mut Scope<'_>| {
+            let base = pointer_arg(scope, 0, "CString's ptr")?;
+            let offset = offset_arg(scope, 1)?;
+            let length = length_arg(scope, 2)?;
+            let text = unsafe { c_string((base + offset) as *const u8, length) };
+            Ok(Value::String(JsString::try_from_utf8(&text)?))
+        },
+    )?;
 
     driver
         .eval(&format!(
@@ -1396,9 +1565,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             super::quote(super::node_platform())
         ))
         .map_err(|e| format!("__ffi_platform: {e}"))?;
-    driver
-        .eval(PRELUDE)
-        .map_err(|e| format!("ffi.js: {e}"))?;
+    driver.eval(PRELUDE).map_err(|e| format!("ffi.js: {e}"))?;
     let module = driver
         .eval("globalThis.__ffi_module")
         .map_err(|e| format!("__ffi_module: {e}"))?;

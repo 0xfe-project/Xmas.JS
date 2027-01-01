@@ -12,8 +12,8 @@
 
 use std::io::{Cursor, Read};
 
-use tachyon::engine::api::core::{Scope, Value};
 use ruzstd::decoding::StreamingDecoder;
+use tachyon::engine::api::core::{Scope, Value};
 
 use crate::driver::Driver;
 use crate::modules::bytes;

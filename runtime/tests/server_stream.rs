@@ -8,7 +8,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{count, start, Client};
+use common::{Client, count, start};
 
 const SSE: &str = r#"
 import { serve } from 'xmas:server';
@@ -70,9 +70,16 @@ fn chunks_arrive_while_the_handler_is_still_producing_them() {
     assert!(lower.starts_with("http/1.1 200"), "{text}");
     assert!(lower.contains("content-type: text/event-stream"), "{text}");
     assert!(lower.contains("transfer-encoding: chunked"), "{text}");
-    assert!(count(&text, "data: ") >= 2, "only {} chunks: {text}", count(&text, "data: "));
+    assert!(
+        count(&text, "data: ") >= 2,
+        "only {} chunks: {text}",
+        count(&text, "data: ")
+    );
     // And the body is still open: no last-chunk marker has been written yet.
-    assert!(!text.contains("\r\n0\r\n\r\n"), "the body was finished early: {text}");
+    assert!(
+        !text.contains("\r\n0\r\n\r\n"),
+        "the body was finished early: {text}"
+    );
 }
 
 #[test]
@@ -116,14 +123,21 @@ fn a_client_that_leaves_stops_the_handler_timer() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(stats.contains("\"aborts\":1"), "the abort never fired: {stats}");
+    assert!(
+        stats.contains("\"aborts\":1"),
+        "the abort never fired: {stats}"
+    );
 
     // The interval was cleared, so the tick count stops moving.
     let stopped_at = tick_count(&stats);
     std::thread::sleep(Duration::from_millis(60));
     probe.send("GET /stats HTTP/1.1\r\nHost: t\r\n\r\n");
     let (_, later) = probe.response();
-    assert_eq!(tick_count(&later), stopped_at, "the timer kept running: {later}");
+    assert_eq!(
+        tick_count(&later),
+        stopped_at,
+        "the timer kept running: {later}"
+    );
 }
 
 /// Pull ticks out of the stats body without pulling in a json parser.

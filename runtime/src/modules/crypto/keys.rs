@@ -7,7 +7,9 @@ use der::asn1::OctetStringRef;
 use p256::elliptic_curve::Generate;
 use pem_rfc7468::LineEnding;
 use pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey, EncodeRsaPrivateKey, EncodeRsaPublicKey};
-use pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, PrivateKeyInfoRef};
+use pkcs8::{
+    DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey, PrivateKeyInfoRef,
+};
 use rsa::traits::PublicKeyParts;
 use spki::SubjectPublicKeyInfoRef;
 
@@ -144,10 +146,7 @@ impl StoredKey {
             (Self::Secret(a), Self::Secret(b)) => {
                 a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
             }
-            (a, b) if a.kind() == "public" => match (
-                a.export_der("spki"),
-                b.export_der("spki"),
-            ) {
+            (a, b) if a.kind() == "public" => match (a.export_der("spki"), b.export_der("spki")) {
                 (Ok(left), Ok(right)) => left == right,
                 _ => false,
             },
@@ -334,8 +333,8 @@ fn parse_sec1_der(der: &[u8]) -> Result<StoredKey, String> {
 }
 
 fn parse_pkcs8_der(der: &[u8]) -> Result<StoredKey, String> {
-    let info = PrivateKeyInfoRef::try_from(der)
-        .map_err(|e| format!("invalid PKCS#8 private key: {e}"))?;
+    let info =
+        PrivateKeyInfoRef::try_from(der).map_err(|e| format!("invalid PKCS#8 private key: {e}"))?;
     match info.algorithm.oid {
         OID_RSA => rsa::PrivateKey::from_pkcs8_der(der)
             .map(StoredKey::RsaPrivate)
@@ -364,9 +363,9 @@ fn parse_pkcs8_der(der: &[u8]) -> Result<StoredKey, String> {
                 .as_bytes()
                 .try_into()
                 .map_err(|_| "invalid Ed25519 private key length".to_string())?;
-            Ok(StoredKey::Ed25519Private(ed25519_dalek::SigningKey::from_bytes(
-                &raw,
-            )))
+            Ok(StoredKey::Ed25519Private(
+                ed25519_dalek::SigningKey::from_bytes(&raw),
+            ))
         }
         OID_X25519 => {
             let octets = <&OctetStringRef>::from_der(info.private_key.as_bytes())
@@ -520,6 +519,8 @@ pub(crate) fn generate_keypair(
                 StoredKey::X25519Private(private),
             ))
         }
-        other => Err(format!("unsupported key type for generateKeyPairSync: '{other}'")),
+        other => Err(format!(
+            "unsupported key type for generateKeyPairSync: '{other}'"
+        )),
     }
 }

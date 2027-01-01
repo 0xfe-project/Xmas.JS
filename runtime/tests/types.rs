@@ -14,9 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use libxmasrt::testkit::{Harness, text_of};
 use tsrs_ast::{Kind as K, ModifierFlags, Node, SourceFileParseOptions};
 use tsrs_core::{P, ScriptKind};
-use libxmasrt::testkit::{Harness, text_of};
 
 /// The ECMAScript globals: TypeScript's own `lib.esnext` declares them, so types/ does not.
 /// Temporal and Intl are among them -- lib.esnext.temporal and lib.esnext.intl describe them.
@@ -305,8 +305,7 @@ fn parse_types() -> Types {
         for &statement in parsed.statements().nodes() {
             if statement.kind() == K::ModuleDeclaration {
                 let m = statement.as_module_declaration();
-                if m.keyword() == K::GlobalKeyword || m.name().text() == "global"
-                {
+                if m.keyword() == K::GlobalKeyword || m.name().text() == "global" {
                     if let Some(body) = m.body().filter(|b| b.kind() == K::ModuleBlock) {
                         for &inner in body.as_module_block().statements.nodes() {
                             declaration_values(inner, &mut file_globals);

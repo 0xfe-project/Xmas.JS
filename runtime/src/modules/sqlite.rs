@@ -22,8 +22,8 @@ use rusqlite::{
     Connection, OpenFlags, params_from_iter,
     types::{Value as Sql, ValueRef},
 };
-use tachyon::engine::api::core::{JsString, RuntimeError, Scope, Value};
 use serde_json::{Map, Number, Value as Json};
+use tachyon::engine::api::core::{JsString, RuntimeError, Scope, Value};
 
 use crate::driver::Driver;
 
@@ -58,7 +58,9 @@ fn bind_value(value: &Json) -> Result<Sql, String> {
             } else if let Some(Json::String(data)) = object.get("$b") {
                 Sql::Blob(STANDARD.decode(data).map_err(|error| error.to_string())?)
             } else {
-                return Err("a parameter must be a number, string, bigint, boolean, null or bytes".into());
+                return Err(
+                    "a parameter must be a number, string, bigint, boolean, null or bytes".into(),
+                );
             }
         }
         Json::Array(_) => return Err("a parameter cannot be an array".into()),
@@ -141,17 +143,25 @@ fn run_node(
                 } else if let Some(&idx) = bare_names.get(key.as_str()) {
                     bound[idx - 1] = bind_value(val)?;
                 } else if !opts.allow_unknown {
-                    return Err(format!("ERR_INVALID_STATE: Unknown named parameter '{key}'"));
+                    return Err(format!(
+                        "ERR_INVALID_STATE: Unknown named parameter '{key}'"
+                    ));
                 }
             } else if !opts.allow_unknown {
-                return Err(format!("ERR_INVALID_STATE: Unknown named parameter '{key}'"));
+                return Err(format!(
+                    "ERR_INVALID_STATE: Unknown named parameter '{key}'"
+                ));
             }
         }
     }
     for (slot, val) in positional_slots.iter().zip(positional.iter()) {
         bound[*slot - 1] = bind_value(val)?;
     }
-    let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let columns: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut rows = Vec::new();
     if columns.is_empty() {
         stmt.execute(params_from_iter(bound))
@@ -185,7 +195,10 @@ fn run_node(
     answer.insert("changes".into(), changes);
     answer.insert(
         "lastInsertRowid".into(),
-        out_value(ValueRef::Integer(conn.last_insert_rowid()), opts.read_bigints),
+        out_value(
+            ValueRef::Integer(conn.last_insert_rowid()),
+            opts.read_bigints,
+        ),
     );
     Ok(Json::Object(answer))
 }
@@ -212,7 +225,11 @@ fn run(conn: &Connection, sql: &str, params: &Json) -> Result<Json, String> {
         }
         _ => Vec::new(),
     };
-    let columns: Vec<String> = stmt.column_names().into_iter().map(str::to_string).collect();
+    let columns: Vec<String> = stmt
+        .column_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
     let mut rows = Vec::new();
     if columns.is_empty() {
         stmt.execute(params_from_iter(bound))
@@ -313,30 +330,30 @@ fn sqlite_message(error: &rusqlite::Error) -> String {
             _ => None,
         };
         let code = extended.unwrap_or(match e.code {
-            ErrorCode::InternalMalfunction               => "SQLITE_INTERNAL",
-            ErrorCode::PermissionDenied                  => "SQLITE_PERM",
-            ErrorCode::OperationAborted                  => "SQLITE_ABORT",
-            ErrorCode::DatabaseBusy                      => "SQLITE_BUSY",
-            ErrorCode::DatabaseLocked                    => "SQLITE_LOCKED",
-            ErrorCode::OutOfMemory                       => "SQLITE_NOMEM",
-            ErrorCode::ReadOnly                          => "SQLITE_READONLY",
-            ErrorCode::OperationInterrupted              => "SQLITE_INTERRUPT",
-            ErrorCode::SystemIoFailure                   => "SQLITE_IOERR",
-            ErrorCode::DatabaseCorrupt                   => "SQLITE_CORRUPT",
-            ErrorCode::NotFound                          => "SQLITE_NOTFOUND",
-            ErrorCode::DiskFull                          => "SQLITE_FULL",
-            ErrorCode::CannotOpen                        => "SQLITE_CANTOPEN",
-            ErrorCode::FileLockingProtocolFailed         => "SQLITE_PROTOCOL",
-            ErrorCode::SchemaChanged                     => "SQLITE_SCHEMA",
-            ErrorCode::TooBig                            => "SQLITE_TOOBIG",
-            ErrorCode::ConstraintViolation               => "SQLITE_CONSTRAINT",
-            ErrorCode::TypeMismatch                      => "SQLITE_MISMATCH",
-            ErrorCode::ApiMisuse                         => "SQLITE_MISUSE",
-            ErrorCode::NoLargeFileSupport                => "SQLITE_NOLFS",
-            ErrorCode::AuthorizationForStatementDenied   => "SQLITE_AUTH",
-            ErrorCode::ParameterOutOfRange               => "SQLITE_RANGE",
-            ErrorCode::NotADatabase                      => "SQLITE_NOTADB",
-            _                                            => "SQLITE_ERROR",
+            ErrorCode::InternalMalfunction => "SQLITE_INTERNAL",
+            ErrorCode::PermissionDenied => "SQLITE_PERM",
+            ErrorCode::OperationAborted => "SQLITE_ABORT",
+            ErrorCode::DatabaseBusy => "SQLITE_BUSY",
+            ErrorCode::DatabaseLocked => "SQLITE_LOCKED",
+            ErrorCode::OutOfMemory => "SQLITE_NOMEM",
+            ErrorCode::ReadOnly => "SQLITE_READONLY",
+            ErrorCode::OperationInterrupted => "SQLITE_INTERRUPT",
+            ErrorCode::SystemIoFailure => "SQLITE_IOERR",
+            ErrorCode::DatabaseCorrupt => "SQLITE_CORRUPT",
+            ErrorCode::NotFound => "SQLITE_NOTFOUND",
+            ErrorCode::DiskFull => "SQLITE_FULL",
+            ErrorCode::CannotOpen => "SQLITE_CANTOPEN",
+            ErrorCode::FileLockingProtocolFailed => "SQLITE_PROTOCOL",
+            ErrorCode::SchemaChanged => "SQLITE_SCHEMA",
+            ErrorCode::TooBig => "SQLITE_TOOBIG",
+            ErrorCode::ConstraintViolation => "SQLITE_CONSTRAINT",
+            ErrorCode::TypeMismatch => "SQLITE_MISMATCH",
+            ErrorCode::ApiMisuse => "SQLITE_MISUSE",
+            ErrorCode::NoLargeFileSupport => "SQLITE_NOLFS",
+            ErrorCode::AuthorizationForStatementDenied => "SQLITE_AUTH",
+            ErrorCode::ParameterOutOfRange => "SQLITE_RANGE",
+            ErrorCode::NotADatabase => "SQLITE_NOTADB",
+            _ => "SQLITE_ERROR",
         });
         let detail = msg.as_deref().unwrap_or("unknown error");
         format!("{code}: {detail}")
@@ -480,8 +497,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     };
                     match conn.prepare(&sql) {
                         Ok(stmt) => {
-                            let names: Vec<String> =
-                                stmt.column_names().into_iter().map(str::to_string).collect();
+                            let names: Vec<String> = stmt
+                                .column_names()
+                                .into_iter()
+                                .map(str::to_string)
+                                .collect();
                             text(&Json::from(names).to_string())
                         }
                         Err(error) => Err(super::throw(scope, &sqlite_message(&error))),
@@ -507,7 +527,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       flags: f64| {
                     let table = table.borrow();
                     let Some(conn) = table.1.get(&(id as u32)) else {
-                        return Err(super::throw(scope, "ERR_INVALID_STATE: database is not open"));
+                        return Err(super::throw(
+                            scope,
+                            "ERR_INVALID_STATE: database is not open",
+                        ));
                     };
                     let named_val: Json = if named_json.is_empty() {
                         Json::Null
@@ -544,7 +567,13 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .context()
         .eval("globalThis.__sqlite_module")
         .map_err(|error| format!("__sqlite_module: {error}"))?;
-    let names = ["Database", "Statement", "SQLiteError", "constants", "default"];
+    let names = [
+        "Database",
+        "Statement",
+        "SQLiteError",
+        "constants",
+        "default",
+    ];
     let exports = super::collect(driver, &module, &names)?;
     super::define_name(driver, "xmas:sqlite", exports)?;
 

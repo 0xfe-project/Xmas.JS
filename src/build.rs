@@ -14,16 +14,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Instant;
 
-use anyhow::{Context, bail};
+use anyhow::{bail, Context};
 use codegen_core::OptimizationLevel;
-use libxmasrt::pack::{MAGIC as PACK_MAGIC, PackFile, make_payload_fast};
+use libxmasrt::pack::{make_payload_fast, PackFile, MAGIC as PACK_MAGIC};
 use tachyon_aot::{
-    ModuleGraph, ModuleInput, NativeBuildConfig, ParseGoal, compile_modules_to_image,
-    compile_source_to_image, compile_source_to_native, image::pack_standalone_executable,
+    compile_modules_to_image, compile_source_to_image, compile_source_to_native,
+    image::pack_standalone_executable, ModuleGraph, ModuleInput, NativeBuildConfig, ParseGoal,
 };
 
 use crate::cache::BuildCache;
-use crate::graph::{ResolvedTarget, ScannedGraph, build_module_graph, source_kind_for};
+use crate::graph::{build_module_graph, source_kind_for, ResolvedTarget, ScannedGraph};
 use crate::resolver::CachedResolver;
 
 #[derive(clap::Args)]
@@ -107,10 +107,7 @@ pub fn run(args: BuildArgs) -> anyhow::Result<()> {
     let mut output_exe = match args.output {
         Some(p) => p,
         None => {
-            let stem = entry
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("app");
+            let stem = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("app");
             PathBuf::from(stem)
         }
     };
@@ -198,9 +195,7 @@ pub fn run(args: BuildArgs) -> anyhow::Result<()> {
     let resolver = CachedResolver::new();
     let cache_dir = BuildCache::default_dir_for(entry);
     let cache = if args.no_cache {
-        BuildCache::open(
-            std::env::temp_dir().join(format!("xmas-nocache-{}", std::process::id())),
-        )
+        BuildCache::open(std::env::temp_dir().join(format!("xmas-nocache-{}", std::process::id())))
     } else {
         BuildCache::open(cache_dir)
     };
@@ -210,8 +205,8 @@ pub fn run(args: BuildArgs) -> anyhow::Result<()> {
     let static_closure = collect_static_closure(&scanned);
     let has_custom_jsx = has_custom_tsconfig_jsx(&scanned, &static_closure, &resolver);
     let static_pure_esm = !has_custom_jsx && is_closure_pure_static_esm(&scanned, &static_closure);
-    let has_dynamic_chunks = scanned.modules.len() > static_closure.len()
-        || !scanned.dynamic_resolutions.is_empty();
+    let has_dynamic_chunks =
+        scanned.modules.len() > static_closure.len() || !scanned.dynamic_resolutions.is_empty();
 
     // Skip direct multi-module AOT when any static module is a large bundled npm dist file (> 64KB)
     // so we avoid unnecessary NJVM lowering work on large third-party libraries.
@@ -268,16 +263,35 @@ pub fn run(args: BuildArgs) -> anyhow::Result<()> {
             } else {
                 "multi-aot"
             };
-            (vfs_payload, image_bytes, compiled_funcs, fallback_funcs, label)
+            (
+                vfs_payload,
+                image_bytes,
+                compiled_funcs,
+                fallback_funcs,
+                label,
+            )
         } else {
-        // Hybrid module graph (CJS/ESM interop, node_modules, export *, namespace imports,
-        // JSON/Wasm, or automatic tsconfig JSX): pack real module files into companion XMASPK3
-        // VFS (zero JS text-level Scope Hoisting) and boot via an AOT-compiled Tachyon Image v1.
-        let vfs_payload = build_companion_vfs(&scanned, &resolver)?;
-        let launcher_key = format!("launcher-O{}", args.opt_level);
-        let (image_bytes, compiled_funcs, fallback_funcs) = if !args.no_cache {
-            if let Some(cached_img) = cache.get_image(&launcher_key) {
-                (cached_img, 1usize, 0usize)
+            // Hybrid module graph (CJS/ESM interop, node_modules, export *, namespace imports,
+            // JSON/Wasm, or automatic tsconfig JSX): pack real module files into companion XMASPK3
+            // VFS (zero JS text-level Scope Hoisting) and boot via an AOT-compiled Tachyon Image v1.
+            let vfs_payload = build_companion_vfs(&scanned, &resolver)?;
+            let launcher_key = format!("launcher-O{}", args.opt_level);
+            let (image_bytes, compiled_funcs, fallback_funcs) = if !args.no_cache {
+                if let Some(cached_img) = cache.get_image(&launcher_key) {
+                    (cached_img, 1usize, 0usize)
+                } else {
+                    let (img, out) = compile_source_to_image(
+                        "__xmas_launcher__.mjs",
+                        "import '__xmas_entry__';\n",
+                        tachyon_aot::SourceKind::JavaScript,
+                        ParseGoal::Module,
+                        opt_level,
+                        0,
+                    )
+                    .map_err(|e| anyhow::anyhow!("AOT launcher compilation failed: {e}"))?;
+                    let _ = cache.put_image(&launcher_key, &img);
+                    (img, out.compiled_functions, out.fallback_functions)
+                }
             } else {
                 let (img, out) = compile_source_to_image(
                     "__xmas_launcher__.mjs",
@@ -288,35 +302,27 @@ pub fn run(args: BuildArgs) -> anyhow::Result<()> {
                     0,
                 )
                 .map_err(|e| anyhow::anyhow!("AOT launcher compilation failed: {e}"))?;
-                let _ = cache.put_image(&launcher_key, &img);
                 (img, out.compiled_functions, out.fallback_functions)
-            }
-        } else {
-            let (img, out) = compile_source_to_image(
-                "__xmas_launcher__.mjs",
-                "import '__xmas_entry__';\n",
-                tachyon_aot::SourceKind::JavaScript,
-                ParseGoal::Module,
-                opt_level,
-                0,
+            };
+            (
+                Some(vfs_payload),
+                image_bytes,
+                compiled_funcs,
+                fallback_funcs,
+                "aot-vfs",
             )
-            .map_err(|e| anyhow::anyhow!("AOT launcher compilation failed: {e}"))?;
-            (img, out.compiled_functions, out.fallback_functions)
         };
-        (
-            Some(vfs_payload),
-            image_bytes,
-            compiled_funcs,
-            fallback_funcs,
-            "aot-vfs",
-        )
-    };
 
     if !args.no_cache {
         let _ = cache.save();
     }
 
-    write_packed_exe(&stub_path, vfs_payload.as_deref(), &image_bytes, &output_exe)?;
+    write_packed_exe(
+        &stub_path,
+        vfs_payload.as_deref(),
+        &image_bytes,
+        &output_exe,
+    )?;
 
     println!(
         "built {} ({mode_label}, modules={}, cache={}/{}, image={} B, vfs={} B, {} compiled, {} fallback, {:.1}ms)",
@@ -400,10 +406,7 @@ fn has_custom_tsconfig_jsx(
     false
 }
 
-fn build_tachyon_module_graph(
-    scanned: &ScannedGraph,
-    closure: &HashSet<String>,
-) -> ModuleGraph {
+fn build_tachyon_module_graph(scanned: &ScannedGraph, closure: &HashSet<String>) -> ModuleGraph {
     let mut modules = HashMap::with_capacity(closure.len());
     for id in closure {
         if let Some(m) = scanned.modules.get(id) {
@@ -491,7 +494,8 @@ fn build_companion_vfs(
     };
 
     let mut id_to_rel: HashMap<String, String> = HashMap::with_capacity(scanned.modules.len());
-    let mut pack_files: Vec<PackFile> = Vec::with_capacity(scanned.modules.len() + extra_files.len() + 1);
+    let mut pack_files: Vec<PackFile> =
+        Vec::with_capacity(scanned.modules.len() + extra_files.len() + 1);
     let mut packed_names: HashSet<String> = HashSet::new();
 
     for m in scanned.modules.values() {
@@ -535,7 +539,8 @@ fn build_companion_vfs(
         .chain(scanned.dynamic_resolutions.iter())
     {
         if let ResolvedTarget::Local(target_id) = tgt {
-            if let (Some(imp_rel), Some(tgt_rel)) = (id_to_rel.get(imp_id), id_to_rel.get(target_id))
+            if let (Some(imp_rel), Some(tgt_rel)) =
+                (id_to_rel.get(imp_id), id_to_rel.get(target_id))
             {
                 aliases
                     .entry(imp_rel.clone())
@@ -551,7 +556,9 @@ fn build_companion_vfs(
                 if imp_id == &scanned.entry_id {
                     dynamic_chunks.insert(spec.clone(), tgt_rel.clone());
                 } else {
-                    dynamic_chunks.entry(spec.clone()).or_insert_with(|| tgt_rel.clone());
+                    dynamic_chunks
+                        .entry(spec.clone())
+                        .or_insert_with(|| tgt_rel.clone());
                 }
             }
         }
@@ -562,8 +569,8 @@ fn build_companion_vfs(
         "aliases": aliases,
         "dynamic_chunks": dynamic_chunks,
     });
-    let manifest_bytes = serde_json::to_vec(&manifest)
-        .context("failed to serialize .xmas-aot-manifest.json")?;
+    let manifest_bytes =
+        serde_json::to_vec(&manifest).context("failed to serialize .xmas-aot-manifest.json")?;
     pack_files.push(PackFile {
         name: ".xmas-aot-manifest.json".to_owned(),
         data: manifest_bytes,
@@ -583,11 +590,7 @@ fn common_ancestor(paths: &[PathBuf]) -> PathBuf {
     let Some(first) = paths.first() else {
         return PathBuf::from(".");
     };
-    let mut prefix: Vec<Component<'_>> = first
-        .parent()
-        .unwrap_or(first)
-        .components()
-        .collect();
+    let mut prefix: Vec<Component<'_>> = first.parent().unwrap_or(first).components().collect();
     for p in paths.iter().skip(1) {
         let comps: Vec<Component<'_>> = p.parent().unwrap_or(p).components().collect();
         let mut common = 0;

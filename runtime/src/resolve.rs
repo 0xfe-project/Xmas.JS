@@ -161,9 +161,14 @@ fn resolve_as(referrer: &str, specifier: &str, mode: Mode) -> Result<String, Str
     // Not installed: a package of the workspace the importer lives in is found where it is.
     if let Some(root) = workspace_package(&directory(referrer), package) {
         if subpath.is_empty() {
-            let from_exports = exports_target(&root, subpath, mode).and_then(|t| probe(&root.join(t), mode));
+            let from_exports =
+                exports_target(&root, subpath, mode).and_then(|t| probe(&root.join(t), mode));
             let from_entry = || package_entry(&root, mode).and_then(|t| probe(&root.join(t), mode));
-            if let Some(found) = from_exports.or_else(from_entry).or_else(|| index(&root)).or_else(|| probe(&root.join("src/index"), mode)) {
+            if let Some(found) = from_exports
+                .or_else(from_entry)
+                .or_else(|| index(&root))
+                .or_else(|| probe(&root.join("src/index"), mode))
+            {
                 return Ok(found);
             }
         } else if let Some(found) = exports_target(&root, subpath, mode)
@@ -191,21 +196,30 @@ fn workspace_package(start: &Path, name: &str) -> Option<PathBuf> {
         {
             let list = match json.get("workspaces") {
                 Some(serde_json::Value::Array(list)) => Some(list.clone()),
-                Some(serde_json::Value::Object(o)) => o.get("packages").and_then(|p| p.as_array()).cloned(),
+                Some(serde_json::Value::Object(o)) => {
+                    o.get("packages").and_then(|p| p.as_array()).cloned()
+                }
                 _ => None,
             };
             if let Some(list) = list {
                 for pattern in list.iter().filter_map(|p| p.as_str()) {
                     let pattern = pattern.trim_start_matches("./").trim_end_matches('/');
-                    let candidates: Vec<PathBuf> = match pattern.strip_suffix("/**").or_else(|| pattern.strip_suffix("/*")) {
-                        Some(parent) => crate::vfs::fs_read_dir_paths(dir.join(parent))
-                            .unwrap_or_default(),
+                    let candidates: Vec<PathBuf> = match pattern
+                        .strip_suffix("/**")
+                        .or_else(|| pattern.strip_suffix("/*"))
+                    {
+                        Some(parent) => {
+                            crate::vfs::fs_read_dir_paths(dir.join(parent)).unwrap_or_default()
+                        }
                         None => vec![dir.join(pattern)],
                     };
                     for candidate in candidates {
-                        let named = crate::vfs::fs_read_to_string(candidate.join("package.json")).ok()
+                        let named = crate::vfs::fs_read_to_string(candidate.join("package.json"))
+                            .ok()
                             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-                            .and_then(|j| j.get("name").and_then(|n| n.as_str()).map(|n| n == name));
+                            .and_then(|j| {
+                                j.get("name").and_then(|n| n.as_str()).map(|n| n == name)
+                            });
                         if named == Some(true) {
                             return Some(candidate);
                         }
@@ -532,9 +546,13 @@ fn exports_target(root: &Path, subpath: &str, mode: Mode) -> Option<PathBuf> {
         format!("./{subpath}")
     };
     let (target, wildcard) = match exports {
-        serde_json::Value::String(_) | serde_json::Value::Array(_) if subpath.is_empty() => (exports, None),
+        serde_json::Value::String(_) | serde_json::Value::Array(_) if subpath.is_empty() => {
+            (exports, None)
+        }
         // Conditions with no subpath keys at all are the shorthand for ".".
-        serde_json::Value::Object(map) if subpath.is_empty() && !map.keys().any(|k| k.starts_with('.')) => {
+        serde_json::Value::Object(map)
+            if subpath.is_empty() && !map.keys().any(|k| k.starts_with('.')) =>
+        {
             (exports, None)
         }
         serde_json::Value::Object(map) => match_key(map, &key)?,
@@ -574,12 +592,17 @@ fn package_imports(referrer: &str, specifier: &str, mode: Mode) -> Result<String
         current = dir.parent().map(Path::to_path_buf);
     };
     let manifest_path = root.join("package.json");
-    let manifest = manifest(&root)
-        .ok_or_else(|| format!("cannot read {} (imported from {referrer})", manifest_path.display()))?;
+    let manifest = manifest(&root).ok_or_else(|| {
+        format!(
+            "cannot read {} (imported from {referrer})",
+            manifest_path.display()
+        )
+    })?;
     let Some(serde_json::Value::Object(imports)) = manifest.get("imports") else {
         return Err(not_defined(Some(&manifest_path)));
     };
-    let (target, wildcard) = match_key(imports, specifier).ok_or_else(|| not_defined(Some(&manifest_path)))?;
+    let (target, wildcard) =
+        match_key(imports, specifier).ok_or_else(|| not_defined(Some(&manifest_path)))?;
     match package_target(target, wildcard.as_deref(), mode, true) {
         Some(Target::Inside(relative)) => probe(&root.join(&relative), mode).ok_or_else(|| {
             format!(
@@ -592,7 +615,10 @@ fn package_imports(referrer: &str, specifier: &str, mode: Mode) -> Result<String
             // Resolved as the package itself would import it.
             let from = manifest_path.to_string_lossy().replace('\\', "/");
             resolve_as(&from, &name, mode).map_err(|reason| {
-                format!("'{specifier}' maps to '{name}' in {}: {reason}", manifest_path.display())
+                format!(
+                    "'{specifier}' maps to '{name}' in {}: {reason}",
+                    manifest_path.display()
+                )
             })
         }
         None => Err(not_defined(Some(&manifest_path))),
@@ -652,10 +678,7 @@ mod tests {
             "https://a/y.js"
         );
         // A scheme of its own wins over the base.
-        assert_eq!(
-            resolve(base, "https://b/z.js").unwrap(),
-            "https://b/z.js"
-        );
+        assert_eq!(resolve(base, "https://b/z.js").unwrap(), "https://b/z.js");
     }
 
     #[test]
@@ -685,9 +708,15 @@ mod tests {
         });
         let map = map.as_object().unwrap();
         let (value, star) = match_key(map, "#a/b/x").unwrap();
-        assert_eq!((value.as_str().unwrap(), star.as_deref()), ("./long/*.js", Some("x")));
+        assert_eq!(
+            (value.as_str().unwrap(), star.as_deref()),
+            ("./long/*.js", Some("x"))
+        );
         let (value, star) = match_key(map, "#a/z").unwrap();
-        assert_eq!((value.as_str().unwrap(), star.as_deref()), ("./short/*.js", Some("z")));
+        assert_eq!(
+            (value.as_str().unwrap(), star.as_deref()),
+            ("./short/*.js", Some("z"))
+        );
         let (value, star) = match_key(map, "#a/b/c").unwrap();
         assert_eq!((value.as_str().unwrap(), star), ("./exact.js", None));
         // The star stands for at least one character.
@@ -699,7 +728,9 @@ mod tests {
         let target = serde_json::json!("./../x.js");
         assert!(package_target(&target, None, Mode::Import, true).is_none());
         let target = serde_json::json!(["https://x/y.js", "./ok.js"]);
-        assert!(matches!(package_target(&target, None, Mode::Import, true), Some(Target::Inside(p)) if p == Path::new("ok.js")));
+        assert!(
+            matches!(package_target(&target, None, Mode::Import, true), Some(Target::Inside(p)) if p == Path::new("ok.js"))
+        );
     }
 
     #[test]

@@ -6,10 +6,10 @@ use compact_str::CompactString;
 use serde_json::Value;
 
 use super::install;
+use crate::package::Options;
 use crate::package::npm::fetch_package;
 use crate::package::progress::PROGRESS_BAR;
 use crate::package::util::{read_package_or_default, save_package};
-use crate::package::Options;
 
 /// Execute the add command.
 ///
@@ -34,17 +34,17 @@ pub fn cmd_add(names: &[CompactString], dev: bool, pin: bool, options: &Options)
 /// `left-pad` for whatever `latest` points at. The version is the part after the last `@`, so a
 /// scope's leading `@` is never mistaken for one.
 fn split_specifier(raw: &str) -> (&str, Option<&str>) {
-  match raw.rfind('@') {
-    // A leading @ belongs to a scope, and nothing follows it in a bare name.
-    Some(i) if i > 0 => (&raw[..i], Some(&raw[i + 1..])),
-    _ => (raw, None),
-  }
+    match raw.rfind('@') {
+        // A leading @ belongs to a scope, and nothing follows it in a bare name.
+        Some(i) if i > 0 => (&raw[..i], Some(&raw[i + 1..])),
+        _ => (raw, None),
+    }
 }
 
 /// Parse a version as package.json states it, so `add` accepts what `install` accepts.
 fn parse_version(version: &str) -> Result<crate::package::util::VersionSpecifier> {
-  serde_json::from_value(Value::String(version.to_string()))
-    .map_err(|e| color_eyre::eyre::eyre!("Invalid version {}: {e}", version))
+    serde_json::from_value(Value::String(version.to_string()))
+        .map_err(|e| color_eyre::eyre::eyre!("Invalid version {}: {e}", version))
 }
 
 /// Add packages to package.json.

@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use libxmasrt::driver::Driver;
 use libxmasrt::entry;
-use libxmasrt::host::server::Server;
 use libxmasrt::host::Host;
+use libxmasrt::host::server::Server;
 use libxmasrt::modules;
 
 /// Boot a realm the way the cli will: build it on the worker thread, install the modules, and run
@@ -95,7 +95,9 @@ impl Client {
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 #[test]
@@ -145,9 +147,7 @@ fn the_request_body_and_headers_reach_the_handler() {
         "#,
     );
     let mut client = Client::to(&server);
-    client.send(
-        "POST /echo HTTP/1.1\r\nHost: t\r\nX-Test: 42\r\nContent-Length: 5\r\n\r\nhello",
-    );
+    client.send("POST /echo HTTP/1.1\r\nHost: t\r\nX-Test: 42\r\nContent-Length: 5\r\n\r\nhello");
     let (_, body) = client.response();
     assert_eq!(body, "POST 42 [hello]");
 }

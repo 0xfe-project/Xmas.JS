@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{start_file, tree, Client};
+use common::{Client, start_file, tree};
 
 fn answered(files: &[(&str, &str)]) -> String {
     let dir = tree(files);
@@ -80,9 +80,13 @@ fn a_failure_is_not_cached() {
 fn a_data_url_is_not_written_to_the_cache() {
     // A data URL has no network and no identity worth caching: whatever the working directory is,
     // the call leaves no file behind.
-    let before = std::fs::read_dir(".xmas/remote").map(|d| d.count()).unwrap_or(0);
+    let before = std::fs::read_dir(".xmas/remote")
+        .map(|d| d.count())
+        .unwrap_or(0);
     libxmasrt::remote::body("data:text/javascript,export const y = 2").unwrap();
-    let after = std::fs::read_dir(".xmas/remote").map(|d| d.count()).unwrap_or(0);
+    let after = std::fs::read_dir(".xmas/remote")
+        .map(|d| d.count())
+        .unwrap_or(0);
     assert_eq!(before, after);
 }
 
@@ -90,12 +94,8 @@ fn a_data_url_is_not_written_to_the_cache() {
 fn import_meta_of_a_remote_module_is_its_url() {
     // A remote module has no path on disk. Its URL is the identity the program wrote and the one
     // its own relative imports join against, so import.meta answers from that.
-    let lib = "data:text/javascript,export const url = import.meta.url;" .to_string();
-    let entry = format!(
-        "import {{ url }} from '{}';\n{}",
-        lib,
-        app("url")
-    );
+    let lib = "data:text/javascript,export const url = import.meta.url;".to_string();
+    let entry = format!("import {{ url }} from '{}';\n{}", lib, app("url"));
     let body = answered(&[("app.ts", &entry)]);
     assert!(body.starts_with("data:text/javascript"), "{body}");
 }

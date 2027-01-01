@@ -22,13 +22,14 @@ use tachyon::engine::api::core::{
     Js, JsString, NativeErrorKind, ObjectRef, PropertyKey, RuntimeError, Scope, Value,
 };
 use temporal_rs::options::{
-    DifferenceSettings, Disambiguation, OffsetDisambiguation, Overflow, RoundingIncrement,
-    DisplayCalendar, DisplayOffset, DisplayTimeZone, RoundingMode, RoundingOptions, ToStringRoundingOptions, Unit,
+    DifferenceSettings, Disambiguation, DisplayCalendar, DisplayOffset, DisplayTimeZone,
+    OffsetDisambiguation, Overflow, RoundingIncrement, RoundingMode, RoundingOptions,
+    ToStringRoundingOptions, Unit,
 };
 use temporal_rs::partial::PartialDuration;
 use temporal_rs::{
-    Calendar, Duration, Instant, PlainDate, PlainDateTime, PlainMonthDay, PlainTime, PlainYearMonth,
-    TimeZone, ZonedDateTime,
+    Calendar, Duration, Instant, PlainDate, PlainDateTime, PlainMonthDay, PlainTime,
+    PlainYearMonth, TimeZone, ZonedDateTime,
 };
 
 use crate::driver::Driver;
@@ -178,7 +179,10 @@ fn as_time_zone(scope: &mut Scope<'_>, id: &str) -> Result<TimeZone, RuntimeErro
     TimeZone::try_from_str(id).map_err(|_| range(scope, &format!("unknown time zone: {id}")))
 }
 
-fn overflow(scope: &mut Scope<'_>, object: Option<&ObjectRef>) -> Result<Option<Overflow>, RuntimeError> {
+fn overflow(
+    scope: &mut Scope<'_>,
+    object: Option<&ObjectRef>,
+) -> Result<Option<Overflow>, RuntimeError> {
     let Some(object) = object else {
         return Ok(None);
     };
@@ -296,7 +300,10 @@ fn to_string_options(
     if let Some(object) = object {
         if let Some(digits) = field_number(scope, object, "fractionalSecondDigits")? {
             if !(0.0..=9.0).contains(&digits) {
-                return Err(range(scope, "fractionalSecondDigits must be between 0 and 9"));
+                return Err(range(
+                    scope,
+                    "fractionalSecondDigits must be between 0 and 9",
+                ));
             }
             options.precision = temporal_rs::parsers::Precision::Digit(digits as u8);
         }
@@ -309,10 +316,7 @@ fn to_string_options(
 }
 
 /// A Duration argument: a Temporal.Duration, a string, or an object of fields.
-fn duration_of(
-    scope: &mut Scope<'_>,
-    value: &Value,
-) -> Result<Duration, RuntimeError> {
+fn duration_of(scope: &mut Scope<'_>, value: &Value) -> Result<Duration, RuntimeError> {
     if let Some(slot) = host(scope, value)? {
         if let Slot::Duration(duration) = &*slot {
             return Ok(*duration);
@@ -356,11 +360,7 @@ fn host(scope: &mut Scope<'_>, value: &Value) -> Result<Option<Rc<Slot>>, Runtim
     scope.host_data::<Slot>(&object)
 }
 
-fn wrap(
-    scope: &mut Scope<'_>,
-    prototypes: &Prototypes,
-    slot: Slot,
-) -> Result<Value, RuntimeError> {
+fn wrap(scope: &mut Scope<'_>, prototypes: &Prototypes, slot: Slot) -> Result<Value, RuntimeError> {
     let prototype = prototypes.borrow().get(slot.kind()).cloned();
     let Some(prototype) = prototype else {
         return Err(fail(
@@ -373,11 +373,7 @@ fn wrap(
     Ok(Value::Object(object))
 }
 
-fn want(
-    scope: &mut Scope<'_>,
-    value: &Value,
-    name: &str,
-) -> Result<Rc<Slot>, RuntimeError> {
+fn want(scope: &mut Scope<'_>, value: &Value, name: &str) -> Result<Rc<Slot>, RuntimeError> {
     match host(scope, value)? {
         Some(slot) => Ok(slot),
         None => Err(type_error(scope, &format!("expected a Temporal.{name}"))),
@@ -397,11 +393,15 @@ fn whole(
     name: &str,
     default: i64,
 ) -> Result<i64, RuntimeError> {
-    Ok(field_number(scope, object, name)?.map(|value| value as i64).unwrap_or(default))
+    Ok(field_number(scope, object, name)?
+        .map(|value| value as i64)
+        .unwrap_or(default))
 }
 
 fn now_instant() -> Result<Instant, ()> {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| ())?;
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ())?;
     Instant::from_epoch_milliseconds(elapsed.as_millis() as i64).map_err(|_| ())
 }
 
@@ -420,7 +420,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__temporal_register",
                 2,
-                move |scope: &mut Scope<'_>, kind: String, prototype: Value| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      kind: String,
+                      prototype: Value|
+                      -> Result<Value, RuntimeError> {
                     let Some(object) = object_of(&prototype) else {
                         return Err(type_error(scope, "a prototype must be an object"));
                     };
@@ -433,7 +436,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         "plain_month_day" => "plain_month_day",
                         "zoned_date_time" => "zoned_date_time",
                         "duration" => "duration",
-                        other => return Err(type_error(scope, &format!("unknown Temporal kind: {other}"))),
+                        other => {
+                            return Err(type_error(
+                                scope,
+                                &format!("unknown Temporal kind: {other}"),
+                            ));
+                        }
                     };
                     prototypes.borrow_mut().insert(name, object);
                     Ok(Value::Undefined)
@@ -450,7 +458,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__temporal_make",
                 2,
-                move |scope: &mut Scope<'_>, kind: String, fields: Value| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      kind: String,
+                      fields: Value|
+                      -> Result<Value, RuntimeError> {
                     let slot = build(scope, &kind, &fields)?;
                     wrap(scope, &prototypes, slot)
                 },
@@ -502,7 +513,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__temporal_get",
                 2,
-                |scope: &mut Scope<'_>, value: Value, name: String| -> Result<Value, RuntimeError> {
+                |scope: &mut Scope<'_>,
+                 value: Value,
+                 name: String|
+                 -> Result<Value, RuntimeError> {
                     let slot = want(scope, &value, "value")?;
                     read(scope, &slot, &name)
                 },
@@ -559,21 +573,26 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__temporal_now",
                 2,
-                move |scope: &mut Scope<'_>, kind: String, time_zone: Value| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      kind: String,
+                      time_zone: Value|
+                      -> Result<Value, RuntimeError> {
                     let zone = match as_text(&time_zone) {
                         Some(id) => as_time_zone(scope, &id)?,
                         None => TimeZone::utc(),
                     };
                     let instant = match now_instant() {
                         Ok(instant) => instant,
-                        Err(()) => return Err(range(scope, "the system clock is before the epoch")),
+                        Err(()) => {
+                            return Err(range(scope, "the system clock is before the epoch"));
+                        }
                     };
                     let slot = match kind.as_str() {
                         "instant" => Slot::Instant(instant),
                         "time_zone" => {
                             return Ok(text(
                                 zone.identifier().map_err(|error| temporal(scope, error))?,
-                            ))
+                            ));
                         }
                         "zoned_date_time" => Slot::ZonedDateTime(
                             instant
@@ -599,7 +618,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             Slot::PlainTime(zoned.to_plain_time())
                         }
                         other => {
-                            return Err(type_error(scope, &format!("unknown Temporal.Now kind: {other}")))
+                            return Err(type_error(
+                                scope,
+                                &format!("unknown Temporal.Now kind: {other}"),
+                            ));
                         }
                     };
                     wrap(scope, &prototypes, slot)
@@ -687,10 +709,7 @@ fn arg_number(
     Ok(arg(scope, args, name)?.and_then(|value| as_f64(&value)))
 }
 
-fn arg_duration(
-    scope: &mut Scope<'_>,
-    args: Option<&ObjectRef>,
-) -> Result<Duration, RuntimeError> {
+fn arg_duration(scope: &mut Scope<'_>, args: Option<&ObjectRef>) -> Result<Duration, RuntimeError> {
     let Some(value) = arg(scope, args, "duration")? else {
         return Err(type_error(scope, "a duration is required"));
     };
@@ -721,7 +740,9 @@ fn arg_plain_time(
             _ => Err(type_error(scope, "expected a Temporal.PlainTime")),
         },
         None => match as_text(&value) {
-            Some(text) => PlainTime::from_utf8(text.as_bytes()).map_err(|error| temporal(scope, error)),
+            Some(text) => {
+                PlainTime::from_utf8(text.as_bytes()).map_err(|error| temporal(scope, error))
+            }
             None => Err(type_error(scope, "expected a Temporal.PlainTime")),
         },
     }
@@ -741,7 +762,9 @@ fn arg_plain_date(
             _ => Err(type_error(scope, "expected a Temporal.PlainDate")),
         },
         None => match as_text(&value) {
-            Some(text) => PlainDate::from_utf8(text.as_bytes()).map_err(|error| temporal(scope, error)),
+            Some(text) => {
+                PlainDate::from_utf8(text.as_bytes()).map_err(|error| temporal(scope, error))
+            }
             None => Err(type_error(scope, "expected a Temporal.PlainDate")),
         },
     }
@@ -823,9 +846,7 @@ fn build(scope: &mut Scope<'_>, kind: &str, value: &Value) -> Result<Slot, Runti
                 let digits = field_text(scope, &object, "epochNanosecondsText")?
                     .and_then(|text| text.parse::<i128>().ok())
                     .ok_or_else(|| range(scope, "epochNanoseconds must be an integer"))?;
-                Slot::Instant(
-                    Instant::try_new(digits).map_err(|error| temporal(scope, error))?,
-                )
+                Slot::Instant(Instant::try_new(digits).map_err(|error| temporal(scope, error))?)
             }
             None => {
                 let milliseconds = field_number(scope, &object, "epochMilliseconds")?
@@ -894,8 +915,7 @@ fn build(scope: &mut Scope<'_>, kind: &str, value: &Value) -> Result<Slot, Runti
         "duration" => {
             let partial = partial_duration(scope, &object)?;
             Slot::Duration(
-                Duration::from_partial_duration(partial)
-                    .map_err(|error| temporal(scope, error))?,
+                Duration::from_partial_duration(partial).map_err(|error| temporal(scope, error))?,
             )
         }
         "zoned_date_time" => {
@@ -913,7 +933,12 @@ fn build(scope: &mut Scope<'_>, kind: &str, value: &Value) -> Result<Slot, Runti
                 .map_err(|error| temporal(scope, error))?,
             )
         }
-        other => return Err(type_error(scope, &format!("unknown Temporal kind: {other}"))),
+        other => {
+            return Err(type_error(
+                scope,
+                &format!("unknown Temporal kind: {other}"),
+            ));
+        }
     })
 }
 
@@ -985,7 +1010,12 @@ fn parse(
                 PlainMonthDay::from_utf8(text.as_bytes())
                     .map_err(|error| temporal(scope, error))?,
             ),
-            other => return Err(type_error(scope, &format!("unknown Temporal kind: {other}"))),
+            other => {
+                return Err(type_error(
+                    scope,
+                    &format!("unknown Temporal kind: {other}"),
+                ));
+            }
         });
     }
 
@@ -1019,19 +1049,18 @@ fn compare(
     let one = parse(scope, kind, one, None)?;
     let two = parse(scope, kind, two, None)?;
     let ordering = match (&one, &two) {
-        (Slot::Instant(one), Slot::Instant(two)) => one
-            .as_i128()
-            .cmp(&two.as_i128()),
+        (Slot::Instant(one), Slot::Instant(two)) => one.as_i128().cmp(&two.as_i128()),
         (Slot::PlainDate(one), Slot::PlainDate(two)) => one.compare_iso(two),
         (Slot::PlainTime(one), Slot::PlainTime(two)) => one
             .to_ixdtf_string(ToStringRoundingOptions::default())
             .map_err(|error| temporal(scope, error))?
-            .cmp(&two.to_ixdtf_string(ToStringRoundingOptions::default()).map_err(|error| temporal(scope, error))?),
+            .cmp(
+                &two.to_ixdtf_string(ToStringRoundingOptions::default())
+                    .map_err(|error| temporal(scope, error))?,
+            ),
         (Slot::PlainDateTime(one), Slot::PlainDateTime(two)) => one.compare_iso(two),
         (Slot::PlainYearMonth(one), Slot::PlainYearMonth(two)) => one.compare_iso(two),
-        (Slot::ZonedDateTime(one), Slot::ZonedDateTime(two)) => {
-            one.compare_instant(two)
-        }
+        (Slot::ZonedDateTime(one), Slot::ZonedDateTime(two)) => one.compare_instant(two),
         (Slot::Duration(one), Slot::Duration(two)) => one
             .compare(two, None)
             .map_err(|error| temporal(scope, error))?,
@@ -1340,13 +1369,13 @@ fn run(
             )
         }
         (Slot::PlainDate(date), "toString") => {
-            return Ok(text(
-                date.to_ixdtf_string(DisplayCalendar::Auto),
-            ))
+            return Ok(text(date.to_ixdtf_string(DisplayCalendar::Auto)));
         }
         (Slot::PlainDate(date), "equals") => {
             let other = arg_plain_date(scope, args, "other")?;
-            return Ok(Value::Bool(date.compare_iso(&other) == std::cmp::Ordering::Equal));
+            return Ok(Value::Bool(
+                date.compare_iso(&other) == std::cmp::Ordering::Equal,
+            ));
         }
 
         (Slot::PlainTime(time), "add") => {
@@ -1419,7 +1448,7 @@ fn run(
             return Ok(text(
                 time.to_ixdtf_string(to_string_options(scope, args)?)
                     .map_err(|error| temporal(scope, error))?,
-            ))
+            ));
         }
         (Slot::PlainTime(time), "equals") => {
             let other = arg_plain_time(scope, args, "other")?;
@@ -1529,7 +1558,7 @@ fn run(
                 date_time
                     .to_ixdtf_string(to_string_options(scope, args)?, DisplayCalendar::Auto)
                     .map_err(|error| temporal(scope, error))?,
-            ))
+            ));
         }
         (Slot::PlainDateTime(date_time), "equals") => {
             let other = match arg(scope, args, "other")? {
@@ -1690,12 +1719,8 @@ fn run(
             )
         }
         (Slot::ZonedDateTime(zoned), "toInstant") => Slot::Instant(zoned.to_instant()),
-        (Slot::ZonedDateTime(zoned), "toPlainDate") => {
-            Slot::PlainDate(zoned.to_plain_date())
-        }
-        (Slot::ZonedDateTime(zoned), "toPlainTime") => {
-            Slot::PlainTime(zoned.to_plain_time())
-        }
+        (Slot::ZonedDateTime(zoned), "toPlainDate") => Slot::PlainDate(zoned.to_plain_date()),
+        (Slot::ZonedDateTime(zoned), "toPlainTime") => Slot::PlainTime(zoned.to_plain_time()),
         (Slot::ZonedDateTime(zoned), "toPlainDateTime") => {
             Slot::PlainDateTime(zoned.to_plain_date_time())
         }
@@ -1728,7 +1753,7 @@ fn run(
                     return Err(range(
                         scope,
                         &format!("direction must be next or previous, not {other}"),
-                    ))
+                    ));
                 }
                 None => return Err(type_error(scope, "a direction is required")),
             };
@@ -1750,7 +1775,7 @@ fn run(
                         to_string_options(scope, args)?,
                     )
                     .map_err(|error| temporal(scope, error))?,
-            ))
+            ));
         }
         (Slot::ZonedDateTime(zoned), "equals") => {
             let other = match arg(scope, args, "other")? {
@@ -1771,7 +1796,10 @@ fn run(
             let duration = arg_duration(scope, args)?;
             Slot::PlainYearMonth(
                 year_month
-                    .add(&duration, overflow(scope, args)?.unwrap_or(Overflow::Constrain))
+                    .add(
+                        &duration,
+                        overflow(scope, args)?.unwrap_or(Overflow::Constrain),
+                    )
                     .map_err(|error| temporal(scope, error))?,
             )
         }
@@ -1779,11 +1807,15 @@ fn run(
             let duration = arg_duration(scope, args)?;
             Slot::PlainYearMonth(
                 year_month
-                    .subtract(&duration, overflow(scope, args)?.unwrap_or(Overflow::Constrain))
+                    .subtract(
+                        &duration,
+                        overflow(scope, args)?.unwrap_or(Overflow::Constrain),
+                    )
                     .map_err(|error| temporal(scope, error))?,
             )
         }
-        (Slot::PlainYearMonth(year_month), "until") | (Slot::PlainYearMonth(year_month), "since") => {
+        (Slot::PlainYearMonth(year_month), "until")
+        | (Slot::PlainYearMonth(year_month), "since") => {
             let other = match arg(scope, args, "other")? {
                 Some(value) => match parse(scope, "plain_year_month", &value, None)? {
                     Slot::PlainYearMonth(other) => other,
@@ -1836,9 +1868,7 @@ fn run(
             )
         }
         (Slot::PlainYearMonth(year_month), "toString") => {
-            return Ok(text(
-                year_month.to_ixdtf_string(DisplayCalendar::Auto),
-            ))
+            return Ok(text(year_month.to_ixdtf_string(DisplayCalendar::Auto)));
         }
         (Slot::PlainYearMonth(year_month), "equals") => {
             let other = match arg(scope, args, "other")? {
@@ -1873,7 +1903,8 @@ fn run(
         }
         (Slot::PlainMonthDay(month_day), "toPlainDate") => {
             let year = arg_number(scope, args, "year")?
-                .ok_or_else(|| type_error(scope, "a year is required"))? as i32;
+                .ok_or_else(|| type_error(scope, "a year is required"))?
+                as i32;
             Slot::PlainDate(
                 PlainDate::new_with_overflow(
                     year,
@@ -1886,9 +1917,7 @@ fn run(
             )
         }
         (Slot::PlainMonthDay(month_day), "toString") => {
-            return Ok(text(
-                month_day.to_ixdtf_string(DisplayCalendar::Auto),
-            ))
+            return Ok(text(month_day.to_ixdtf_string(DisplayCalendar::Auto)));
         }
         (Slot::PlainMonthDay(month_day), "equals") => {
             let other = match arg(scope, args, "other")? {
@@ -1942,7 +1971,7 @@ fn run(
                 duration
                     .as_temporal_string(to_string_options(scope, args)?)
                     .map_err(|error| temporal(scope, error))?,
-            ))
+            ));
         }
 
         _ => {
@@ -1952,7 +1981,7 @@ fn run(
                     "Temporal.{}.{name} is not implemented yet",
                     name_of(slot.kind())
                 ),
-            ))
+            ));
         }
     };
     wrap(scope, prototypes, made)
@@ -1971,8 +2000,7 @@ fn zone_read(
             zone.identifier().map_err(|error| temporal(scope, error))?,
         )),
         "getOffsetNanosecondsFor" => {
-            let instant =
-                Instant::try_new(nanos).map_err(|error| temporal(scope, error))?;
+            let instant = Instant::try_new(nanos).map_err(|error| temporal(scope, error))?;
             // The offset of an instant in a zone is what a zoned value in that zone carries.
             let zoned = ZonedDateTime::try_new_from_instant(instant, *zone, Calendar::default())
                 .map_err(|error| temporal(scope, error))?;

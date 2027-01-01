@@ -160,8 +160,7 @@ impl BuildCache {
             version: CACHE_VERSION,
             entries,
         };
-        let bytes = serde_json::to_vec(&persisted)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        let bytes = serde_json::to_vec(&persisted).map_err(std::io::Error::other)?;
         let index_path = self.dir.join("module-scans.json");
         let tmp_path = self
             .dir
@@ -206,8 +205,10 @@ pub fn hash_export_signature(tokens: &[String]) -> String {
     let mut hasher = Sha256::new();
     for tok in tokens {
         hasher.update(tok.as_bytes());
-        hasher.update(b"
-");
+        hasher.update(
+            b"
+",
+        );
     }
     let digest = hasher.finalize();
     let mut out = String::with_capacity(64);

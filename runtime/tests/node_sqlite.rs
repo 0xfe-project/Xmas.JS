@@ -285,7 +285,11 @@ console.log("PASS");
 #[test]
 fn disk_db_readonly_and_file_uri_modes() {
     let dir = TempDir::new("disk-ro");
-    let db_path = dir.path().join("sample.db").to_string_lossy().replace('\\', "/");
+    let db_path = dir
+        .path()
+        .join("sample.db")
+        .to_string_lossy()
+        .replace('\\', "/");
     let script = format!(
         r#"import {{ DatabaseSync }} from "node:sqlite";
 import {{ pathToFileURL }} from "node:url";

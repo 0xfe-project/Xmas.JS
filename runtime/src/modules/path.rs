@@ -1206,6 +1206,9 @@ mod tests {
         let abs_sub = cwd.join("sub").to_string_lossy().into_owned();
         assert_eq!(relative("sub", &abs_sub).unwrap(), "");
         assert_eq!(relative("a/b", "a/b/c").unwrap(), "c");
-        assert_eq!(relative(resolve_path(["/d"].iter()).unwrap(), "/d").unwrap(), "");
+        assert_eq!(
+            relative(resolve_path(["/d"].iter()).unwrap(), "/d").unwrap(),
+            ""
+        );
     }
 }

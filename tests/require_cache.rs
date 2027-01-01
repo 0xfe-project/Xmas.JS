@@ -31,7 +31,11 @@ fn run(files: &[(&str, &str)], entry: &str) -> String {
         .output()
         .expect("run xmas");
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n")
 }
 
@@ -203,6 +207,9 @@ computed name of a loaded file: true
 
 #[test]
 fn require_cache_from_an_es_module_entry_matches_node() {
-    let out = run(&[("entry.mjs", ESM_ENTRY_MJS), ("lib.cjs", ESM_LIB_CJS)], "entry.mjs");
+    let out = run(
+        &[("entry.mjs", ESM_ENTRY_MJS), ("lib.cjs", ESM_LIB_CJS)],
+        "entry.mjs",
+    );
     assert_eq!(out, ESM_NODE);
 }

@@ -17,8 +17,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .eval("globalThis.__xmas_test_module")
         .map_err(|error| format!("__xmas_test_module: {error}"))?;
     let names = [
-        "describe", "test", "it", "expect", "beforeAll", "beforeEach", "afterAll", "afterEach", "mock",
-        "spyOn", "jest", "vi", "setDefaultTimeout",
+        "describe",
+        "test",
+        "it",
+        "expect",
+        "beforeAll",
+        "beforeEach",
+        "afterAll",
+        "afterEach",
+        "mock",
+        "spyOn",
+        "jest",
+        "vi",
+        "setDefaultTimeout",
     ];
     let exports = super::collect(driver, &module, &names)?;
     super::define_name(driver, "xmas:test", exports)

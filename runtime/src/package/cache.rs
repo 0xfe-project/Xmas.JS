@@ -89,9 +89,10 @@ mod tests {
             let mut tasks = vec![];
             for _ in 0..20 {
                 let cache = Arc::clone(&cache);
-                tasks.push(crate::host::io_runtime().spawn(
-                    async move { cache.get("key".to_string()).await },
-                ));
+                tasks.push(
+                    crate::host::io_runtime()
+                        .spawn(async move { cache.get("key".to_string()).await }),
+                );
             }
             for task in tasks {
                 assert_eq!(task.await.unwrap(), 7);

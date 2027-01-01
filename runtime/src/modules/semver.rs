@@ -3,8 +3,8 @@
 //! Wraps the node-semver crate to expose version comparison. The JS layer mirrors Bun.semver.order,
 //! which returns -1 | 0 | 1 for version ordering.
 
-use tachyon::engine::api::core::{Scope, Value};
 use node_semver::Version;
+use tachyon::engine::api::core::{Scope, Value};
 
 use crate::driver::Driver;
 
@@ -23,8 +23,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             "__semver_order",
             2,
             |scope: &mut Scope<'_>, a: String, b: String| {
-                let va = Version::parse(&a).map_err(|e| super::throw(scope, &format!("Invalid version {}: {}", a, e)))?;
-                let vb = Version::parse(&b).map_err(|e| super::throw(scope, &format!("Invalid version {}: {}", b, e)))?;
+                let va = Version::parse(&a)
+                    .map_err(|e| super::throw(scope, &format!("Invalid version {}: {}", a, e)))?;
+                let vb = Version::parse(&b)
+                    .map_err(|e| super::throw(scope, &format!("Invalid version {}: {}", b, e)))?;
                 match va.cmp(&vb) {
                     std::cmp::Ordering::Less => Ok(Value::Int(-1)),
                     std::cmp::Ordering::Equal => Ok(Value::Int(0)),

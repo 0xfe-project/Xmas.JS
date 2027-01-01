@@ -191,7 +191,11 @@ fn idle_does_not_wait_for_cleared_or_unrefd_timers() {
     .unwrap();
     let started = std::time::Instant::now();
     idle(&mut h);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
 }
 
 #[test]
@@ -937,7 +941,10 @@ fn process_exposes_the_run() {
     assert_eq!(h.expect_text("String(process.pid > 0)"), "true");
     assert_eq!(h.expect_text("String(process.pid === process.pid)"), "true");
     // The parent is the process that started this one, as the OS reports it, not 0.
-    let ppid: u32 = h.expect_text("String(process.ppid)").parse().expect("an integer ppid");
+    let ppid: u32 = h
+        .expect_text("String(process.ppid)")
+        .parse()
+        .expect("an integer ppid");
     assert!(ppid > 0);
     #[cfg(unix)]
     assert_eq!(ppid, std::os::unix::process::parent_id());
@@ -1087,7 +1094,10 @@ fn os_reports_the_machine() {
         custom_host.env.set("TEMP", r"C:\Temp\xmas-tmpdir-test\\\");
         let mut custom = Harness::with_host(custom_host);
         libxmasrt::modules::install(custom.driver()).expect("install modules");
-        assert_eq!(custom.expect_text("os.tmpdir()"), r"C:\Temp\xmas-tmpdir-test");
+        assert_eq!(
+            custom.expect_text("os.tmpdir()"),
+            r"C:\Temp\xmas-tmpdir-test"
+        );
     }
 }
 
@@ -1148,7 +1158,10 @@ fn path_resolve_walks_from_the_working_directory() {
         h.expect_text("path.resolve('foo', 'bar')"),
         format!("{}{sep}foo{sep}bar", h.expect_text("dir"))
     );
-    assert_eq!(h.expect_text("path.posix.resolve('/a', 'b', '..', 'c')"), "/a/c");
+    assert_eq!(
+        h.expect_text("path.posix.resolve('/a', 'b', '..', 'c')"),
+        "/a/c"
+    );
 }
 
 #[test]
@@ -2440,7 +2453,10 @@ fn file_url_dynamic_import_and_query_cache_busting() {
     .unwrap();
     let file_url = format!(
         "file://{}",
-        target.to_string_lossy().replace('\\', "/").replace(' ', "%20")
+        target
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace(' ', "%20")
     );
     let url_literal = if file_url.starts_with("file:///") {
         file_url

@@ -107,10 +107,10 @@ impl Default for Pool {
 #[cfg(test)]
 mod tests {
     use super::Pool;
-    use color_eyre::eyre::eyre;
     use color_eyre::Result;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use color_eyre::eyre::eyre;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// A job queues more jobs, and the pool only stops when the last one is done.
     #[test]

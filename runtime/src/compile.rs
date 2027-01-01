@@ -380,7 +380,12 @@ pub fn check(path: &str, source: &str) -> Result<(), String> {
         .chain(file.js_diagnostics())
         .find(|d| d.code() != 1108);
     if let Some(d) = first_err {
-        return Err(report(path, source, d.pos().map(|p| p as usize), &d.localize()));
+        return Err(report(
+            path,
+            source,
+            d.pos().map(|p| p as usize),
+            &d.localize(),
+        ));
     }
     Ok(())
 }
@@ -560,7 +565,10 @@ impl<'a> JsxRewriter<'a> {
     }
 
     fn collect_edits(&mut self, n: P<Node>, edits: &mut Vec<(usize, usize, String)>) {
-        if matches!(n.kind(), K::JsxElement | K::JsxSelfClosingElement | K::JsxFragment) {
+        if matches!(
+            n.kind(),
+            K::JsxElement | K::JsxSelfClosingElement | K::JsxFragment
+        ) {
             let s = node_start(self.source, n);
             let e = node_end(n);
             let rep = self.emit_jsx(n);
@@ -578,7 +586,11 @@ impl<'a> JsxRewriter<'a> {
             K::JsxElement => {
                 let e = n.as_jsx_element();
                 let open = e.opening_element.as_jsx_opening_element();
-                (Some(open.tag_name), Some(open.attributes), e.children.nodes())
+                (
+                    Some(open.tag_name),
+                    Some(open.attributes),
+                    e.children.nodes(),
+                )
             }
             K::JsxSelfClosingElement => {
                 let open = n.as_jsx_self_closing_element();
@@ -751,7 +763,12 @@ fn rewrite_custom_jsx(
         script_kind(kind),
     );
     if let Some(d) = file.diagnostics().iter().find(|d| d.code() != 1108) {
-        return Err(report(path, source, d.pos().map(|p| p as usize), &d.localize()));
+        return Err(report(
+            path,
+            source,
+            d.pos().map(|p| p as usize),
+            &d.localize(),
+        ));
     }
     let mut rewriter = JsxRewriter {
         source,
@@ -792,7 +809,10 @@ fn rewrite_custom_jsx(
             };
             let spec = serde_json::to_string(&format!("{import_source}/{sub}"))
                 .unwrap_or_else(|_| "\"react/jsx-runtime\"".to_owned());
-            prelude.push_str(&format!("import {{ {} }} from {spec};\n", imports.join(", ")));
+            prelude.push_str(&format!(
+                "import {{ {} }} from {spec};\n",
+                imports.join(", ")
+            ));
         }
     }
 
@@ -884,11 +904,7 @@ mod kind_tests {
         let dir = std::env::temp_dir().join(format!("xmas-no-tsconfig-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("Comp.tsx");
-        let compiled = compile(
-            file.to_str().unwrap(),
-            "export const v = <><span/></>;\n",
-        )
-        .unwrap();
+        let compiled = compile(file.to_str().unwrap(), "export const v = <><span/></>;\n").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(compiled.contains("h(Fragment"), "{compiled}");
     }

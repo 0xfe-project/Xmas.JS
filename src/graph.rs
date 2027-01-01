@@ -6,15 +6,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::{Context, bail};
+use anyhow::{bail, Context};
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
 use tachyon_aot::SourceKind;
 use tsrs_ast::{Kind as K, ModifierFlags, Node, SourceFileParseOptions};
-use tsrs_core::{P, ScriptKind};
+use tsrs_core::{ScriptKind, P};
 
-use crate::cache::{BuildCache, ModuleScan, hash_export_signature, sha256_hex};
+use crate::cache::{hash_export_signature, sha256_hex, BuildCache, ModuleScan};
 use crate::resolver::{CachedResolver, ResolveMode, ResolvedModule};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,8 +62,10 @@ impl ScannedGraph {
     /// Computes a deterministic SHA-256 fingerprint for the entire module graph + build options.
     pub fn fingerprint(&self, opt_level: u8, script_mode: bool) -> String {
         let mut hasher = Sha256::new();
-        hasher.update(b"xmas-graph-v1
-");
+        hasher.update(
+            b"xmas-graph-v1
+",
+        );
         hasher.update(self.entry_id.as_bytes());
         hasher.update([opt_level, u8::from(script_mode)]);
 
@@ -75,8 +77,10 @@ impl ScannedGraph {
             hasher.update(m.content_hash.as_bytes());
             hasher.update(b":");
             hasher.update(m.scan.export_sig_hash.as_bytes());
-            hasher.update(b"
-");
+            hasher.update(
+                b"
+",
+            );
         }
 
         let mut res_sorted: Vec<(&(String, String), &ResolvedTarget)> =
@@ -101,8 +105,10 @@ impl ScannedGraph {
                     hasher.update(e.as_bytes());
                 }
             }
-            hasher.update(b"
-");
+            hasher.update(
+                b"
+",
+            );
         }
 
         let digest = hasher.finalize();
@@ -328,13 +334,17 @@ impl ScanVisitor {
         match stmt.kind() {
             K::FunctionDeclaration | K::ClassDeclaration | K::EnumDeclaration => {
                 if let Some(name) = stmt.name() {
-                    self.export_signature
-                        .push(format!("named:{}", name.text()));
+                    self.export_signature.push(format!("named:{}", name.text()));
                 }
             }
             K::VariableStatement => {
                 let vs = stmt.as_variable_statement();
-                for &decl in vs.declaration_list.as_variable_declaration_list().declarations.nodes() {
+                for &decl in vs
+                    .declaration_list
+                    .as_variable_declaration_list()
+                    .declarations
+                    .nodes()
+                {
                     if let Some(name) = decl.name() {
                         self.collect_binding_names(name);
                     }
@@ -342,8 +352,7 @@ impl ScanVisitor {
             }
             K::ModuleDeclaration => {
                 if let Some(name) = stmt.name() {
-                    self.export_signature
-                        .push(format!("named:{}", name.text()));
+                    self.export_signature.push(format!("named:{}", name.text()));
                 }
             }
             _ => {}
@@ -353,8 +362,7 @@ impl ScanVisitor {
     fn collect_binding_names(&mut self, node: P<Node>) {
         match node.kind() {
             K::Identifier => {
-                self.export_signature
-                    .push(format!("named:{}", node.text()));
+                self.export_signature.push(format!("named:{}", node.text()));
             }
             K::ObjectBindingPattern | K::ArrayBindingPattern => {
                 node.for_each_child(&mut |child| {
@@ -519,7 +527,12 @@ pub fn build_module_graph(
                             new_files.push(target_path);
                         }
                         Err(err) => {
-                            bail!("failed to resolve '{}' from {}: {}", spec, path.display(), err);
+                            bail!(
+                                "failed to resolve '{}' from {}: {}",
+                                spec,
+                                path.display(),
+                                err
+                            );
                         }
                     }
                 }
@@ -534,8 +547,7 @@ pub fn build_module_graph(
                                     resolver.resolve(&path, &jsx_spec, ResolveMode::Import)
                                 {
                                     let target_id = libxmasrt::paths::specifier(&target_path);
-                                    static_edges
-                                        .push((jsx_spec, ResolvedTarget::Local(target_id)));
+                                    static_edges.push((jsx_spec, ResolvedTarget::Local(target_id)));
                                     new_files.push(target_path);
                                 }
                             }

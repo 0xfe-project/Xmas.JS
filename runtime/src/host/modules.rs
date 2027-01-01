@@ -128,10 +128,9 @@ impl Modules {
 
     /// Records that `specifier`, written in the module `referrer`, stands for the module `name`.
     pub fn alias(&self, referrer: &str, specifier: &str, name: &str) {
-        self.aliases.borrow_mut().insert(
-            (referrer.to_owned(), specifier.to_owned()),
-            name.to_owned(),
-        );
+        self.aliases
+            .borrow_mut()
+            .insert((referrer.to_owned(), specifier.to_owned()), name.to_owned());
     }
 
     /// Records that the module `name` was made for realm `realm`.
@@ -179,12 +178,18 @@ impl Modules {
             owners.retain(|_, owner| *owner != realm);
             names
         };
-        self.scoped.borrow_mut().retain(|(owner, _), _| *owner != realm);
+        self.scoped
+            .borrow_mut()
+            .retain(|(owner, _), _| *owner != realm);
         if names.is_empty() {
             return;
         }
-        self.sources.borrow_mut().retain(|name, _| !names.contains(name));
-        self.provided.borrow_mut().retain(|name, _| !names.contains(name));
+        self.sources
+            .borrow_mut()
+            .retain(|name, _| !names.contains(name));
+        self.provided
+            .borrow_mut()
+            .retain(|name, _| !names.contains(name));
         self.aliases
             .borrow_mut()
             .retain(|(referrer, _), _| !names.contains(referrer));
@@ -192,8 +197,17 @@ impl Modules {
 
     /// How many modules are held for realm `realm`; a test reads it to see a release happen.
     pub fn owned_by(&self, realm: usize) -> usize {
-        self.owners.borrow().values().filter(|owner| **owner == realm).count()
-            + self.scoped.borrow().keys().filter(|(owner, _)| *owner == realm).count()
+        self.owners
+            .borrow()
+            .values()
+            .filter(|owner| **owner == realm)
+            .count()
+            + self
+                .scoped
+                .borrow()
+                .keys()
+                .filter(|(owner, _)| *owner == realm)
+                .count()
     }
 
     /// The module `specifier` stands for, when a caller resolved it itself.
@@ -320,14 +334,17 @@ impl Modules {
         };
         let canonical = crate::resolve::split_suffix(path).0;
         if !canonical.starts_with("http://") && !canonical.starts_with("https://") {
-            self.loaded_canonical.borrow_mut().insert(canonical.to_owned());
+            self.loaded_canonical
+                .borrow_mut()
+                .insert(canonical.to_owned());
         }
         // Read off the compiled code, which is what the engine runs: for TypeScript that is the
         // transpile, and for JavaScript the file as it is.
         let meta = crate::meta::properties(&code, path, path, &self.context.borrow())?;
         if self.is_hmr()
             && !path.ends_with(".json")
-            && !canonical.starts_with("http://") && !canonical.starts_with("https://")
+            && !canonical.starts_with("http://")
+            && !canonical.starts_with("https://")
             && !canonical.contains("/node_modules/")
             && !canonical.contains("\\node_modules\\")
         {
@@ -487,12 +504,12 @@ impl ModuleLoader for Loader {
         if let Some(name) = self.modules.aliased(referrer, specifier) {
             return Ok(name);
         }
-        if referrer == "<aot-entry>" {
-            if let Some(vfs) = crate::vfs::get() {
-                let vfs_entry = crate::paths::specifier(&vfs.entry());
-                if let Ok(path) = crate::resolve::resolve(&vfs_entry, specifier) {
-                    return Ok(path);
-                }
+        if referrer == "<aot-entry>"
+            && let Some(vfs) = crate::vfs::get()
+        {
+            let vfs_entry = crate::paths::specifier(&vfs.entry());
+            if let Ok(path) = crate::resolve::resolve(&vfs_entry, specifier) {
+                return Ok(path);
             }
         }
         // Tier 3: Host ModuleLoader filesystem resolution.
@@ -517,15 +534,19 @@ impl ModuleLoader for Loader {
                     return Err(native(scope, &reason));
                 }
                 match crate::deps::fetch(specifier, referrer) {
-                    crate::deps::Outcome::Installed => match crate::resolve::resolve(referrer, specifier)
-                    {
-                        Ok(path) => Ok(path),
-                        Err(reason) => Err(native(scope, &reason)),
-                    },
-                    crate::deps::Outcome::NotAPackage => Err(native(scope, &reason)),
-                    crate::deps::Outcome::Failed(why) => {
-                        Err(native(scope, &format!("{why}\n(the import was '{specifier}' from {referrer}, and {reason})")))
+                    crate::deps::Outcome::Installed => {
+                        match crate::resolve::resolve(referrer, specifier) {
+                            Ok(path) => Ok(path),
+                            Err(reason) => Err(native(scope, &reason)),
+                        }
                     }
+                    crate::deps::Outcome::NotAPackage => Err(native(scope, &reason)),
+                    crate::deps::Outcome::Failed(why) => Err(native(
+                        scope,
+                        &format!(
+                            "{why}\n(the import was '{specifier}' from {referrer}, and {reason})"
+                        ),
+                    )),
                 }
             }
         }

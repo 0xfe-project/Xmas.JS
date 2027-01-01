@@ -199,147 +199,148 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let console = console.clone();
         driver
             .context()
-            .define_function(&global, "__http2_connect", 10, move |scope: &mut Scope<'_>| {
-                let v0 = scope.arg(0);
-                let host = String::from_js(scope, v0)?;
-                let v1 = scope.arg(1);
-                let port = f64::from_js(scope, v1).unwrap_or(0.0) as u16;
-                let v2 = scope.arg(2);
-                let is_https = bool::from_js(scope, v2).unwrap_or(false);
-                let v3 = scope.arg(3);
-                let ca = opt_non_empty(String::from_js(scope, v3).unwrap_or_default());
-                let v4 = scope.arg(4);
-                let insecure = bool::from_js(scope, v4).unwrap_or(false);
-                let v5 = scope.arg(5);
-                let cert = opt_non_empty(String::from_js(scope, v5).unwrap_or_default());
-                let v6 = scope.arg(6);
-                let key = opt_non_empty(String::from_js(scope, v6).unwrap_or_default());
-                let v7 = scope.arg(7);
-                let servername = opt_non_empty(String::from_js(scope, v7).unwrap_or_default());
-                let v8 = scope.arg(8);
-                let settings_json = String::from_js(scope, v8).unwrap_or_default();
-                let v9 = scope.arg(9);
-                let on_event: CallableRef = FromJs::from_js(scope, v9)
-                    .map_err(|_| super::throw(scope, "http2: event callback must be a function"))?;
+            .define_function(
+                &global,
+                "__http2_connect",
+                10,
+                move |scope: &mut Scope<'_>| {
+                    let v0 = scope.arg(0);
+                    let host = String::from_js(scope, v0)?;
+                    let v1 = scope.arg(1);
+                    let port = f64::from_js(scope, v1).unwrap_or(0.0) as u16;
+                    let v2 = scope.arg(2);
+                    let is_https = bool::from_js(scope, v2).unwrap_or(false);
+                    let v3 = scope.arg(3);
+                    let ca = opt_non_empty(String::from_js(scope, v3).unwrap_or_default());
+                    let v4 = scope.arg(4);
+                    let insecure = bool::from_js(scope, v4).unwrap_or(false);
+                    let v5 = scope.arg(5);
+                    let cert = opt_non_empty(String::from_js(scope, v5).unwrap_or_default());
+                    let v6 = scope.arg(6);
+                    let key = opt_non_empty(String::from_js(scope, v6).unwrap_or_default());
+                    let v7 = scope.arg(7);
+                    let servername = opt_non_empty(String::from_js(scope, v7).unwrap_or_default());
+                    let v8 = scope.arg(8);
+                    let settings_json = String::from_js(scope, v8).unwrap_or_default();
+                    let v9 = scope.arg(9);
+                    let on_event: CallableRef = FromJs::from_js(scope, v9).map_err(|_| {
+                        super::throw(scope, "http2: event callback must be a function")
+                    })?;
 
-                let tls_setup = if is_https {
-                    let options = ClientOptions {
-                        ca,
-                        insecure,
-                        cert,
-                        key,
-                        servername: servername.clone(),
-                    };
-                    let config = tls::client_config(&options)
-                        .map_err(|error| super::throw(scope, &format!("node:http2: {error}")))?;
-                    let sni_host = servername.unwrap_or_else(|| host.clone());
-                    let server_name =
-                        ServerName::try_from(sni_host.clone()).map_err(|error| {
-                            super::throw(
-                                scope,
-                                &format!(
-                                    "node:http2: invalid TLS server name '{sni_host}': {error}"
-                                ),
-                            )
+                    let tls_setup = if is_https {
+                        let options = ClientOptions {
+                            ca,
+                            insecure,
+                            cert,
+                            key,
+                            servername: servername.clone(),
+                        };
+                        let config = tls::client_config(&options).map_err(|error| {
+                            super::throw(scope, &format!("node:http2: {error}"))
                         })?;
-                    Some((config, server_name))
-                } else {
-                    None
-                };
+                        let sni_host = servername.unwrap_or_else(|| host.clone());
+                        let server_name =
+                            ServerName::try_from(sni_host.clone()).map_err(|error| {
+                                super::throw(
+                                    scope,
+                                    &format!(
+                                        "node:http2: invalid TLS server name '{sni_host}': {error}"
+                                    ),
+                                )
+                            })?;
+                        Some((config, server_name))
+                    } else {
+                        None
+                    };
 
-                let settings = if settings_json.is_empty() {
-                    H2Settings::default()
-                } else {
-                    serde_json::from_str::<H2Settings>(&settings_json).map_err(|error| {
-                        super::throw(scope, &format!("node:http2: invalid settings: {error}"))
-                    })?
-                };
-                let builder = build_h2_builder(&settings)
-                    .map_err(|error| super::throw(scope, &format!("node:http2: {error}")))?;
+                    let settings = if settings_json.is_empty() {
+                        H2Settings::default()
+                    } else {
+                        serde_json::from_str::<H2Settings>(&settings_json).map_err(|error| {
+                            super::throw(scope, &format!("node:http2: invalid settings: {error}"))
+                        })?
+                    };
+                    let builder = build_h2_builder(&settings)
+                        .map_err(|error| super::throw(scope, &format!("node:http2: {error}")))?;
 
-                let session_id = state.borrow_mut().alloc_id();
-                let mailbox = Mailbox::new();
-                let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-                let (destroy_tx, destroy_rx) = oneshot::channel();
-                let listener_slot = Rc::new(Cell::new(0u64));
+                    let session_id = state.borrow_mut().alloc_id();
+                    let mailbox = Mailbox::new();
+                    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+                    let (destroy_tx, destroy_rx) = oneshot::channel();
+                    let listener_slot = Rc::new(Cell::new(0u64));
 
-                let listener_id = {
-                    let state = Rc::clone(&state);
-                    let pending_inner = pending.clone();
-                    let mailbox_inner = mailbox.clone();
-                    let listener_slot_inner = Rc::clone(&listener_slot);
-                    let console_inner = console.clone();
-                    pending.attach(
-                        &mailbox,
-                        true,
-                        Box::new(move |context: &mut Context, letter: Letter| {
-                            let Ok(event) = letter.downcast::<SessionEvent>() else {
-                                return;
-                            };
-                            let should_close = matches!(
-                                *event,
-                                SessionEvent::Closed | SessionEvent::ConnectError { .. }
-                            );
-                            if let SessionEvent::StreamDone { stream_id } = *event {
-                                if let Some(session) =
-                                    state.borrow_mut().sessions.get_mut(&session_id)
+                    let listener_id = {
+                        let state = Rc::clone(&state);
+                        let pending_inner = pending.clone();
+                        let mailbox_inner = mailbox.clone();
+                        let listener_slot_inner = Rc::clone(&listener_slot);
+                        let console_inner = console.clone();
+                        pending.attach(
+                            &mailbox,
+                            true,
+                            Box::new(move |context: &mut Context, letter: Letter| {
+                                let Ok(event) = letter.downcast::<SessionEvent>() else {
+                                    return;
+                                };
+                                let should_close = matches!(
+                                    *event,
+                                    SessionEvent::Closed | SessionEvent::ConnectError { .. }
+                                );
+                                if let SessionEvent::StreamDone { stream_id } = *event {
+                                    if let Some(session) =
+                                        state.borrow_mut().sessions.get_mut(&session_id)
+                                    {
+                                        session.streams.remove(&stream_id);
+                                    }
+                                    return;
+                                }
+                                if let SessionEvent::StreamReset { stream_id, .. } = *event
+                                    && let Some(session) =
+                                        state.borrow_mut().sessions.get_mut(&session_id)
                                 {
                                     session.streams.remove(&stream_id);
                                 }
-                                return;
-                            }
-                            if let SessionEvent::StreamReset { stream_id, .. } = *event
-                                && let Some(session) =
-                                    state.borrow_mut().sessions.get_mut(&session_id)
-                            {
-                                session.streams.remove(&stream_id);
-                            }
-                            deliver_event(context, &on_event, &console_inner, *event);
-                            // Close and detach the mailbox only on the realm thread *after*
-                            // delivering the terminal event; closing from Tokio would make
-                            // Pending::deliver skip it.
-                            if should_close {
-                                if let Some(mut session) =
-                                    state.borrow_mut().sessions.remove(&session_id)
-                                {
-                                    session.streams.clear();
-                                    session.destroy_tx.take();
+                                deliver_event(context, &on_event, &console_inner, *event);
+                                // Close and detach the mailbox only on the realm thread *after*
+                                // delivering the terminal event; closing from Tokio would make
+                                // Pending::deliver skip it.
+                                if should_close {
+                                    if let Some(mut session) =
+                                        state.borrow_mut().sessions.remove(&session_id)
+                                    {
+                                        session.streams.clear();
+                                        session.destroy_tx.take();
+                                    }
+                                    mailbox_inner.close();
+                                    let lid = listener_slot_inner.get();
+                                    if lid != 0 {
+                                        pending_inner.detach(lid);
+                                    }
                                 }
-                                mailbox_inner.close();
-                                let lid = listener_slot_inner.get();
-                                if lid != 0 {
-                                    pending_inner.detach(lid);
-                                }
-                            }
-                        }),
-                    )
-                };
-                listener_slot.set(listener_id);
+                            }),
+                        )
+                    };
+                    listener_slot.set(listener_id);
 
-                state.borrow_mut().sessions.insert(
-                    session_id,
-                    SessionHandle {
-                        cmd_tx,
-                        destroy_tx: Some(destroy_tx),
-                        mailbox: mailbox.clone(),
-                        listener_id,
-                        pending: pending.clone(),
-                        streams: HashMap::new(),
-                    },
-                );
+                    state.borrow_mut().sessions.insert(
+                        session_id,
+                        SessionHandle {
+                            cmd_tx,
+                            destroy_tx: Some(destroy_tx),
+                            mailbox: mailbox.clone(),
+                            listener_id,
+                            pending: pending.clone(),
+                            streams: HashMap::new(),
+                        },
+                    );
 
-                crate::host::io_runtime().spawn(run_session(
-                    host,
-                    port,
-                    tls_setup,
-                    builder,
-                    cmd_rx,
-                    destroy_rx,
-                    mailbox,
-                ));
+                    crate::host::io_runtime().spawn(run_session(
+                        host, port, tls_setup, builder, cmd_rx, destroy_rx, mailbox,
+                    ));
 
-                (session_id as f64).into_js(scope)
-            })
+                    (session_id as f64).into_js(scope)
+                },
+            )
             .map_err(|error| format!("__http2_connect: {error}"))?;
     }
 
@@ -348,42 +349,47 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let state = Rc::clone(&state);
         driver
             .context()
-            .define_function(&global, "__http2_request", 8, move |scope: &mut Scope<'_>| {
-                let v0 = scope.arg(0);
-                let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
-                let v1 = scope.arg(1);
-                let stream_id = f64::from_js(scope, v1).unwrap_or(0.0) as u64;
-                let v2 = scope.arg(2);
-                let method = String::from_js(scope, v2)?;
-                let v3 = scope.arg(3);
-                let scheme = String::from_js(scope, v3)?;
-                let v4 = scope.arg(4);
-                let authority = String::from_js(scope, v4)?;
-                let v5 = scope.arg(5);
-                let path = String::from_js(scope, v5)?;
-                let v6 = scope.arg(6);
-                let headers = header_pairs(scope, &v6)?;
-                let v7 = scope.arg(7);
-                let end_stream = bool::from_js(scope, v7).unwrap_or(false);
+            .define_function(
+                &global,
+                "__http2_request",
+                8,
+                move |scope: &mut Scope<'_>| {
+                    let v0 = scope.arg(0);
+                    let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
+                    let v1 = scope.arg(1);
+                    let stream_id = f64::from_js(scope, v1).unwrap_or(0.0) as u64;
+                    let v2 = scope.arg(2);
+                    let method = String::from_js(scope, v2)?;
+                    let v3 = scope.arg(3);
+                    let scheme = String::from_js(scope, v3)?;
+                    let v4 = scope.arg(4);
+                    let authority = String::from_js(scope, v4)?;
+                    let v5 = scope.arg(5);
+                    let path = String::from_js(scope, v5)?;
+                    let v6 = scope.arg(6);
+                    let headers = header_pairs(scope, &v6)?;
+                    let v7 = scope.arg(7);
+                    let end_stream = bool::from_js(scope, v7).unwrap_or(false);
 
-                let (stream_cmd_tx, stream_cmd_rx) = mpsc::unbounded_channel();
-                let mut table = state.borrow_mut();
-                let Some(session) = table.sessions.get_mut(&session_id) else {
-                    return Err(super::throw(scope, "ERR_HTTP2_INVALID_SESSION"));
-                };
-                session.streams.insert(stream_id, stream_cmd_tx);
-                let _ = session.cmd_tx.send(SessionCmd::OpenStream(OpenStreamReq {
-                    stream_id,
-                    method,
-                    scheme,
-                    authority,
-                    path,
-                    headers,
-                    end_stream,
-                    cmd_rx: stream_cmd_rx,
-                }));
-                Ok::<Value, RuntimeError>(Value::Undefined)
-            })
+                    let (stream_cmd_tx, stream_cmd_rx) = mpsc::unbounded_channel();
+                    let mut table = state.borrow_mut();
+                    let Some(session) = table.sessions.get_mut(&session_id) else {
+                        return Err(super::throw(scope, "ERR_HTTP2_INVALID_SESSION"));
+                    };
+                    session.streams.insert(stream_id, stream_cmd_tx);
+                    let _ = session.cmd_tx.send(SessionCmd::OpenStream(OpenStreamReq {
+                        stream_id,
+                        method,
+                        scheme,
+                        authority,
+                        path,
+                        headers,
+                        end_stream,
+                        cmd_rx: stream_cmd_rx,
+                    }));
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
             .map_err(|error| format!("__http2_request: {error}"))?;
     }
 
@@ -452,24 +458,29 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let state = Rc::clone(&state);
         driver
             .context()
-            .define_function(&global, "__http2_stream_pull", 3, move |scope: &mut Scope<'_>| {
-                let v0 = scope.arg(0);
-                let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
-                let v1 = scope.arg(1);
-                let stream_id = f64::from_js(scope, v1).unwrap_or(0.0) as u64;
-                let v2 = scope.arg(2);
-                let release_bytes = f64::from_js(scope, v2).unwrap_or(0.0).max(0.0) as usize;
+            .define_function(
+                &global,
+                "__http2_stream_pull",
+                3,
+                move |scope: &mut Scope<'_>| {
+                    let v0 = scope.arg(0);
+                    let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
+                    let v1 = scope.arg(1);
+                    let stream_id = f64::from_js(scope, v1).unwrap_or(0.0) as u64;
+                    let v2 = scope.arg(2);
+                    let release_bytes = f64::from_js(scope, v2).unwrap_or(0.0).max(0.0) as usize;
 
-                if let Some(tx) = state
-                    .borrow()
-                    .sessions
-                    .get(&session_id)
-                    .and_then(|s| s.streams.get(&stream_id))
-                {
-                    let _ = tx.send(StreamCmd::ReleaseAndPull(release_bytes));
-                }
-                Ok::<Value, RuntimeError>(Value::Undefined)
-            })
+                    if let Some(tx) = state
+                        .borrow()
+                        .sessions
+                        .get(&session_id)
+                        .and_then(|s| s.streams.get(&stream_id))
+                    {
+                        let _ = tx.send(StreamCmd::ReleaseAndPull(release_bytes));
+                    }
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
             .map_err(|error| format!("__http2_stream_pull: {error}"))?;
     }
 
@@ -478,21 +489,26 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let state = Rc::clone(&state);
         driver
             .context()
-            .define_function(&global, "__http2_stream_close", 3, move |scope: &mut Scope<'_>| {
-                let v0 = scope.arg(0);
-                let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
-                let v1 = scope.arg(1);
-                let stream_id = f64::from_js(scope, v1).unwrap_or(0.0) as u64;
-                let v2 = scope.arg(2);
-                let rst_code = f64::from_js(scope, v2).unwrap_or(0.0) as u32;
+            .define_function(
+                &global,
+                "__http2_stream_close",
+                3,
+                move |scope: &mut Scope<'_>| {
+                    let v0 = scope.arg(0);
+                    let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
+                    let v1 = scope.arg(1);
+                    let stream_id = f64::from_js(scope, v1).unwrap_or(0.0) as u64;
+                    let v2 = scope.arg(2);
+                    let rst_code = f64::from_js(scope, v2).unwrap_or(0.0) as u32;
 
-                if let Some(session) = state.borrow_mut().sessions.get_mut(&session_id)
-                    && let Some(tx) = session.streams.remove(&stream_id)
-                {
-                    let _ = tx.send(StreamCmd::Reset(rst_code));
-                }
-                Ok::<Value, RuntimeError>(Value::Undefined)
-            })
+                    if let Some(session) = state.borrow_mut().sessions.get_mut(&session_id)
+                        && let Some(tx) = session.streams.remove(&stream_id)
+                    {
+                        let _ = tx.send(StreamCmd::Reset(rst_code));
+                    }
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
             .map_err(|error| format!("__http2_stream_close: {error}"))?;
     }
 
@@ -508,9 +524,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 let ping_id = f64::from_js(scope, v1).unwrap_or(0.0) as u64;
                 let v2 = scope.arg(2);
                 let raw = js_bytes::take(scope, &v2)?;
-                let payload: [u8; 8] = raw.try_into().map_err(|_| {
-                    super::throw(scope, "Ping payload must be 8 bytes")
-                })?;
+                let payload: [u8; 8] = raw
+                    .try_into()
+                    .map_err(|_| super::throw(scope, "Ping payload must be 8 bytes"))?;
 
                 if let Some(session) = state.borrow().sessions.get(&session_id) {
                     let _ = session.cmd_tx.send(SessionCmd::Ping { ping_id, payload });
@@ -525,14 +541,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let state = Rc::clone(&state);
         driver
             .context()
-            .define_function(&global, "__http2_session_close", 1, move |scope: &mut Scope<'_>| {
-                let v0 = scope.arg(0);
-                let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
-                if let Some(session) = state.borrow().sessions.get(&session_id) {
-                    let _ = session.cmd_tx.send(SessionCmd::Close);
-                }
-                Ok::<Value, RuntimeError>(Value::Undefined)
-            })
+            .define_function(
+                &global,
+                "__http2_session_close",
+                1,
+                move |scope: &mut Scope<'_>| {
+                    let v0 = scope.arg(0);
+                    let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
+                    if let Some(session) = state.borrow().sessions.get(&session_id) {
+                        let _ = session.cmd_tx.send(SessionCmd::Close);
+                    }
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
             .map_err(|error| format!("__http2_session_close: {error}"))?;
     }
 
@@ -565,18 +586,23 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let pending = pending.clone();
         driver
             .context()
-            .define_function(&global, "__http2_session_ref", 2, move |scope: &mut Scope<'_>| {
-                let v0 = scope.arg(0);
-                let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
-                let v1 = scope.arg(1);
-                let keep_alive = bool::from_js(scope, v1).unwrap_or(true);
-                if let Some(session) = state.borrow().sessions.get(&session_id)
-                    && session.listener_id != 0
-                {
-                    pending.keep_alive(session.listener_id, keep_alive);
-                }
-                Ok::<Value, RuntimeError>(Value::Undefined)
-            })
+            .define_function(
+                &global,
+                "__http2_session_ref",
+                2,
+                move |scope: &mut Scope<'_>| {
+                    let v0 = scope.arg(0);
+                    let session_id = f64::from_js(scope, v0).unwrap_or(0.0) as u64;
+                    let v1 = scope.arg(1);
+                    let keep_alive = bool::from_js(scope, v1).unwrap_or(true);
+                    if let Some(session) = state.borrow().sessions.get(&session_id)
+                        && session.listener_id != 0
+                    {
+                        pending.keep_alive(session.listener_id, keep_alive);
+                    }
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
             .map_err(|error| format!("__http2_session_ref: {error}"))?;
     }
 
@@ -638,7 +664,10 @@ fn build_h2_builder(settings: &H2Settings) -> Result<H2Builder, String> {
     Ok(builder)
 }
 
-fn header_pairs(scope: &mut Scope<'_>, value: &Value) -> Result<Vec<(String, String)>, RuntimeError> {
+fn header_pairs(
+    scope: &mut Scope<'_>,
+    value: &Value,
+) -> Result<Vec<(String, String)>, RuntimeError> {
     let Value::Object(array) = value else {
         return Ok(Vec::new());
     };
@@ -667,7 +696,12 @@ fn js_text(text: &str) -> Value {
     }
 }
 
-fn deliver_event(context: &mut Context, on_event: &CallableRef, console: &Console, event: SessionEvent) {
+fn deliver_event(
+    context: &mut Context,
+    on_event: &CallableRef,
+    console: &Console,
+    event: SessionEvent,
+) {
     let args: Vec<Value> = match event {
         SessionEvent::Connected { alpn } => vec![js_text("connect"), js_text(&alpn)],
         SessionEvent::ConnectError { message } => {
@@ -822,9 +856,7 @@ impl tokio::io::AsyncWrite for H2TcpStream {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
         match std::pin::Pin::new(&mut self.0).poll_shutdown(cx) {
-            std::task::Poll::Ready(Err(err))
-                if err.kind() == std::io::ErrorKind::NotConnected =>
-            {
+            std::task::Poll::Ready(Err(err)) if err.kind() == std::io::ErrorKind::NotConnected => {
                 std::task::Poll::Ready(Ok(()))
             }
             other => other,
@@ -880,7 +912,12 @@ async fn run_session(
         };
         match result {
             Ok((send_request, connection)) => {
-                post(&mailbox, SessionEvent::Connected { alpn: "h2".to_string() });
+                post(
+                    &mailbox,
+                    SessionEvent::Connected {
+                        alpn: "h2".to_string(),
+                    },
+                );
                 drive_session(send_request, connection, cmd_rx, destroy_rx, mailbox).await;
             }
             Err(message) => {
@@ -905,7 +942,12 @@ async fn run_session(
         };
         match result {
             Ok((send_request, connection)) => {
-                post(&mailbox, SessionEvent::Connected { alpn: "h2c".to_string() });
+                post(
+                    &mailbox,
+                    SessionEvent::Connected {
+                        alpn: "h2c".to_string(),
+                    },
+                );
                 drive_session(send_request, connection, cmd_rx, destroy_rx, mailbox).await;
             }
             Err(message) => {
@@ -1335,8 +1377,10 @@ async fn run_stream(
 
         let wait_send = pending_write.is_some();
         let wait_reset = !wait_send && !read_allowed && !matches!(phase, RecvPhase::Done);
-        let wait_recv = matches!(phase, RecvPhase::AwaitingResponse(_) | RecvPhase::AwaitingTrailers(_))
-            || (read_allowed && matches!(phase, RecvPhase::Receiving(_)));
+        let wait_recv = matches!(
+            phase,
+            RecvPhase::AwaitingResponse(_) | RecvPhase::AwaitingTrailers(_)
+        ) || (read_allowed && matches!(phase, RecvPhase::Receiving(_)));
 
         enum RecvPoll {
             Response(Result<http::Response<RecvStream>, h2::Error>),

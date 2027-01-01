@@ -1,6 +1,6 @@
 //! Install command implementation.
 
-use color_eyre::eyre::{eyre, Result};
+use color_eyre::eyre::{Result, eyre};
 use color_eyre::owo_colors::OwoColorize;
 use compact_str::{CompactString, ToCompactString};
 use serde_json::Value;
@@ -12,16 +12,18 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use crate::package::Options;
 use crate::package::commands::exec::shell;
 use crate::package::config::read_config;
-use crate::package::npm::DependencyTree;
 use crate::package::metadata::{PackageMetadata, PackageSpecifier};
-use crate::package::plan::{execute_plan, setup_bins, tree_size, unique_count, Plan};
-use crate::package::progress::{finish_progress, log_progress, log_verbose, set_total, PROGRESS_BAR};
+use crate::package::npm::DependencyTree;
+use crate::package::plan::{Plan, execute_plan, setup_bins, tree_size, unique_count};
+use crate::package::progress::{
+    PROGRESS_BAR, finish_progress, log_progress, log_verbose, set_total,
+};
 use crate::package::resolve::Lockfile;
 use crate::package::scoped_path::scoped_join;
 use crate::package::util::{load_graph_from_lockfile, read_package, write_json};
-use crate::package::Options;
 
 /// Execute the install command.
 pub fn cmd_install(args: &Options) -> Result<()> {
@@ -439,7 +441,6 @@ pub fn new_path() -> Result<OsString> {
     let new_path = env::join_paths(paths)?;
     Ok(new_path)
 }
-
 
 /// Initialize storage directories.
 pub fn init_storage() -> Result<()> {

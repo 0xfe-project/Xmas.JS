@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{start_file, tree, Client};
+use common::{Client, start_file, tree};
 
 const REQUEST: &str = "GET / HTTP/1.1\r\nHost: t\r\n\r\n";
 
@@ -59,7 +59,9 @@ fn a_module_knows_whether_it_is_the_entry() {
 fn the_environment_is_readable_as_an_object() {
     // Whatever the process was started with, these two are always present and always agree.
     assert_eq!(
-        answered(&app("[typeof import.meta.env, typeof import.meta.env.PROD].join()")),
+        answered(&app(
+            "[typeof import.meta.env, typeof import.meta.env.PROD].join()"
+        )),
         "object,boolean"
     );
 }
@@ -111,7 +113,9 @@ fn import_meta_is_an_object_that_can_be_passed_around() {
 fn resolve_is_a_function_of_the_module_that_asks() {
     let source = format!(
         "const r = import.meta.resolve;\n{}",
-        app("[typeof r, r('./dep.js') === import.meta.resolve('./dep.js'), r('./dep.js').endsWith('/dep.js')].join()")
+        app(
+            "[typeof r, r('./dep.js') === import.meta.resolve('./dep.js'), r('./dep.js').endsWith('/dep.js')].join()"
+        )
     );
     let body = answered_files(&[("app.ts", &source), ("dep.js", "export {};\n")]);
     assert_eq!(body, "function,true,true");
@@ -123,7 +127,10 @@ fn every_module_reads_the_same_environment_object() {
         "import {{ env }} from './dep.js';\n{}",
         app("env === import.meta.env")
     );
-    let body = answered_files(&[("app.ts", &source), ("dep.js", "export const env = import.meta.env;\n")]);
+    let body = answered_files(&[
+        ("app.ts", &source),
+        ("dep.js", "export const env = import.meta.env;\n"),
+    ]);
     assert_eq!(body, "true");
 }
 
@@ -150,9 +157,15 @@ fn a_plain_javascript_module_is_never_parsed_by_oxc() {
     let all = h.property(&namespace, "all").expect("all");
     let all = libxmasrt::testkit::text_of(&all).expect("a string");
     let parts: Vec<&str> = all.split('|').collect();
-    assert!(parts[0].starts_with("file://") && parts[0].ends_with("/main.js"), "{all}");
+    assert!(
+        parts[0].starts_with("file://") && parts[0].ends_with("/main.js"),
+        "{all}"
+    );
     assert!(parts[3] == "main.js" && parts[6] == "true", "{all}");
-    assert!(parts[8].ends_with("/two.js") && parts[9] == "2" && parts[10] == "function", "{all}");
+    assert!(
+        parts[8].ends_with("/two.js") && parts[9] == "2" && parts[10] == "function",
+        "{all}"
+    );
 }
 
 #[test]

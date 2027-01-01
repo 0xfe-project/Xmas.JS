@@ -159,7 +159,11 @@ fn a_frame_the_real_zstd_wrote_is_read_here() {
     let output = child.wait_with_output().expect("zstd runs");
     assert!(output.status.success());
     // A frame that is compressed, not stored: the decoder has to actually decode it.
-    assert!(output.stdout.len() < input.len() / 2, "{} bytes", output.stdout.len());
+    assert!(
+        output.stdout.len() < input.len() / 2,
+        "{} bytes",
+        output.stdout.len()
+    );
     assert_eq!(unpacked(&output.stdout), input);
 }
 
@@ -190,7 +194,11 @@ fn zlib_exposes_zstd_the_way_node_does() {
         globalThis.__back = Array.from(zlib.zstdDecompressSync(packed));
         globalThis.__fromBun = Array.from(zlib.zstdDecompressSync(zlib.zstdCompressSync(raw)));
         "#,
-        input.iter().map(|byte| byte.to_string()).collect::<Vec<_>>().join(",")
+        input
+            .iter()
+            .map(|byte| byte.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
     ))
     .expect("zstd through zlib");
     let length = h.expect_number("globalThis.__back.length") as usize;

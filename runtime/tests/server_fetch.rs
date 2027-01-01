@@ -9,7 +9,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::{start, Client};
+use common::{Client, start};
 
 #[test]
 fn request_ip_reports_the_real_peer_address() {
@@ -59,7 +59,10 @@ fn stop_closes_the_listener_so_a_new_connection_is_refused() {
         if std::net::TcpStream::connect(addr).is_err() {
             break;
         }
-        assert!(std::time::Instant::now() < deadline, "the listener never closed");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the listener never closed"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
 }

@@ -38,7 +38,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             2,
             move |scope: &mut Scope<'_>, hostname: String, family: i32| {
                 start(scope, &pending, async move {
-                    let answer = crate::host::unblock(move || resolve(&hostname, family.clamp(0, 6) as u8)).await?;
+                    let answer =
+                        crate::host::unblock(move || resolve(&hostname, family.clamp(0, 6) as u8))
+                            .await?;
                     Ok(Payload::Text(answer))
                 })
             },
@@ -107,7 +109,9 @@ fn resolve(hostname: &str, family: u8) -> Result<String, String> {
             listed.push(',');
         }
         first = false;
-        listed.push_str(&format!("{{\"address\":\"{address}\",\"family\":{family}}}"));
+        listed.push_str(&format!(
+            "{{\"address\":\"{address}\",\"family\":{family}}}"
+        ));
     }
     listed.push(']');
     if first {

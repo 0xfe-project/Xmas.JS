@@ -19,10 +19,10 @@ use std::net::Shutdown;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use tokio::sync::{mpsc, watch};
 use tachyon::engine::api::core::{
     Context, JsString, NativeErrorKind, PromiseCapability, RuntimeError, Scope, Value,
 };
+use tokio::sync::{mpsc, watch};
 
 use crate::driver::Driver;
 use crate::host::Payload;
@@ -38,8 +38,8 @@ const EOF: &str = "eof";
 mod win_pipe {
     use std::ffi::c_void;
     use std::io;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const INVALID_HANDLE_VALUE: isize = -1;
     const GENERIC_READ: u32 = 0x8000_0000;
@@ -141,7 +141,9 @@ mod win_pipe {
             && slash(bytes[1])
             && (bytes[2] == b'.' || bytes[2] == b'?')
             && slash(bytes[3])
-            && path.get(4..8).is_some_and(|s| s.eq_ignore_ascii_case("pipe"))
+            && path
+                .get(4..8)
+                .is_some_and(|s| s.eq_ignore_ascii_case("pipe"))
             && slash(bytes[8])
         {
             let root = bytes[2] as char;
@@ -219,8 +221,7 @@ mod win_pipe {
                 }
                 return Err(io::Error::from_raw_os_error(err as i32));
             }
-            let close_event =
-                unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            let close_event = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
             if close_event == 0 {
                 let err = io::Error::last_os_error();
                 unsafe {
@@ -263,7 +264,8 @@ mod win_pipe {
                 let err = unsafe { GetLastError() };
                 if err == ERROR_IO_PENDING {
                     let handles = [ev.0, self.close_event];
-                    let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    let waited =
+                        unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
                     if waited != WAIT_OBJECT_0 {
                         unsafe {
                             CancelIoEx(self.handle, &mut ov);
@@ -386,8 +388,7 @@ mod win_pipe {
     impl WinPipeListener {
         pub(super) fn bind(path: &str) -> io::Result<Self> {
             let wide_name = to_wide(path);
-            let stop_event =
-                unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            let stop_event = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
             if stop_event == 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -450,7 +451,8 @@ mod win_pipe {
                     // Client connected between CreateNamedPipeW and ConnectNamedPipe.
                 } else if err == ERROR_IO_PENDING {
                     let handles = [ev.0, self.stop_event];
-                    let waited = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
+                    let waited =
+                        unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) };
                     if waited == WAIT_OBJECT_0 {
                         let mut transferred = 0u32;
                         if unsafe { GetOverlappedResult(handle, &mut ov, &mut transferred, 0) } == 0
@@ -496,8 +498,7 @@ mod win_pipe {
                     *guard = Some(next_handle);
                 }
             }
-            let close_event =
-                unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+            let close_event = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
             if close_event == 0 {
                 let err = io::Error::last_os_error();
                 unsafe {
@@ -601,7 +602,7 @@ impl Stream {
                     }
                 }
                 Ok(())
-            },
+            }
             #[cfg(unix)]
             Stream::Unix(stream) => {
                 let mut rest = buf;
@@ -615,7 +616,7 @@ impl Stream {
                     }
                 }
                 Ok(())
-            },
+            }
             #[cfg(windows)]
             Stream::WinPipe(pipe) => {
                 let data = buf.to_vec();
@@ -705,7 +706,10 @@ impl ListenerSocket {
             ListenerSocket::WinUnix(listener, path) => {
                 let (client, _) = listener.read_with(|s| s.accept()).await?;
                 let async_client = async_io::Async::new(client)?;
-                Ok((Stream::WinUnix(Arc::new(async_client), path.clone()), path.clone()))
+                Ok((
+                    Stream::WinUnix(Arc::new(async_client), path.clone()),
+                    path.clone(),
+                ))
             }
         }
     }
@@ -717,7 +721,6 @@ impl ListenerSocket {
         }
     }
 }
-
 
 /// The largest payload a UDP datagram can carry over IPv4.
 const MAX_DATAGRAM: usize = 65_507;
@@ -813,7 +816,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__sockets_connect: {error}"))?;
     }
 
-{
+    {
         let pending = pending.clone();
         let state = Rc::clone(&state);
         driver
@@ -1269,7 +1272,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__sockets_listen: {error}"))?;
     }
 
-{
+    {
         let pending = pending.clone();
         let state = Rc::clone(&state);
         driver
@@ -1339,10 +1342,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       id: f64,
                       connection: f64|
                       -> Result<Value, RuntimeError> {
-                    let Some((socket, mut stopped)) =
-                        state.listeners.borrow().get(&(id as u64)).map(|listener| {
-                            (listener.socket.clone(), listener.stopped.clone())
-                        })
+                    let Some((socket, mut stopped)) = state
+                        .listeners
+                        .borrow()
+                        .get(&(id as u64))
+                        .map(|listener| (listener.socket.clone(), listener.stopped.clone()))
                     else {
                         return Err(bytes::error(scope, "the listener is closed"));
                     };
@@ -1373,9 +1377,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             Ok(None) => Ok(Payload::Text(EOF.to_string())),
                             Ok(Some((stream, remote))) => {
                                 let local = match &stream {
-                                    Stream::Tcp(s) => s.local_addr().ok().map(|a| a.to_string()).unwrap_or_default(),
+                                    Stream::Tcp(s) => s
+                                        .local_addr()
+                                        .ok()
+                                        .map(|a| a.to_string())
+                                        .unwrap_or_default(),
                                     #[cfg(unix)]
-                                    Stream::Unix(s) => s.local_addr().ok().and_then(|a| a.as_pathname().map(|p| p.display().to_string())).unwrap_or_default(),
+                                    Stream::Unix(s) => s
+                                        .local_addr()
+                                        .ok()
+                                        .and_then(|a| {
+                                            a.as_pathname().map(|p| p.display().to_string())
+                                        })
+                                        .unwrap_or_default(),
                                     #[cfg(windows)]
                                     Stream::WinPipe(pipe) => pipe.path.clone(),
                                     #[cfg(windows)]
@@ -1424,7 +1438,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         .context()
         .eval("__sockets_module")
         .map_err(|error| format!("__sockets_module: {error}"))?;
-    let exports = super::collect(driver, &module, &["connect", "listen", "UDPSocket", "default"])?;
+    let exports = super::collect(
+        driver,
+        &module,
+        &["connect", "listen", "UDPSocket", "default"],
+    )?;
     // Two names, no node: alias: this is a web API that Cloudflare spells cloudflare:sockets.
     super::define_name(driver, "sockets", exports.clone())?;
     super::define_name(driver, "cloudflare:sockets", exports)
@@ -1476,7 +1494,11 @@ async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
         let pipe = crate::host::unblock(move || win_pipe::WinPipe::connect(&name_for_open))
             .await
             .map_err(|error| format!("{path}: {error}"))?;
-        return Ok((Stream::WinPipe(Arc::new(pipe)), pipe_name.clone(), pipe_name));
+        return Ok((
+            Stream::WinPipe(Arc::new(pipe)),
+            pipe_name.clone(),
+            pipe_name,
+        ));
     }
     let addr = socket2::SockAddr::unix(path).map_err(|error| format!("{path}: {error}"))?;
     let socket = socket2::Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)
@@ -1512,8 +1534,8 @@ async fn open_pipe(path: &str) -> Result<(Stream, String, String), String> {
 async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
     // Remove existing socket file if present
     let _ = std::fs::remove_file(path);
-    let listener = tokio::net::UnixListener::bind(path)
-        .map_err(|error| format!("bind {path}: {error}"))?;
+    let listener =
+        tokio::net::UnixListener::bind(path).map_err(|error| format!("bind {path}: {error}"))?;
     Ok((ListenerSocket::Unix(Arc::new(listener)), path.to_string()))
 }
 
@@ -1521,9 +1543,10 @@ async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
 async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
     if let Some(pipe_name) = win_pipe::normalize_pipe_name(path) {
         let name_for_bind = pipe_name.clone();
-        let listener = crate::host::unblock(move || win_pipe::WinPipeListener::bind(&name_for_bind))
-            .await
-            .map_err(|error| format!("bind {path}: {error}"))?;
+        let listener =
+            crate::host::unblock(move || win_pipe::WinPipeListener::bind(&name_for_bind))
+                .await
+                .map_err(|error| format!("bind {path}: {error}"))?;
         return Ok((ListenerSocket::WinPipe(Arc::new(listener)), pipe_name));
     }
     let _ = std::fs::remove_file(path);
@@ -1536,7 +1559,8 @@ async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
     socket
         .listen(128)
         .map_err(|error| format!("bind {path}: {error}"))?;
-    let async_sock = async_io::Async::new(socket).map_err(|error| format!("bind {path}: {error}"))?;
+    let async_sock =
+        async_io::Async::new(socket).map_err(|error| format!("bind {path}: {error}"))?;
     Ok((
         ListenerSocket::WinUnix(Arc::new(async_sock), path.to_string()),
         path.to_string(),
@@ -1545,10 +1569,7 @@ async fn bind_pipe(path: &str) -> Result<(ListenerSocket, String), String> {
 
 /// Bind a TCP listener on every address the name resolves to until one takes, and report the
 /// address it actually got (port 0 asks the kernel for one).
-async fn bind(
-    hostname: &str,
-    port: u16,
-) -> Result<(ListenerSocket, String), String> {
+async fn bind(hostname: &str, port: u16) -> Result<(ListenerSocket, String), String> {
     let addresses = tokio::net::lookup_host((hostname, port))
         .await
         .map_err(|error| format!("{hostname}: {error}"))?;

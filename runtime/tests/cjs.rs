@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{start_file, tree, Client};
+use common::{Client, start_file, tree};
 
 fn answered(files: &[(&str, &str)]) -> String {
     let dir = tree(files);
@@ -23,7 +23,10 @@ fn require_gives_module_exports_and_the_file_names() {
     let entry = "const lib = require('./lib.cjs');\nexport default { fetch() { return new Response(lib.name + '|' + lib.dir.endsWith('/') + '|' + lib.file.endsWith('lib.cjs')); } };\n";
     let body = answered(&[
         ("app.ts", entry),
-        ("lib.cjs", "exports.name = 'lib';\nexports.dir = __dirname + '/';\nexports.file = __filename;\n"),
+        (
+            "lib.cjs",
+            "exports.name = 'lib';\nexports.dir = __dirname + '/';\nexports.file = __filename;\n",
+        ),
     ]);
     assert_eq!(body, "lib|true|true");
 }
@@ -31,8 +34,14 @@ fn require_gives_module_exports_and_the_file_names() {
 #[test]
 fn module_exports_can_be_replaced_and_the_top_level_can_return() {
     let body = answered(&[
-        ("app.ts", &format!("const add = require('./add');\n{}", app("add(2, 3)"))),
-        ("add.js", "module.exports = function add(a, b) { return a + b; };\nreturn;\nmodule.exports = null;\n"),
+        (
+            "app.ts",
+            &format!("const add = require('./add');\n{}", app("add(2, 3)")),
+        ),
+        (
+            "add.js",
+            "module.exports = function add(a, b) { return a + b; };\nreturn;\nmodule.exports = null;\n",
+        ),
     ]);
     assert_eq!(body, "5");
 }
@@ -40,8 +49,14 @@ fn module_exports_can_be_replaced_and_the_top_level_can_return() {
 #[test]
 fn this_at_the_top_is_module_exports() {
     let body = answered(&[
-        ("app.ts", &format!("const x = require('./x');\n{}", app("x.hello"))),
-        ("x.js", "this.hello = 'from this';\nconst y = typeof require + typeof module;\n"),
+        (
+            "app.ts",
+            &format!("const x = require('./x');\n{}", app("x.hello")),
+        ),
+        (
+            "x.js",
+            "this.hello = 'from this';\nconst y = typeof require + typeof module;\n",
+        ),
     ]);
     assert_eq!(body, "from this");
 }
@@ -66,10 +81,16 @@ fn a_directory_index_and_a_package_main_are_found() {
     let body = answered(&[
         (
             "app.ts",
-            &format!("const dir = require('./dir');\nconst pkg = require('pkg');\n{}", app("dir + pkg")),
+            &format!(
+                "const dir = require('./dir');\nconst pkg = require('pkg');\n{}",
+                app("dir + pkg")
+            ),
         ),
         ("dir/index.js", "module.exports = 'index';"),
-        ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"main\": \"lib/main.js\", \"exports\": { \".\": { \"import\": \"./esm.mjs\", \"require\": \"./lib/main.js\" } } }"),
+        (
+            "node_modules/pkg/package.json",
+            "{ \"name\": \"pkg\", \"main\": \"lib/main.js\", \"exports\": { \".\": { \"import\": \"./esm.mjs\", \"require\": \"./lib/main.js\" } } }",
+        ),
         ("node_modules/pkg/lib/main.js", "module.exports = '+cjs';"),
         ("node_modules/pkg/esm.mjs", "export default '+esm';"),
     ]);
@@ -79,9 +100,21 @@ fn a_directory_index_and_a_package_main_are_found() {
 #[test]
 fn a_cycle_sees_the_exports_made_so_far() {
     let body = answered(&[
-        ("app.ts", &format!("const a = require('./a');\n{}", app("a.seen + '/' + a.done"))),
-        ("a.js", "exports.early = 'e';\nconst b = require('./b');\nexports.seen = b.sawEarly;\nexports.done = true;\n"),
-        ("b.js", "const a = require('./a');\nexports.sawEarly = String(a.early);\n"),
+        (
+            "app.ts",
+            &format!(
+                "const a = require('./a');\n{}",
+                app("a.seen + '/' + a.done")
+            ),
+        ),
+        (
+            "a.js",
+            "exports.early = 'e';\nconst b = require('./b');\nexports.seen = b.sawEarly;\nexports.done = true;\n",
+        ),
+        (
+            "b.js",
+            "const a = require('./a');\nexports.sawEarly = String(a.early);\n",
+        ),
     ]);
     // a runs top-down before b does, so b sees the exports a set before require('./b').
     assert_eq!(body, "e/true");
@@ -139,7 +172,10 @@ fn a_cycle_sees_replaced_constructor_export_before_require() {
 #[test]
 fn an_esm_file_can_import_a_cjs_one() {
     let body = answered(&[
-        ("app.ts", "import lib from './lib.cjs';\nexport default { fetch() { return new Response(lib.v); } };\n"),
+        (
+            "app.ts",
+            "import lib from './lib.cjs';\nexport default { fetch() { return new Response(lib.v); } };\n",
+        ),
         ("lib.cjs", "module.exports = { v: 'default' };"),
     ]);
     assert_eq!(body, "default");
@@ -172,7 +208,10 @@ fn a_named_import_of_a_cjs_object_module_exports_finds_the_keys() {
 #[test]
 fn a_name_the_file_does_not_export_is_still_a_compile_error() {
     let dir = tree(&[
-        ("app.ts", "import { missing } from './lib.cjs';\nexport default { fetch() { return new Response('x'); } };\n"),
+        (
+            "app.ts",
+            "import { missing } from './lib.cjs';\nexport default { fetch() { return new Response('x'); } };\n",
+        ),
         ("lib.cjs", "exports.present = 1;\n"),
     ]);
     let error = std::panic::catch_unwind(|| start_file(&dir.join("app.ts")));
@@ -205,10 +244,16 @@ fn create_require_loads_a_cjs_file_json_and_a_package() {
     let body = answered(&[
         ("app.mjs", entry),
         ("app.ts", "export { default } from './app.mjs';\n"),
-        ("lib.cjs", "exports.name = 'lib';\nexports.file = __filename;\n"),
+        (
+            "lib.cjs",
+            "exports.name = 'lib';\nexports.file = __filename;\n",
+        ),
         ("data.json", "{ \"list\": [1, 2, 3] }"),
         ("esm.mjs", "export const value = 'esm';\n"),
-        ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"exports\": { \".\": { \"import\": \"./esm.mjs\", \"require\": \"./main.js\" } } }"),
+        (
+            "node_modules/pkg/package.json",
+            "{ \"name\": \"pkg\", \"exports\": { \".\": { \"import\": \"./esm.mjs\", \"require\": \"./main.js\" } } }",
+        ),
         ("node_modules/pkg/main.js", "module.exports = 'pkg-cjs';"),
         ("node_modules/pkg/esm.mjs", "export default 'pkg-esm';"),
     ]);
@@ -250,8 +295,14 @@ fn create_require_in_rolldowns_shapes_and_beside_top_level_await() {
         ("add.js", "module.exports = (a, b) => a + b;\n"),
         // Only reached by a hand-written `createRequire(..)(..)` on a path never taken: it is not
         // loaded ahead of the call, so its throwing does not stop the program.
-        ("throws.js", "throw new Error('loaded ahead of its call');\n"),
-        ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"main\": \"main.js\" }"),
+        (
+            "throws.js",
+            "throw new Error('loaded ahead of its call');\n",
+        ),
+        (
+            "node_modules/pkg/package.json",
+            "{ \"name\": \"pkg\", \"main\": \"main.js\" }",
+        ),
         ("node_modules/pkg/main.js", "module.exports = 'pkg-cjs';"),
     ]);
     assert_eq!(body, "5|pkg-cjs|true|not called");
@@ -279,13 +330,25 @@ fn imports_tree(app: &str) -> Vec<(&str, &str)> {
         ("src/internal/deep/b.js", "export default 'internal-b';\n"),
         ("src/cond.mjs", "export default 'cond-import';\n"),
         ("src/cond.cjs", "module.exports = 'cond-require';\n"),
-        ("node_modules/dep/package.json", "{ \"name\": \"dep\", \"exports\": { \"import\": \"./esm.mjs\", \"require\": \"./main.cjs\" } }"),
+        (
+            "node_modules/dep/package.json",
+            "{ \"name\": \"dep\", \"exports\": { \"import\": \"./esm.mjs\", \"require\": \"./main.cjs\" } }",
+        ),
         ("node_modules/dep/esm.mjs", "export default 'dep-esm';\n"),
         ("node_modules/dep/main.cjs", "module.exports = 'dep-cjs';\n"),
         // A package inside node_modules reads its own imports, not the app's.
-        ("node_modules/styled/package.json", "{ \"name\": \"styled\", \"type\": \"module\", \"exports\": \"./index.js\", \"imports\": { \"#exact\": \"./vendor/own.js\" } }"),
-        ("node_modules/styled/index.js", "import own from '#exact';\nexport default 'styled:' + own;\n"),
-        ("node_modules/styled/vendor/own.js", "export default 'own';\n"),
+        (
+            "node_modules/styled/package.json",
+            "{ \"name\": \"styled\", \"type\": \"module\", \"exports\": \"./index.js\", \"imports\": { \"#exact\": \"./vendor/own.js\" } }",
+        ),
+        (
+            "node_modules/styled/index.js",
+            "import own from '#exact';\nexport default 'styled:' + own;\n",
+        ),
+        (
+            "node_modules/styled/vendor/own.js",
+            "export default 'own';\n",
+        ),
     ]
 }
 
@@ -309,7 +372,10 @@ fn package_imports_resolve_from_an_esm_file() {
           return new Response(out);\n\
         } };\n";
     let body = answered(&imports_tree(app));
-    assert_eq!(body, "exact|internal-a|internal-b|cond-import|dep-esm|styled:own|true|true");
+    assert_eq!(
+        body,
+        "exact|internal-a|internal-b|cond-import|dep-esm|styled:own|true|true"
+    );
 }
 
 #[test]
@@ -322,7 +388,10 @@ fn package_imports_resolve_from_require() {
         const out = [cond, dep, a.default ?? a, missing].join('|');\n\
         export default { fetch() { return new Response(out); } };\n";
     let body = answered(&imports_tree(app));
-    assert_eq!(body, "cond-require|dep-cjs|internal-a|MODULE_NOT_FOUND:true");
+    assert_eq!(
+        body,
+        "cond-require|dep-cjs|internal-a|MODULE_NOT_FOUND:true"
+    );
 }
 
 #[test]
@@ -340,21 +409,35 @@ fn package_imports_resolve_through_create_require() {
 
 fn tested(files: &[(&str, &str)]) {
     use libxmasrt::host::Host;
-    use libxmasrt::testrun::{run_file, Options};
+    use libxmasrt::testrun::{Options, run_file};
     let dir = tree(files);
-    let result = run_file(&dir.join("a.test.mjs"), &Options::default(), Host::capture());
+    let result = run_file(
+        &dir.join("a.test.mjs"),
+        &Options::default(),
+        Host::capture(),
+    );
     assert!(result.error.is_none(), "{:?}", result.error);
-    assert!(result.pass > 0 && result.fail == 0, "pass {} fail {}", result.pass, result.fail);
+    assert!(
+        result.pass > 0 && result.fail == 0,
+        "pass {} fail {}",
+        result.pass,
+        result.fail
+    );
 }
 
 fn checks(imports: &str, assertions: &str) -> String {
-    format!("import {{ test, expect }} from 'xmas:test';\n{imports}\ntest('names', () => {{ {assertions} }});\n")
+    format!(
+        "import {{ test, expect }} from 'xmas:test';\n{imports}\ntest('names', () => {{ {assertions} }});\n"
+    )
 }
 
 #[test]
 fn named_import_of_exports_dot_name() {
     tested(&[
-        ("a.test.mjs", &checks("import { Foo } from './a.cjs';", "expect(Foo).toBe(1);")),
+        (
+            "a.test.mjs",
+            &checks("import { Foo } from './a.cjs';", "expect(Foo).toBe(1);"),
+        ),
         ("a.cjs", "exports.Foo = 1;\n"),
     ]);
 }
@@ -364,7 +447,10 @@ fn named_import_of_a_define_property_getter() {
     tested(&[
         (
             "a.test.mjs",
-            &checks("import { Foo, Bar } from './a.cjs';", "expect(Foo).toBe(7); expect(Bar).toBe(8);"),
+            &checks(
+                "import { Foo, Bar } from './a.cjs';",
+                "expect(Foo).toBe(7); expect(Bar).toBe(8);",
+            ),
         ),
         (
             "a.cjs",
@@ -378,15 +464,27 @@ fn named_import_of_a_define_property_getter() {
 #[test]
 fn named_import_of_a_module_exports_object_literal() {
     tested(&[
-        ("a.test.mjs", &checks("import { Baz, qux } from './a.cjs';", "expect(Baz).toBe(4); expect(qux()).toBe(5);")),
-        ("a.cjs", "function qux() { return 5; }\nmodule.exports = { Baz: 4, qux };\n"),
+        (
+            "a.test.mjs",
+            &checks(
+                "import { Baz, qux } from './a.cjs';",
+                "expect(Baz).toBe(4); expect(qux()).toBe(5);",
+            ),
+        ),
+        (
+            "a.cjs",
+            "function qux() { return 5; }\nmodule.exports = { Baz: 4, qux };\n",
+        ),
     ]);
 }
 
 #[test]
 fn named_import_through_module_exports_require() {
     tested(&[
-        ("a.test.mjs", &checks("import { Bar } from './b.cjs';", "expect(Bar).toBe(2);")),
+        (
+            "a.test.mjs",
+            &checks("import { Bar } from './b.cjs';", "expect(Bar).toBe(2);"),
+        ),
         ("a.cjs", "exports.Bar = 2;\n"),
         ("b.cjs", "module.exports = require('./a.cjs');\n"),
     ]);
@@ -395,7 +493,10 @@ fn named_import_through_module_exports_require() {
 #[test]
 fn default_import_through_module_exports_require() {
     tested(&[
-        ("a.test.mjs", &checks("import m from './b.cjs';", "expect(m.Bar).toBe(2);")),
+        (
+            "a.test.mjs",
+            &checks("import m from './b.cjs';", "expect(m.Bar).toBe(2);"),
+        ),
         ("a.cjs", "exports.Bar = 2;\n"),
         ("b.cjs", "module.exports = require('./a.cjs');\n"),
     ]);
@@ -432,7 +533,10 @@ fn named_import_through_a_node_env_switch_between_two_files() {
                  expect(onlyInProduction).toBe(undefined); expect(ns.DefaultEventPriority).toBe(32);",
             ),
         ),
-        ("node_modules/pkg/package.json", "{ \"name\": \"pkg\", \"main\": \"index.js\" }"),
+        (
+            "node_modules/pkg/package.json",
+            "{ \"name\": \"pkg\", \"main\": \"index.js\" }",
+        ),
         ("node_modules/pkg/index.js", index),
         (
             "node_modules/pkg/cjs/pkg.development.js",
@@ -450,13 +554,22 @@ fn named_import_through_a_ternary_and_a_required_local() {
     tested(&[
         (
             "a.test.mjs",
-            &checks("import { one, two } from './b.cjs';\nimport { three } from './c.cjs';", "expect(one).toBe(1); expect(two).toBe(undefined); expect(three).toBe(3);"),
+            &checks(
+                "import { one, two } from './b.cjs';\nimport { three } from './c.cjs';",
+                "expect(one).toBe(1); expect(two).toBe(undefined); expect(three).toBe(3);",
+            ),
         ),
         ("one.cjs", "exports.one = 1;\n"),
         ("two.cjs", "exports.two = 2;\n"),
         ("three.cjs", "exports.three = 3;\n"),
-        ("b.cjs", "module.exports = typeof process === 'object' ? require('./one.cjs') : require('./two.cjs');\n"),
-        ("c.cjs", "const impl = require('./three.cjs');\nmodule.exports = impl;\n"),
+        (
+            "b.cjs",
+            "module.exports = typeof process === 'object' ? require('./one.cjs') : require('./two.cjs');\n",
+        ),
+        (
+            "c.cjs",
+            "const impl = require('./three.cjs');\nmodule.exports = impl;\n",
+        ),
     ]);
 }
 
@@ -471,7 +584,10 @@ fn named_import_of_object_assign_and_babel_and_esbuild_reexports() {
             ),
         ),
         ("inner.cjs", "exports.inner = 'in';\n"),
-        ("assign.cjs", "Object.assign(exports, require('./inner.cjs'), { extra: 1 });\n"),
+        (
+            "assign.cjs",
+            "Object.assign(exports, require('./inner.cjs'), { extra: 1 });\n",
+        ),
         (
             "babel.cjs",
             "'use strict';\nObject.defineProperty(exports, '__esModule', { value: true });\nvar _inner = require('./inner.cjs');\n\
@@ -508,7 +624,16 @@ fn a_file_the_scan_cannot_read_falls_back_to_its_module_exports() {
 #[test]
 fn computed_exports_assignments_fall_back_too() {
     tested(&[
-        ("a.test.mjs", &checks("import { x, y } from './loop.cjs';", "expect(x).toBe('x'); expect(y).toBe('y');")),
-        ("loop.cjs", "for (const name of ['x', 'y']) exports[name] = name;\n"),
+        (
+            "a.test.mjs",
+            &checks(
+                "import { x, y } from './loop.cjs';",
+                "expect(x).toBe('x'); expect(y).toBe('y');",
+            ),
+        ),
+        (
+            "loop.cjs",
+            "for (const name of ['x', 'y']) exports[name] = name;\n",
+        ),
     ]);
 }

@@ -360,7 +360,11 @@ fn static_esm_imports_remain_strict_link_errors() {
             err.contains(needle),
             "{name}: expected error mentioning {needle}, got: {err}"
         );
-        assert_eq!(h.host().console.take(), "", "{name}: entry must not execute");
+        assert_eq!(
+            h.host().console.take(),
+            "",
+            "{name}: entry must not execute"
+        );
     }
 }
 

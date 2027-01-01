@@ -34,10 +34,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |_scope: &mut Scope<'_>, key: String| -> Result<Value, RuntimeError> {
                     let (id, accept) = state.open_ws(&key);
                     let text = format!("{id}\0{accept}");
-                    Ok(Value::String(
-                        JsString::try_from_utf8(&text)
-                            .map_err(|_| RuntimeError::Invariant("the accept value is not text"))?,
-                    ))
+                    Ok(Value::String(JsString::try_from_utf8(&text).map_err(
+                        |_| RuntimeError::Invariant("the accept value is not text"),
+                    )?))
                 },
             )
             .map_err(|error| format!("__ws_new: {error}"))?;
@@ -118,7 +117,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__ws_send",
                 3,
-                move |scope: &mut Scope<'_>, id: f64, data: Value, binary: bool| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      data: Value,
+                      binary: bool|
+                      -> Result<Value, RuntimeError> {
                     let payload = bytes::take(scope, &data)?;
                     let Some(ws) = state.ws(id as u64) else {
                         return Ok(Value::Bool(false));
@@ -228,7 +231,10 @@ fn string_list(scope: &mut Scope<'_>, value: &Value) -> Result<Vec<String>, Runt
     let Value::Object(array) = value else {
         return Ok(Vec::new());
     };
-    let len_val = scope.get_property(array, &PropertyKey::from_js_string(JsString::from_static("length")))?;
+    let len_val = scope.get_property(
+        array,
+        &PropertyKey::from_js_string(JsString::from_static("length")),
+    )?;
     let len = f64::from_js(scope, len_val).unwrap_or(0.0).max(0.0) as u32;
     let mut out = Vec::with_capacity(len as usize);
     for i in 0..len {
@@ -239,11 +245,11 @@ fn string_list(scope: &mut Scope<'_>, value: &Value) -> Result<Vec<String>, Runt
     Ok(out)
 }
 
-fn header_pairs(scope: &mut Scope<'_>, value: &Value) -> Result<Vec<(String, String)>, RuntimeError> {
+fn header_pairs(
+    scope: &mut Scope<'_>,
+    value: &Value,
+) -> Result<Vec<(String, String)>, RuntimeError> {
     let items = string_list(scope, value)?;
     let (pairs, _) = items.as_chunks::<2>();
-    Ok(pairs
-        .iter()
-        .map(|[k, v]| (k.clone(), v.clone()))
-        .collect())
+    Ok(pairs.iter().map(|[k, v]| (k.clone(), v.clone())).collect())
 }

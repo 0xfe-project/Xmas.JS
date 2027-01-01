@@ -174,9 +174,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     {
         driver
             .context()
-            .define_function(&global, "__process_cpu_usage", 0, move |_: &mut Scope<'_>| {
-                text(&cpu_usage())
-            })
+            .define_function(
+                &global,
+                "__process_cpu_usage",
+                0,
+                move |_: &mut Scope<'_>| text(&cpu_usage()),
+            )
             .map_err(|error| format!("__process_cpu_usage: {error}"))?;
     }
 
@@ -188,7 +191,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__process_write",
                 2,
-                move |scope: &mut Scope<'_>, stream: String, body: Value| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      stream: String,
+                      body: Value|
+                      -> Result<Value, RuntimeError> {
                     let stream = if stream == "stderr" {
                         Stream::Stderr
                     } else {
@@ -245,10 +251,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
         let stdin_state = Rc::clone(&stdin_state);
         driver
             .context()
-            .define_function(&global, "__process_stdin_stop", 0, move |_: &mut Scope<'_>| {
-                stdin_state.stop();
-                Ok::<Value, RuntimeError>(Value::Undefined)
-            })
+            .define_function(
+                &global,
+                "__process_stdin_stop",
+                0,
+                move |_: &mut Scope<'_>| {
+                    stdin_state.stop();
+                    Ok::<Value, RuntimeError>(Value::Undefined)
+                },
+            )
             .map_err(|error| format!("__process_stdin_stop: {error}"))?;
     }
 
@@ -440,7 +451,7 @@ fn parent_pid() -> u32 {
 fn parent_pid() -> u32 {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
     let me = std::process::id();
@@ -579,9 +590,8 @@ fn cpu_usage() -> String {
             )
         };
         if ok != 0 {
-            let to_us = |ft: &FileTime| -> u64 {
-                ((u64::from(ft.high) << 32) | u64::from(ft.low)) / 10
-            };
+            let to_us =
+                |ft: &FileTime| -> u64 { ((u64::from(ft.high) << 32) | u64::from(ft.low)) / 10 };
             (to_us(&user_t), to_us(&kernel))
         } else {
             (0, 0)

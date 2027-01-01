@@ -13,54 +13,54 @@ pub mod child_process;
 pub mod console;
 pub mod crypto;
 pub mod diagnostics_channel;
+pub mod dns;
 pub mod event;
 pub mod exception;
 pub mod exec;
 pub mod fetch;
+#[cfg(feature = "ffi")]
+pub mod ffi;
 pub mod fs;
+pub mod http;
+pub mod http2;
+pub mod https;
+#[cfg(feature = "image-module")]
+pub mod image;
 pub mod intl;
 pub mod module;
+pub mod net;
 pub mod os;
 pub mod path;
 pub mod perf_hooks;
 pub mod process;
 pub mod pty;
+pub mod querystring;
+pub mod readline;
+pub mod readline_promises;
 pub mod realm;
 pub mod semver;
 pub mod server;
 pub mod sockets;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
-#[cfg(feature = "image-module")]
-pub mod image;
-#[cfg(feature = "ffi")]
-pub mod ffi;
-pub mod testing;
 pub mod stream;
 pub mod stream_web;
 pub mod string_decoder;
 pub mod temporal;
+pub mod testing;
 pub mod timers;
+pub mod tls;
 pub mod tty;
 pub mod url;
 pub mod util;
+pub mod util_types;
 #[cfg(feature = "wasm")]
 pub mod wasm;
 pub mod websocket;
+pub mod worker;
+pub mod worker_threads;
 pub mod zlib;
 pub mod zstd;
-pub mod net;
-pub mod http;
-pub mod http2;
-pub mod readline;
-pub mod dns;
-pub mod https;
-pub mod querystring;
-pub mod util_types;
-pub mod tls;
-pub mod worker_threads;
-pub mod worker;
-pub mod readline_promises;
 
 use crate::driver::Driver;
 use tachyon::engine::api::core::Value;
@@ -74,7 +74,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     console::install(driver)?;
     timers::install(driver)?;
     event::install(driver)?;
-    driver.eval(include_str!("../../js/structured_clone.js")).map_err(|error| format!("structuredClone: {error}"))?;
+    driver
+        .eval(include_str!("../../js/structured_clone.js"))
+        .map_err(|error| format!("structuredClone: {error}"))?;
     perf_hooks::install(driver)?;
     diagnostics_channel::install(driver)?;
     async_hooks::install(driver)?;

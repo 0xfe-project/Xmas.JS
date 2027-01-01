@@ -39,7 +39,7 @@ pub fn fetch(specifier: &str, referrer: &str) -> Outcome {
         None => {
             return Outcome::Failed(format!(
                 "installing '{package}' would need a package.json above {referrer}, and there is none"
-            ))
+            ));
         }
     };
     // An import that downloads something is worth one line: it explains a pause and a network call
@@ -127,7 +127,10 @@ fn read_optional(directory: &Path) -> HashSet<String> {
     let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
         return set;
     };
-    if let Some(map) = json.get("optionalDependencies").and_then(|value| value.as_object()) {
+    if let Some(map) = json
+        .get("optionalDependencies")
+        .and_then(|value| value.as_object())
+    {
         set.extend(map.keys().cloned());
     }
     if let Some(meta) = json

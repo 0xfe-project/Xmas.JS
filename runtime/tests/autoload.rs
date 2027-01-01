@@ -44,7 +44,10 @@ fn an_import_of_a_package_nobody_installed_installs_it() {
     );
     // A run does not decide what the project depends on: package.json is as it was.
     let manifest = std::fs::read_to_string(root.join("package.json")).expect("package.json");
-    assert!(!manifest.contains("nanoid"), "package.json is untouched: {manifest}");
+    assert!(
+        !manifest.contains("nanoid"),
+        "package.json is untouched: {manifest}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -54,7 +57,11 @@ fn a_missing_package_in_a_project_with_no_manifest_says_so() {
     let _ = std::fs::remove_dir_all(&root);
     create_dir_all(&root).expect("directory");
     let entry = root.join("app.ts");
-    std::fs::write(&entry, "import left_pad_that_is_not_here from 'left-pad';\n").expect("app.ts");
+    std::fs::write(
+        &entry,
+        "import left_pad_that_is_not_here from 'left-pad';\n",
+    )
+    .expect("app.ts");
 
     let mut h = Harness::with_modules();
     let message = h.import_file(&entry).expect_err("no package.json above it");

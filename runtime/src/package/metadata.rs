@@ -6,15 +6,15 @@ use std::{
 
 use crate::package::{
     npm::PlatformMap,
-    util::{get_node_cpu, get_node_os, VersionSpecifier},
+    util::{VersionSpecifier, get_node_cpu, get_node_os},
 };
 use color_eyre::eyre::Result;
 use compact_str::{CompactString, ToCompactString};
 use node_semver::Version;
 use rustc_hash::FxHashMap;
 use serde::{
-    de::{self},
     Deserialize, Serialize,
+    de::{self},
 };
 use serde_json::Value;
 

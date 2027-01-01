@@ -9,8 +9,8 @@ use std::net::TcpStream;
 use std::pin::Pin;
 use std::time::Duration;
 
+use libxmasrt::host::server::{Server, no_upgrade, serve};
 use trillium::Conn;
-use libxmasrt::host::server::{no_upgrade, serve, Server};
 
 type Answer = Pin<Box<dyn Future<Output = Conn>>>;
 
@@ -22,7 +22,8 @@ fn echo() -> impl Fn(Conn) -> Answer {
             let target = conn.path_and_query().to_string();
             let body = conn.request_body().read_string().await.unwrap_or_default();
             let text = format!("{method} {target} [{body}]");
-            conn.with_response_header("content-type", "text/plain").ok(text)
+            conn.with_response_header("content-type", "text/plain")
+                .ok(text)
         })
     }
 }
@@ -72,7 +73,10 @@ impl Client {
         let length = head
             .to_ascii_lowercase()
             .split("\r\n")
-            .find_map(|line| line.strip_prefix("content-length:").map(|value| value.trim().to_string()))
+            .find_map(|line| {
+                line.strip_prefix("content-length:")
+                    .map(|value| value.trim().to_string())
+            })
             .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(0);
 
@@ -94,7 +98,9 @@ impl Client {
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 #[test]

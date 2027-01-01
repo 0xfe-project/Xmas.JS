@@ -100,8 +100,15 @@ impl Drop for Service {
 }
 
 fn sc(args: &[&str]) -> String {
-    let out = Command::new("sc.exe").args(args).output().expect("sc.exe runs");
-    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    let out = Command::new("sc.exe")
+        .args(args)
+        .output()
+        .expect("sc.exe runs");
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
 }
 
 fn wait_for(service: &Service, log: &PathBuf, state: &str) -> String {
@@ -127,7 +134,10 @@ fn the_service_control_manager_starts_and_stops_an_xmas_service() {
     let name = format!("xmas-test-{}", std::process::id());
     let dir = std::env::temp_dir().join(&name);
     std::fs::create_dir_all(&dir).unwrap();
-    let service = Service { name: name.clone(), dir: dir.clone() };
+    let service = Service {
+        name: name.clone(),
+        dir: dir.clone(),
+    };
     let log = dir.join("service.log");
     let script = dir.join("service.mjs");
     let quote = |text: &str| format!("{text:?}");
@@ -138,12 +148,20 @@ fn the_service_control_manager_starts_and_stops_an_xmas_service() {
             .replace("__LOG__", &quote(&log.to_string_lossy())),
     )
     .unwrap();
-    let bin = format!("\"{}\" \"{}\"", env!("CARGO_BIN_EXE_xmas"), script.display());
+    let bin = format!(
+        "\"{}\" \"{}\"",
+        env!("CARGO_BIN_EXE_xmas"),
+        script.display()
+    );
     let created = sc(&["create", &name, "binPath=", &bin, "start=", "demand"]);
     assert!(created.contains("SUCCESS"), "sc create: {created}");
 
     let started = sc(&["start", &name]);
-    assert!(!started.contains("FAILED"), "sc start: {started}\nlog:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
+    assert!(
+        !started.contains("FAILED"),
+        "sc start: {started}\nlog:\n{}",
+        std::fs::read_to_string(&log).unwrap_or_default()
+    );
     wait_for(&service, &log, "RUNNING");
 
     let stopping = sc(&["stop", &name]);
@@ -152,7 +170,10 @@ fn the_service_control_manager_starts_and_stops_an_xmas_service() {
 
     let written = std::fs::read_to_string(&log).unwrap_or_default();
     println!("{written}");
-    assert!(written.contains("ServiceMain argc=1 handler=true status=true"), "{written}");
+    assert!(
+        written.contains("ServiceMain argc=1 handler=true status=true"),
+        "{written}"
+    );
     assert!(written.contains("running reported=1"), "{written}");
     assert!(written.contains("control 1"), "{written}");
     assert!(written.contains("stopped reported=1"), "{written}");

@@ -115,7 +115,10 @@ mod imp {
             let dup_cloexec = |fd: RawFd| -> Result<RawFd, String> {
                 let duped = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
                 if duped < 0 {
-                    Err(format!("fcntl F_DUPFD_CLOEXEC: {}", std::io::Error::last_os_error()))
+                    Err(format!(
+                        "fcntl F_DUPFD_CLOEXEC: {}",
+                        std::io::Error::last_os_error()
+                    ))
                 } else {
                     Ok(duped)
                 }
@@ -244,7 +247,8 @@ mod imp {
                                 revents: 0,
                             },
                         ];
-                        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
+                        let rc =
+                            unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) };
                         if rc < 0 {
                             let err = std::io::Error::last_os_error();
                             if err.kind() == std::io::ErrorKind::Interrupted {
@@ -272,14 +276,21 @@ mod imp {
                                     _ => break,
                                 }
                             }
-                        } else if (fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+                        } else if (fds[0].revents
+                            & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL))
+                            != 0
                         {
                             break;
                         }
                     }
 
                     // Only the reader closes `master_fd` and `wake_r`, preventing fd reuse races.
-                    if let Some(fd) = shared.master.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    if let Some(fd) = shared
+                        .master
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    {
                         unsafe {
                             libc::close(fd);
                         }
@@ -310,47 +321,49 @@ mod imp {
                 let child = Arc::clone(&child);
                 let drained = Arc::clone(&drained);
                 let closed_flag = Arc::clone(&closed_flag);
-                std::thread::spawn(move || loop {
-                    let status = {
-                        let mut guard = match child.lock() {
-                            Ok(guard) => guard,
-                            Err(_) => return,
+                std::thread::spawn(move || {
+                    loop {
+                        let status = {
+                            let mut guard = match child.lock() {
+                                Ok(guard) => guard,
+                                Err(_) => return,
+                            };
+                            match guard.try_wait() {
+                                Ok(Some(status)) => status,
+                                Ok(None) => {
+                                    drop(guard);
+                                    std::thread::sleep(WATCH_EVERY);
+                                    continue;
+                                }
+                                Err(_) => return,
+                            }
                         };
-                        match guard.try_wait() {
-                            Ok(Some(status)) => status,
-                            Ok(None) => {
-                                drop(guard);
-                                std::thread::sleep(WATCH_EVERY);
-                                continue;
-                            }
-                            Err(_) => return,
-                        }
-                    };
 
-                    if !closed_flag.load(Ordering::Relaxed) {
-                        let (lock, cv) = &*drained;
-                        let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        let deadline = Instant::now() + DRAIN_GRACE;
-                        while !*done {
-                            let left = deadline.saturating_duration_since(Instant::now());
-                            if left.is_zero() {
-                                break;
-                            }
-                            let (next, res) = cv
-                                .wait_timeout(done, left)
-                                .unwrap_or_else(|e| e.into_inner());
-                            done = next;
-                            if res.timed_out() {
-                                break;
+                        if !closed_flag.load(Ordering::Relaxed) {
+                            let (lock, cv) = &*drained;
+                            let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
+                            let deadline = Instant::now() + DRAIN_GRACE;
+                            while !*done {
+                                let left = deadline.saturating_duration_since(Instant::now());
+                                if left.is_zero() {
+                                    break;
+                                }
+                                let (next, res) = cv
+                                    .wait_timeout(done, left)
+                                    .unwrap_or_else(|e| e.into_inner());
+                                done = next;
+                                if res.timed_out() {
+                                    break;
+                                }
                             }
                         }
+
+                        let _ = exit_tx.blocking_send(PtyExit {
+                            code: status.code(),
+                            signal: status.signal(),
+                        });
+                        return;
                     }
-
-                    let _ = exit_tx.blocking_send(PtyExit {
-                        code: status.code(),
-                        signal: status.signal(),
-                    });
-                    return;
                 });
             }
 
@@ -375,11 +388,7 @@ mod imp {
             let mut written = 0;
             while written < data.len() {
                 let n = unsafe {
-                    libc::write(
-                        fd,
-                        data[written..].as_ptr().cast(),
-                        data.len() - written,
-                    )
+                    libc::write(fd, data[written..].as_ptr().cast(), data.len() - written)
                 };
                 if n > 0 {
                     written += n as usize;
@@ -414,7 +423,10 @@ mod imp {
             };
             if unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) } < 0 {
                 let err = std::io::Error::last_os_error();
-                if matches!(err.raw_os_error(), Some(libc::EIO | libc::EBADF | libc::ENOTTY)) {
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::EIO | libc::EBADF | libc::ENOTTY)
+                ) {
                     return Ok(());
                 }
                 return Err(format!("pty resize: {err}"));
@@ -669,11 +681,7 @@ mod imp {
 
     impl SharedHandles {
         fn close_in_write(&self) {
-            let file = self
-                .in_write
-                .lock()
-                .ok()
-                .and_then(|mut guard| guard.take());
+            let file = self.in_write.lock().ok().and_then(|mut guard| guard.take());
             drop(file);
         }
 
@@ -836,7 +844,10 @@ mod imp {
                 cmd_args.push("/c".to_string());
                 cmd_args.push(resolved_str);
                 cmd_args.extend(args.iter().cloned());
-                (Some(to_wide_null(&cmd_str)), build_command_line(&cmd_str, &cmd_args))
+                (
+                    Some(to_wide_null(&cmd_str)),
+                    build_command_line(&cmd_str, &cmd_args),
+                )
             } else {
                 let app = Path::new(&resolved_str)
                     .is_file()
@@ -848,7 +859,10 @@ mod imp {
             let mut in_read: Handle = std::ptr::null_mut();
             let mut in_write: Handle = std::ptr::null_mut();
             if unsafe { CreatePipe(&mut in_read, &mut in_write, std::ptr::null(), 0) } == 0 {
-                return Err(format!("CreatePipe(in): {}", std::io::Error::last_os_error()));
+                return Err(format!(
+                    "CreatePipe(in): {}",
+                    std::io::Error::last_os_error()
+                ));
             }
             let in_read = unsafe { OwnedHandle::from_raw_handle(in_read) };
             let in_write = unsafe { File::from_raw_handle(in_write) };

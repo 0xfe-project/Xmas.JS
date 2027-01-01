@@ -29,7 +29,10 @@ impl Default for WatchOptions {
     fn default() -> Self {
         Self {
             debounce: DEFAULT_DEBOUNCE,
-            ignore_dirs: DEFAULT_IGNORE_DIRS.iter().map(|s| (*s).to_owned()).collect(),
+            ignore_dirs: DEFAULT_IGNORE_DIRS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
         }
     }
 }
@@ -84,14 +87,8 @@ impl Watcher {
 
     /// Dynamically add another file or directory to this watcher.
     pub fn add_path(&self, path: &Path) -> notify::Result<()> {
-        let mut watcher = self
-            .watcher
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut watcher = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         register_target(&mut watcher, &mut state, path)
     }
 }
@@ -110,9 +107,7 @@ pub fn is_relevant_event_kind(kind: &EventKind) -> bool {
 /// Whether any component of `relative` matches an ignored directory name.
 pub fn has_ignored_component(relative: &Path, ignore_dirs: &BTreeSet<String>) -> bool {
     relative.components().any(|component| match component {
-        Component::Normal(name) => name
-            .to_str()
-            .is_some_and(|text| ignore_dirs.contains(text)),
+        Component::Normal(name) => name.to_str().is_some_and(|text| ignore_dirs.contains(text)),
         _ => false,
     })
 }
@@ -447,25 +442,29 @@ mod tests {
 
     #[test]
     fn event_kind_filter_rejects_access_and_atime() {
-        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, RemoveKind, RenameMode};
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, RemoveKind, RenameMode,
+        };
 
-        assert!(!is_relevant_event_kind(&EventKind::Access(AccessKind::Read)));
-        assert!(!is_relevant_event_kind(&EventKind::Access(AccessKind::Open(
-            AccessMode::Read
-        ))));
-        assert!(!is_relevant_event_kind(&EventKind::Access(AccessKind::Close(
-            AccessMode::Write
-        ))));
+        assert!(!is_relevant_event_kind(&EventKind::Access(
+            AccessKind::Read
+        )));
+        assert!(!is_relevant_event_kind(&EventKind::Access(
+            AccessKind::Open(AccessMode::Read)
+        )));
+        assert!(!is_relevant_event_kind(&EventKind::Access(
+            AccessKind::Close(AccessMode::Write)
+        )));
         assert!(!is_relevant_event_kind(&EventKind::Modify(
             ModifyKind::Metadata(MetadataKind::AccessTime)
         )));
 
-        assert!(is_relevant_event_kind(&EventKind::Modify(ModifyKind::Data(
-            DataChange::Content
-        ))));
-        assert!(is_relevant_event_kind(&EventKind::Modify(ModifyKind::Name(
-            RenameMode::To
-        ))));
+        assert!(is_relevant_event_kind(&EventKind::Modify(
+            ModifyKind::Data(DataChange::Content)
+        )));
+        assert!(is_relevant_event_kind(&EventKind::Modify(
+            ModifyKind::Name(RenameMode::To)
+        )));
         assert!(is_relevant_event_kind(&EventKind::Create(CreateKind::File)));
         assert!(is_relevant_event_kind(&EventKind::Remove(RemoveKind::File)));
     }
@@ -630,18 +629,30 @@ mod tests {
         let dir_b = TempDir::new("dyn-b");
         let entry = dir_a.path().join("entry.ts");
         let dep = dir_b.path().join("dep.ts");
-        fs::write(&entry, "export const a = 1;
-").unwrap();
-        fs::write(&dep, "export const b = 1;
-").unwrap();
+        fs::write(
+            &entry,
+            "export const a = 1;
+",
+        )
+        .unwrap();
+        fs::write(
+            &dep,
+            "export const b = 1;
+",
+        )
+        .unwrap();
 
         let watcher = watch([entry.as_path()]).expect("start watcher");
         watcher.add_path(&dep).expect("add dep path");
         std::thread::sleep(Duration::from_millis(30));
 
         let started = Instant::now();
-        fs::write(&dep, "export const b = 2;
-").unwrap();
+        fs::write(
+            &dep,
+            "export const b = 2;
+",
+        )
+        .unwrap();
         let ev = watcher
             .next_timeout(Duration::from_millis(300))
             .expect("expected change on dynamically added dependency");

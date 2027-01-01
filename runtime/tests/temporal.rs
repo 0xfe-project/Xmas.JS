@@ -4,7 +4,7 @@
 //! number, a value has to come back as an instance of its own class, and an error has to be an
 //! error rather than undefined.
 
-use libxmasrt::testkit::{text_of, Harness};
+use libxmasrt::testkit::{Harness, text_of};
 
 fn eval(script: &str) -> String {
     let mut h = Harness::with_modules();
@@ -184,7 +184,10 @@ fn a_time_zone_reports_the_offset_of_an_instant() {
         JSON.stringify([zone.id, zone.toString(), String(zone.getOffsetNanosecondsFor(instant)),
             zone.equals(new Temporal.TimeZone('Asia/Tokyo'))])"#,
     );
-    assert_eq!(answer, r#"["Asia/Tokyo","Asia/Tokyo","32400000000000",true]"#);
+    assert_eq!(
+        answer,
+        r#"["Asia/Tokyo","Asia/Tokyo","32400000000000",true]"#
+    );
 }
 
 #[test]
@@ -237,8 +240,12 @@ fn the_prelude_leaves_no_helpers_on_the_global() {
             typeof Temporal.Instant,
         ])"#,
     );
-    let undefined7 = r#"["undefined","undefined","undefined","undefined","undefined","undefined","undefined"]"#;
-    assert_eq!(answer, format!(r#"[{undefined7},{undefined7},{undefined7},"function"]"#));
+    let undefined7 =
+        r#"["undefined","undefined","undefined","undefined","undefined","undefined","undefined"]"#;
+    assert_eq!(
+        answer,
+        format!(r#"[{undefined7},{undefined7},{undefined7},"function"]"#)
+    );
 }
 
 /// A script may name its own bindings after Temporal's types without a redeclaration error.

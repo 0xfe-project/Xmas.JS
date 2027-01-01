@@ -24,11 +24,26 @@ use libxmasrt::package::{self, commands, Options};
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (standalone)");
 #[cfg(all(feature = "full-embed", not(feature = "standalone")))]
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (full-embed)");
-#[cfg(all(feature = "small-embed", not(any(feature = "standalone", feature = "full-embed"))))]
+#[cfg(all(
+    feature = "small-embed",
+    not(any(feature = "standalone", feature = "full-embed"))
+))]
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (small-embed)");
-#[cfg(all(feature = "libc", not(any(feature = "standalone", feature = "full-embed", feature = "small-embed"))))]
+#[cfg(all(
+    feature = "libc",
+    not(any(
+        feature = "standalone",
+        feature = "full-embed",
+        feature = "small-embed"
+    ))
+))]
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (libc)");
-#[cfg(not(any(feature = "libc", feature = "standalone", feature = "full-embed", feature = "small-embed")))]
+#[cfg(not(any(
+    feature = "libc",
+    feature = "standalone",
+    feature = "full-embed",
+    feature = "small-embed"
+)))]
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Xmas.JS - A Modern System Scripting Runtime for the JavaScript Era
@@ -200,7 +215,6 @@ enum Commands {
         dir: Option<PathBuf>,
     },
 
-
     /// `xmas <file> [args]`: run a module as a program
     #[command(external_subcommand)]
     Script(Vec<OsString>),
@@ -263,8 +277,9 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
                 Some(value) => value.to_string_lossy().into_owned(),
                 None => return Some(Err("error: -e/--eval requires a script string".to_string())),
             };
-            let mut script_args: Vec<String> =
-                args.map(|value| value.to_string_lossy().into_owned()).collect();
+            let mut script_args: Vec<String> = args
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect();
             if script_args.first().is_some_and(|value| value == "--") {
                 script_args.remove(0);
             }
@@ -278,8 +293,9 @@ fn parse_eval_args() -> Option<Result<EvalArgs, String>> {
         if let Some(code) = text.strip_prefix("--eval=") {
             let code = code.to_owned();
             args.next();
-            let mut script_args: Vec<String> =
-                args.map(|value| value.to_string_lossy().into_owned()).collect();
+            let mut script_args: Vec<String> = args
+                .map(|value| value.to_string_lossy().into_owned())
+                .collect();
             if script_args.first().is_some_and(|value| value == "--") {
                 script_args.remove(0);
             }
@@ -403,7 +419,12 @@ fn main() -> anyhow::Result<()> {
 
         Commands::Init { dir } => cmd_init(dir.as_deref()),
 
-        Commands::Run { name, watch, hmr, args } if PathBuf::from(name.as_str()).is_file() => {
+        Commands::Run {
+            name,
+            watch,
+            hmr,
+            args,
+        } if PathBuf::from(name.as_str()).is_file() => {
             let file = PathBuf::from(name.as_str());
             let (watch_enabled, watch_paths) = parse_watch_flag(&watch);
             if hmr {
@@ -432,11 +453,13 @@ fn main() -> anyhow::Result<()> {
             }
         }
 
-
         Commands::Script(words) => {
             let file = PathBuf::from(&words[0]);
             if !file.is_file() {
-                eprintln!("error: unrecognized subcommand or missing file '{}'", file.display());
+                eprintln!(
+                    "error: unrecognized subcommand or missing file '{}'",
+                    file.display()
+                );
                 std::process::exit(2);
             }
             let script_args: Vec<String> = words
@@ -478,7 +501,11 @@ fn main() -> anyhow::Result<()> {
                 name_pattern: test_name_pattern,
                 preload: cli.preload,
                 concurrency,
-                parallel_exe: if worker { None } else { std::env::current_exe().ok() },
+                parallel_exe: if worker {
+                    None
+                } else {
+                    std::env::current_exe().ok()
+                },
                 worker,
             };
             let root = std::env::current_dir()?;
@@ -501,7 +528,10 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
     libxmasrt::package::progress::set_verbose(options.verbose);
 
     let done = match command {
-        Commands::Build(_) | Commands::Check { .. } | Commands::Init { .. } | Commands::Bundle(_) => {
+        Commands::Build(_)
+        | Commands::Check { .. }
+        | Commands::Init { .. }
+        | Commands::Bundle(_) => {
             unreachable!("build, check, init, and bundle are handled before package_command")
         }
         Commands::Install => commands::cmd_install(&options),
@@ -517,7 +547,9 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
         Commands::Remove { names, dev } => commands::cmd_remove(&names, dev, &options),
         Commands::Why { name, version } => commands::cmd_why(&name, version.as_ref()),
         Commands::Create { name } => commands::cmd_create(&options, &name),
-        Commands::Dlx { name, args } => commands::exec::cmd_download_and_exec(&options, &name, &args),
+        Commands::Dlx { name, args } => {
+            commands::exec::cmd_download_and_exec(&options, &name, &args)
+        }
         Commands::Serve { .. } | Commands::Test { .. } | Commands::Script(_) => {
             unreachable!("serve and test are handled before this")
         }
@@ -527,7 +559,6 @@ fn package_command(command: Commands, options: Options) -> anyhow::Result<()> {
 
     done.map_err(|error| anyhow::anyhow!("{error:#}"))
 }
-
 
 /// Split raw `--watch` values into `(enabled, explicit_paths)`.
 fn parse_watch_flag(raw: &[String]) -> (bool, Vec<PathBuf>) {
@@ -645,12 +676,18 @@ fn cmd_check(files: &[PathBuf]) -> anyhow::Result<()> {
             "jsx" => tachyon_aot::SourceKind::Jsx,
             _ => tachyon_aot::SourceKind::JavaScript,
         };
-        let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("entry.js");
+        let filename = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("entry.js");
         match tachyon_aot::lower_source(filename, &source, kind, tachyon_aot::ParseGoal::Module) {
             Ok(module) => {
                 let compiled = module.functions.iter().filter(|f| f.is_compiled()).count();
                 let fallback = module.functions.len().saturating_sub(compiled);
-                println!("ok {} ({compiled} compiled, {fallback} fallback)", path.display());
+                println!(
+                    "ok {} ({compiled} compiled, {fallback} fallback)",
+                    path.display()
+                );
             }
             Err(diag) => {
                 eprintln!("error {}: {diag}", path.display());
@@ -676,7 +713,8 @@ fn cmd_init(dir: Option<&std::path::Path>) -> anyhow::Result<()> {
         .unwrap_or("xmas-app");
     let toml_path = root.join("xmas.toml");
     if !toml_path.exists() {
-        let toml_body = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/main.ts\"\n");
+        let toml_body =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"src/main.ts\"\n");
         std::fs::write(&toml_path, toml_body)?;
     }
     let pkg_path = root.join("package.json");

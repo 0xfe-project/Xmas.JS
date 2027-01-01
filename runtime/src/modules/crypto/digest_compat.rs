@@ -7,7 +7,9 @@
 use const_oid::{AssociatedOid, ObjectIdentifier};
 use digest::block_api::BlockSizeUser;
 use digest::consts::{U16, U20, U64};
-use digest::{Digest, FixedOutput, FixedOutputReset, HashMarker, Output, OutputSizeUser, Reset, Update};
+use digest::{
+    Digest, FixedOutput, FixedOutputReset, HashMarker, Output, OutputSizeUser, Reset, Update,
+};
 use hmac::{Hmac, KeyInit, Mac, SimpleHmac};
 use sha2::{Sha256, Sha384, Sha512};
 
@@ -234,7 +236,8 @@ impl Macer {
 pub(crate) fn hmac_once(alg: DigestAlg, key: &[u8], data: &[u8]) -> Vec<u8> {
     match alg {
         DigestAlg::Sha1 => {
-            let mut mac = SimpleHmac::<Sha1Compat>::new_from_slice(key).expect("HMAC accepts any key");
+            let mut mac =
+                SimpleHmac::<Sha1Compat>::new_from_slice(key).expect("HMAC accepts any key");
             Mac::update(&mut mac, data);
             mac.finalize().into_bytes().to_vec()
         }
@@ -254,7 +257,8 @@ pub(crate) fn hmac_once(alg: DigestAlg, key: &[u8], data: &[u8]) -> Vec<u8> {
             mac.finalize().into_bytes().to_vec()
         }
         DigestAlg::Md5 => {
-            let mut mac = SimpleHmac::<Md5Compat>::new_from_slice(key).expect("HMAC accepts any key");
+            let mut mac =
+                SimpleHmac::<Md5Compat>::new_from_slice(key).expect("HMAC accepts any key");
             Mac::update(&mut mac, data);
             mac.finalize().into_bytes().to_vec()
         }
@@ -275,7 +279,8 @@ pub(crate) fn hkdf_derive(
     info: &[u8],
     keylen: usize,
 ) -> Result<Vec<u8>, HkdfError> {
-    let alg = DigestAlg::parse(digest).ok_or_else(|| HkdfError::InvalidDigest(digest.to_string()))?;
+    let alg =
+        DigestAlg::parse(digest).ok_or_else(|| HkdfError::InvalidDigest(digest.to_string()))?;
     if keylen == 0 {
         return Err(HkdfError::DeriveFailed);
     }
@@ -286,7 +291,11 @@ pub(crate) fn hkdf_derive(
 
     // RFC 5869 §2.2: if salt is not provided (empty), it is set to a string of HashLen zeros.
     let zero_salt = vec![0u8; hash_len];
-    let salt_key = if salt.is_empty() { &zero_salt[..] } else { salt };
+    let salt_key = if salt.is_empty() {
+        &zero_salt[..]
+    } else {
+        salt
+    };
     let prk = hmac_once(alg, salt_key, ikm);
 
     // RFC 5869 §2.3: Expand.

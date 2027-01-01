@@ -48,9 +48,9 @@ pub fn path_of_file_url(url: &str) -> Option<Cow<'_, str>> {
     match rest.strip_prefix('/') {
         Some(after) if is_drive(after) => Some(Cow::Borrowed(after)),
         Some(_) => Some(Cow::Borrowed(rest)),
-        None if rest.is_empty() || rest.starts_with("localhost/") => {
-            Some(Cow::Borrowed(rest.strip_prefix("localhost").unwrap_or(rest)))
-        }
+        None if rest.is_empty() || rest.starts_with("localhost/") => Some(Cow::Borrowed(
+            rest.strip_prefix("localhost").unwrap_or(rest),
+        )),
         None => Some(Cow::Owned(format!("//{rest}"))),
     }
 }
@@ -147,14 +147,23 @@ mod tests {
 
     #[test]
     fn a_file_url_comes_back_to_the_path_url_of_made_it_from() {
-        assert_eq!(path_of_file_url("file:///home/me/x.ts").as_deref(), Some("/home/me/x.ts"));
-        assert_eq!(path_of_file_url("file:///D:/a/x.ts").as_deref(), Some("D:/a/x.ts"));
+        assert_eq!(
+            path_of_file_url("file:///home/me/x.ts").as_deref(),
+            Some("/home/me/x.ts")
+        );
+        assert_eq!(
+            path_of_file_url("file:///D:/a/x.ts").as_deref(),
+            Some("D:/a/x.ts")
+        );
         assert_eq!(path_of_file_url("file:///D:").as_deref(), Some("D:"));
         assert_eq!(
             path_of_file_url("file://server/share/x.ts").as_deref(),
             Some("//server/share/x.ts")
         );
-        assert_eq!(path_of_file_url("file://localhost/a/x.ts").as_deref(), Some("/a/x.ts"));
+        assert_eq!(
+            path_of_file_url("file://localhost/a/x.ts").as_deref(),
+            Some("/a/x.ts")
+        );
         assert_eq!(path_of_file_url("https://example.com/x.ts"), None);
         for path in ["/home/me/x.ts", "D:/a/x.ts", "//server/share/x.ts"] {
             assert_eq!(

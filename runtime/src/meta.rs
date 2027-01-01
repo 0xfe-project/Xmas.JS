@@ -107,9 +107,14 @@ fn uses(source: &str) -> Uses<'_> {
             continue;
         }
         at = skip_space(bytes, at + 1);
-        let end = bytes[at..].iter().position(|b| !is_ident(*b)).map_or(bytes.len(), |n| at + n);
+        let end = bytes[at..]
+            .iter()
+            .position(|b| !is_ident(*b))
+            .map_or(bytes.len(), |n| at + n);
         let name = &source[at..end];
-        found.names.push((!name.is_empty() && name.is_ascii()).then_some(name));
+        found
+            .names
+            .push((!name.is_empty() && name.is_ascii()).then_some(name));
     }
     found
 }
@@ -218,7 +223,11 @@ fn scan_meta(node: P<Node>, unknown: &mut Option<String>) {
 /// URL is the identity the program wrote and the one its relative imports resolve against.
 fn text(name: &str, url: &str) -> Option<String> {
     // 'dir' and 'dirname' are the same thing here; both are answered.
-    if name != "url" && name != "path" && name != "filename" && name != "dir" && name != "dirname"
+    if name != "url"
+        && name != "path"
+        && name != "filename"
+        && name != "dir"
+        && name != "dirname"
         && name != "file"
     {
         return None;
@@ -234,7 +243,12 @@ fn text(name: &str, url: &str) -> Option<String> {
         // The URL one level up, which is what a relative import joins against and therefore the
         // only useful meaning of a directory for a remote module.
         let parsed = url::Url::parse(url).ok()?;
-        let file = parsed.path().rsplit('/').next().unwrap_or_default().to_owned();
+        let file = parsed
+            .path()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
         let directory = parsed.join(".").ok()?.to_string();
         let directory = directory.trim_end_matches('/').to_owned();
         (directory, file)
@@ -275,7 +289,10 @@ fn text(name: &str, url: &str) -> Option<String> {
 /// The three release flags are derived from NODE_ENV here rather than being separate reads:
 /// PROD when NODE_ENV is exactly "production", DEV when it is anything else, MODE its value.
 pub fn env_object(vars: &BTreeMap<String, String>) -> String {
-    let mode = vars.get("NODE_ENV").map(String::as_str).unwrap_or("development");
+    let mode = vars
+        .get("NODE_ENV")
+        .map(String::as_str)
+        .unwrap_or("development");
     let production = mode == "production";
     let mut out = String::from("(() => { const e = Object.assign(Object.create(null), {");
     let mut first = true;
@@ -306,7 +323,6 @@ pub fn env_object(vars: &BTreeMap<String, String>) -> String {
     out.push_str(" return Object.freeze(e); })()");
     out
 }
-
 
 fn name_of(name: &str) -> String {
     format!("import.meta.{name} is not implemented yet")
@@ -360,7 +376,10 @@ mod tests {
     use super::*;
 
     fn of(source: &str, path: &str, context: &Context) -> BTreeMap<String, Meta> {
-        properties(source, path, path, context).unwrap().into_iter().collect()
+        properties(source, path, path, context)
+            .unwrap()
+            .into_iter()
+            .collect()
     }
 
     fn text_of(source: &str, path: &str, name: &str) -> Meta {
@@ -375,21 +394,36 @@ mod tests {
     fn url_of_a_windows_path() {
         assert_eq!(url_of("D:/a/eta/x.test.ts"), "file:///D:/a/eta/x.test.ts");
         assert_eq!(url_of(r"D:\a\eta\x.test.ts"), "file:///D:/a/eta/x.test.ts");
-        assert_eq!(url_of("//?/D:/a/eta/x.test.ts"), "file:///D:/a/eta/x.test.ts");
-        assert_eq!(url_of(r"\\?\D:\a\eta\x.test.ts"), "file:///D:/a/eta/x.test.ts");
-        assert_eq!(url_of(r"\\?\UNC\server\share\x.ts"), "file://server/share/x.ts");
+        assert_eq!(
+            url_of("//?/D:/a/eta/x.test.ts"),
+            "file:///D:/a/eta/x.test.ts"
+        );
+        assert_eq!(
+            url_of(r"\\?\D:\a\eta\x.test.ts"),
+            "file:///D:/a/eta/x.test.ts"
+        );
+        assert_eq!(
+            url_of(r"\\?\UNC\server\share\x.ts"),
+            "file://server/share/x.ts"
+        );
         assert_eq!(url_of("//server/share/x.ts"), "file://server/share/x.ts");
     }
 
     #[test]
     fn url_of_a_posix_path() {
         assert_eq!(url_of("/a/b/c.ts"), "file:///a/b/c.ts");
-        assert_eq!(url_of("https://example.com/x.ts"), "https://example.com/x.ts");
+        assert_eq!(
+            url_of("https://example.com/x.ts"),
+            "https://example.com/x.ts"
+        );
     }
 
     #[test]
     fn url_is_the_file_itself() {
-        assert_eq!(text_of("export const u = import.meta.url;", "/a/b/c.js", "url"), t("file:///a/b/c.js"));
+        assert_eq!(
+            text_of("export const u = import.meta.url;", "/a/b/c.js", "url"),
+            t("file:///a/b/c.js")
+        );
     }
 
     #[test]
@@ -423,9 +457,27 @@ mod tests {
 
     #[test]
     fn a_module_that_never_mentions_it_is_left_alone() {
-        assert!(properties("export const x = 1;", "/a/b.js", "/a/b.js", &Context::default()).unwrap().is_empty());
+        assert!(
+            properties(
+                "export const x = 1;",
+                "/a/b.js",
+                "/a/b.js",
+                &Context::default()
+            )
+            .unwrap()
+            .is_empty()
+        );
         // The word alone is not a use.
-        assert!(properties("const importer = 1; x.import.meta; metadata;", "/a/b.js", "/a/b.js", &Context::default()).unwrap().is_empty());
+        assert!(
+            properties(
+                "const importer = 1; x.import.meta; metadata;",
+                "/a/b.js",
+                "/a/b.js",
+                &Context::default()
+            )
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
@@ -439,12 +491,19 @@ mod tests {
         // A module the program did not start at is not main, however close to the entry it is.
         assert_eq!(of(source, "/a/c.js", &context)["main"], Meta::Bool(false));
         // A realm with no entry recorded -- a test, an embedded realm -- is nobody's main.
-        assert_eq!(of(source, "/a/b.js", &Context::default())["main"], Meta::Bool(false));
+        assert_eq!(
+            of(source, "/a/b.js", &Context::default())["main"],
+            Meta::Bool(false)
+        );
     }
 
     #[test]
     fn env_and_resolve_are_the_realms_object_and_a_function_of_this_module() {
-        let meta = of("import.meta.env; import.meta.resolve('x');", "/a/b.js", &Context::default());
+        let meta = of(
+            "import.meta.env; import.meta.resolve('x');",
+            "/a/b.js",
+            &Context::default(),
+        );
         assert_eq!(meta["env"], Meta::Env);
         assert_eq!(meta["resolve"], Meta::Resolve("file:///a/b.js".to_owned()));
     }
@@ -468,11 +527,24 @@ mod tests {
 
     #[test]
     fn a_property_this_layer_cannot_answer_is_named() {
-        let error = properties("const m = import.meta.require;", "/a/b.js", "/a/b.js", &Context::default())
-            .unwrap_err();
+        let error = properties(
+            "const m = import.meta.require;",
+            "/a/b.js",
+            "/a/b.js",
+            &Context::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("import.meta.require"), "{error}");
         // `resolve` is a function on the object now, so reading it without calling it is fine.
-        assert!(properties("const r = import.meta.resolve;", "/a/b.js", "/a/b.js", &Context::default()).is_ok());
+        assert!(
+            properties(
+                "const r = import.meta.resolve;",
+                "/a/b.js",
+                "/a/b.js",
+                &Context::default()
+            )
+            .is_ok()
+        );
     }
 
     #[test]

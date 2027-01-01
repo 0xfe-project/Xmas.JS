@@ -21,9 +21,7 @@ mod segment;
 // where a crate names alloc itself, is `no_std`, or uses edition 2018 (this is 2024).
 extern crate alloc;
 
-use tachyon::engine::api::core::{
-    JsString, ObjectRef, PropertyKey, RuntimeError, Scope, Value,
-};
+use tachyon::engine::api::core::{JsString, ObjectRef, PropertyKey, RuntimeError, Scope, Value};
 use temporal_rs::{Instant, TimeZone, ZonedDateTime};
 use timezone_provider::provider::TimeZoneProvider;
 use timezone_provider::tzif::CompiledTzdbProvider;

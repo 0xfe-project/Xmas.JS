@@ -37,7 +37,10 @@ fn without_the_feature_importing_says_which_build_has_it() {
         )
         .expect("the probe module runs");
     let error = text_of(&h.property(&namespace, "result").unwrap()).unwrap();
-    assert!(error.contains("'xmas:ffi' is not in this build of xmas"), "{error}");
+    assert!(
+        error.contains("'xmas:ffi' is not in this build of xmas"),
+        "{error}"
+    );
     assert!(error.contains("libc build"), "{error}");
     assert!(error.contains("docs/ffi.md"), "{error}");
     let bun = text_of(&h.property(&namespace, "bun").unwrap()).unwrap();
@@ -84,7 +87,13 @@ mod enabled {
     #[test]
     fn suffix_names_the_platform() {
         let out = libc_run("suffix.mjs", "return suffix;");
-        let expected = if cfg!(windows) { "dll" } else if cfg!(target_os = "macos") { "dylib" } else { "so" };
+        let expected = if cfg!(windows) {
+            "dll"
+        } else if cfg!(target_os = "macos") {
+            "dylib"
+        } else {
+            "so"
+        };
         assert_eq!(out, expected);
     }
 
@@ -249,15 +258,42 @@ mod enabled {
         assert_eq!(lines.len(), 11, "{out}");
         assert_eq!(lines[0], "TypeError: abs expects 1 argument(s), got 0");
         assert_eq!(lines[1], "TypeError: abs expects 1 argument(s), got 2");
-        assert_eq!(lines[2], "TypeError: argument 0 (i32) must be a number, got a string");
-        assert_eq!(lines[3], "TypeError: argument 0 (i32) must be a number, got a BigInt");
-        assert!(lines[4].starts_with("TypeError: argument 0 (ptr) must be a pointer"), "{out}");
-        assert!(lines[5].starts_with("TypeError: argument 0 (ptr) must be a pointer"), "{out}");
-        assert!(lines[6].starts_with("TypeError: argument 0 (ptr) must be a pointer"), "{out}");
-        assert_eq!(lines[7], "TypeError: abs argument 0: unknown FFI type \"int128\"");
-        assert!(lines[8].starts_with("TypeError: abs argument 0: napi_env"), "{out}");
-        assert_eq!(lines[9], "TypeError: f: linkSymbols needs a ptr for every symbol");
-        assert_eq!(lines[10], "TypeError: toArrayBuffer's ptr must be a non-null pointer");
+        assert_eq!(
+            lines[2],
+            "TypeError: argument 0 (i32) must be a number, got a string"
+        );
+        assert_eq!(
+            lines[3],
+            "TypeError: argument 0 (i32) must be a number, got a BigInt"
+        );
+        assert!(
+            lines[4].starts_with("TypeError: argument 0 (ptr) must be a pointer"),
+            "{out}"
+        );
+        assert!(
+            lines[5].starts_with("TypeError: argument 0 (ptr) must be a pointer"),
+            "{out}"
+        );
+        assert!(
+            lines[6].starts_with("TypeError: argument 0 (ptr) must be a pointer"),
+            "{out}"
+        );
+        assert_eq!(
+            lines[7],
+            "TypeError: abs argument 0: unknown FFI type \"int128\""
+        );
+        assert!(
+            lines[8].starts_with("TypeError: abs argument 0: napi_env"),
+            "{out}"
+        );
+        assert_eq!(
+            lines[9],
+            "TypeError: f: linkSymbols needs a ptr for every symbol"
+        );
+        assert_eq!(
+            lines[10],
+            "TypeError: toArrayBuffer's ptr must be a non-null pointer"
+        );
     }
 
     #[test]
@@ -324,7 +360,9 @@ mod enabled {
              const LIBC = {LIBC:?};\n\
              export const result = String(await (async () => {{ {body} }})());\n"
         );
-        let namespace = h.module(name, &source).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let namespace = h
+            .module(name, &source)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
         let value = h.property(&namespace, "result").unwrap();
         text_of(&value).unwrap_or_default()
     }

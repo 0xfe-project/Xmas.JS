@@ -10,11 +10,11 @@ use bytes::Bytes;
 use h2::Reason;
 use h2::server;
 use http::{HeaderMap, HeaderValue, Response, StatusCode};
+use libxmasrt::entry;
+use libxmasrt::host::{Host, tls};
 use serde_json::Value;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
-use libxmasrt::entry;
-use libxmasrt::host::{Host, tls};
 
 const CA: &str = include_str!("tls/ca.pem");
 const SERVER_CERT: &str = include_str!("tls/server.pem");
@@ -246,10 +246,7 @@ async fn handle_request(
             send.send_trailers(trailers).expect("send trailers-only");
         }
         "/large" => {
-            let resp = Response::builder()
-                .status(StatusCode::OK)
-                .body(())
-                .unwrap();
+            let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
             let Ok(mut send) = respond.send_response(resp, false) else {
                 return;
             };
@@ -275,10 +272,7 @@ async fn handle_request(
             }
         }
         "/cancel-me" => {
-            let resp = Response::builder()
-                .status(StatusCode::OK)
-                .body(())
-                .unwrap();
+            let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
             let Ok(mut send) = respond.send_response(resp, false) else {
                 return;
             };
@@ -290,10 +284,7 @@ async fn handle_request(
             }
         }
         "/rst-mid" => {
-            let resp = Response::builder()
-                .status(StatusCode::OK)
-                .body(())
-                .unwrap();
+            let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
             let Ok(mut send) = respond.send_response(resp, false) else {
                 return;
             };
@@ -305,10 +296,7 @@ async fn handle_request(
             respond.send_reset(Reason::REFUSED_STREAM);
         }
         "/goaway" => {
-            let resp = Response::builder()
-                .status(StatusCode::OK)
-                .body(())
-                .unwrap();
+            let resp = Response::builder().status(StatusCode::OK).body(()).unwrap();
             let _ = respond.send_response(resp, true);
         }
         _ => {
@@ -619,7 +607,11 @@ function tryConnect(url, opts) {{
     assert_eq!(seen["c1Alpn"], "h2c", "{seen}");
     assert_eq!(seen["getRes"]["status"], 200, "{seen}");
     assert_eq!(seen["getRes"]["statusType"], "number", "{seen}");
-    assert_eq!(seen["getRes"]["cookies"], serde_json::json!(["a=1", "b=2"]), "{seen}");
+    assert_eq!(
+        seen["getRes"]["cookies"],
+        serde_json::json!(["a=1", "b=2"]),
+        "{seen}"
+    );
     assert_eq!(seen["getRes"]["reply"], "yes", "{seen}");
     let get_body: Value = serde_json::from_str(seen["getRes"]["body"].as_str().unwrap()).unwrap();
     assert_eq!(get_body["method"], "GET");
@@ -971,7 +963,10 @@ const {{ constants }} = http2;
     assert_eq!(evs[1][1], "ERR_HTTP2_STREAM_ERROR", "{seen}");
 
     assert_eq!(seen["rstRefused"]["aborted"], true, "{seen}");
-    assert_eq!(seen["rstRefused"]["errCode"], "ERR_HTTP2_STREAM_ERROR", "{seen}");
+    assert_eq!(
+        seen["rstRefused"]["errCode"], "ERR_HTTP2_STREAM_ERROR",
+        "{seen}"
+    );
     assert_eq!(seen["rstRefused"]["rstCode"], 7, "{seen}");
 
     let deadline = Instant::now() + Duration::from_secs(2);

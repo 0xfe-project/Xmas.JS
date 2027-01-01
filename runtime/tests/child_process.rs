@@ -99,8 +99,11 @@ fn spawn_hands_the_output_back_as_a_stream() {
 #[test]
 fn exec_collects_the_output_and_calls_back() {
     let mut h = harness();
-    h.eval(&format!("globalThis.command = {:?};", shell_line("printf one", "printf two 1>&2")))
-        .expect("command");
+    h.eval(&format!(
+        "globalThis.command = {:?};",
+        shell_line("printf one", "printf two 1>&2")
+    ))
+    .expect("command");
     h.eval(
         r#"(async () => {
             await new Promise((done) => {
@@ -170,8 +173,11 @@ fn exec_sync_returns_the_output() {
 #[test]
 fn exec_sync_throws_with_the_status_and_the_output() {
     let mut h = harness();
-    h.eval(&format!("globalThis.command = {:?};", shell_line("printf left", "exit 5")))
-        .expect("command");
+    h.eval(&format!(
+        "globalThis.command = {:?};",
+        shell_line("printf left", "exit 5")
+    ))
+    .expect("command");
     h.eval(
         r#"try {
                execSync(command, { encoding: 'utf8' });
@@ -325,7 +331,8 @@ fn with_secret() -> Harness {
 
 /// The names in `env`'s output, one per line, in order.
 #[cfg(unix)]
-const NAMES: &str = r#"(text) => String(text).split('\n').filter(Boolean).map((line) => line.split('=')[0])"#;
+const NAMES: &str =
+    r#"(text) => String(text).split('\n').filter(Boolean).map((line) => line.split('=')[0])"#;
 
 #[cfg(unix)]
 #[test]
@@ -463,7 +470,10 @@ fn spawn_sets_the_real_pid_of_a_child_that_is_still_running() {
     ))
     .expect("eval");
     assert_eq!(h.expect_text("typeof globalThis.pid"), "number");
-    let pid: u32 = h.expect_text("String(globalThis.pid)").parse().expect("an integer pid");
+    let pid: u32 = h
+        .expect_text("String(globalThis.pid)")
+        .parse()
+        .expect("an integer pid");
     assert!(pid > 0);
     assert!(os_lists(pid), "the OS does not list pid {pid}");
     // Still the same number on the object, and it is the process kill() reaches.
@@ -497,7 +507,10 @@ fn spawn_sets_the_real_pid_of_a_child_that_exits_at_once() {
     ))
     .expect("eval");
     run(&mut h, "done");
-    let pid: u32 = h.expect_text("String(globalThis.pid)").parse().expect("an integer pid");
+    let pid: u32 = h
+        .expect_text("String(globalThis.pid)")
+        .parse()
+        .expect("an integer pid");
     assert!(pid > 0);
     assert_ne!(pid, std::process::id());
     assert_eq!(h.expect_text("String(globalThis.after)"), pid.to_string());
@@ -525,7 +538,10 @@ fn spawn_sync_reports_the_pid_its_child_ran_as() {
         "spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8' })"
     };
     h.eval(&format!("globalThis.r = {line};")).expect("eval");
-    let pid: u32 = h.expect_text("String(r.pid)").parse().expect("an integer pid");
+    let pid: u32 = h
+        .expect_text("String(r.pid)")
+        .parse()
+        .expect("an integer pid");
     assert!(pid > 0);
     if !cfg!(windows) {
         // The shell prints its own pid: the same number spawnSync reports.
@@ -566,7 +582,10 @@ fn spawn_with_unref_lets_the_event_loop_finish() {
     h.driver().run_until_idle_blocking().expect("idle");
     let elapsed = started.elapsed();
     let _ = h.eval("globalThis.child.kill('SIGKILL');");
-    assert!(elapsed < std::time::Duration::from_secs(5), "unref'd child blocked loop for {elapsed:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "unref'd child blocked loop for {elapsed:?}"
+    );
 }
 
 #[cfg(windows)]

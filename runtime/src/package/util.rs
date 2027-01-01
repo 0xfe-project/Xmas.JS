@@ -1,11 +1,11 @@
-use color_eyre::eyre::{Context, Result};
 use color_eyre::Report;
+use color_eyre::eyre::{Context, Result};
 use compact_str::{CompactString, ToCompactString};
 use node_semver::{Range, Version};
 use serde::de::DeserializeOwned;
-use serde::{de::Error, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::Error};
 use serde_json::Value;
-use std::fs::{read_to_string, File};
+use std::fs::{File, read_to_string};
 use std::future::Future;
 use std::io::ErrorKind;
 use std::io::Write;

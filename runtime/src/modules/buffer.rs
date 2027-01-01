@@ -70,8 +70,7 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
              value: Value,
              encoding: String|
              -> Result<Value, RuntimeError> {
-                let decoded =
-                    bytes::with_bytes(scope, &value, |raw| decode_fatal(raw, &encoding))?;
+                let decoded = bytes::with_bytes(scope, &value, |raw| decode_fatal(raw, &encoding))?;
                 let text = match decoded {
                     Ok(text) => text,
                     Err(error) => {
@@ -98,7 +97,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     let exports = super::collect(
         driver,
         &module,
-        &["Buffer", "Blob", "atob", "btoa", "isAscii", "isUtf8", "default"],
+        &[
+            "Buffer", "Blob", "atob", "btoa", "isAscii", "isUtf8", "default",
+        ],
     )?;
     super::define_with_alias(driver, "buffer", exports.clone())?;
     let blob = super::collect(driver, &module, &["Blob"])?;

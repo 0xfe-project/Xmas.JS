@@ -2,8 +2,8 @@
 
 use color_eyre::eyre::{ContextCompat, Result};
 use compact_str::ToCompactString;
-use rand::distributions::Alphanumeric;
 use rand::Rng;
+use rand::distributions::Alphanumeric;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::env::{current_dir, current_exe, set_current_dir, temp_dir};
@@ -19,10 +19,18 @@ use crate::package::progress::log_verbose;
 use crate::package::util::save_package;
 
 /// Execute the exec command.
-pub fn cmd_exec(args: &crate::package::Options, exe: &OsString, cmd_args: &[OsString]) -> Result<()> {
+pub fn cmd_exec(
+    args: &crate::package::Options,
+    exe: &OsString,
+    cmd_args: &[OsString],
+) -> Result<()> {
     install(args)?;
 
-    exec_with_args(exe.as_ref(), cmd_args, vec![(OsString::from("PATH"), new_path()?)])
+    exec_with_args(
+        exe.as_ref(),
+        cmd_args,
+        vec![(OsString::from("PATH"), new_path()?)],
+    )
 }
 
 /// Execute the download-and-exec (x) command.
@@ -84,11 +92,9 @@ fn asks_for_node(path: &Path) -> bool {
         Some(env) if env.ends_with("/env") || env == "env" => {
             words.find(|w| !w.starts_with('-')) == Some("node")
         }
-        Some(interpreter) => {
-            Path::new(interpreter)
-                .file_name()
-                .is_some_and(|name| name == "node")
-        }
+        Some(interpreter) => Path::new(interpreter)
+            .file_name()
+            .is_some_and(|name| name == "node"),
         None => false,
     }
 }

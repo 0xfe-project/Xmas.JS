@@ -56,7 +56,10 @@ fn main() {
 
     if std::env::var_os("NOJS").is_some() {
         let server = rust_only(&addr, workers);
-        println!("listening on {} with {workers} worker(s), no js", server.addr());
+        println!(
+            "listening on {} with {workers} worker(s), no js",
+            server.addr()
+        );
         std::thread::park();
     }
 

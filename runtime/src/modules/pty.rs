@@ -76,9 +76,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       -> Result<Value, RuntimeError> {
                     let args: Vec<String> = serde_json::from_str(&args_json)
                         .map_err(|e| throw(scope, &format!("pty args: {e}")))?;
-                    let env = environment(&env_json, &env_current)
-                        .map_err(|e| throw(scope, &e))?;
-                    let cwd = if cwd.is_empty() { None } else { Some(cwd.as_str()) };
+                    let env = environment(&env_json, &env_current).map_err(|e| throw(scope, &e))?;
+                    let cwd = if cwd.is_empty() {
+                        None
+                    } else {
+                        Some(cwd.as_str())
+                    };
                     let cols = cols.clamp(1.0, u16::MAX as f64) as u16;
                     let rows = rows.clamp(1.0, u16::MAX as f64) as u16;
                     let pty = Pty::spawn(&file, &args, cwd, &env, cols, rows)
@@ -137,9 +140,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     pending::start(scope, &pending, async move {
                         match rx.recv().await {
                             Ok(exit) => {
-                                let code = exit.code.map_or_else(|| "null".to_string(), |c| c.to_string());
-                                let signal = exit.signal.map_or_else(|| "null".to_string(), |s| s.to_string());
-                                Ok(Payload::Text(format!("{{\"code\":{code},\"signal\":{signal}}}")))
+                                let code = exit
+                                    .code
+                                    .map_or_else(|| "null".to_string(), |c| c.to_string());
+                                let signal = exit
+                                    .signal
+                                    .map_or_else(|| "null".to_string(), |s| s.to_string());
+                                Ok(Payload::Text(format!(
+                                    "{{\"code\":{code},\"signal\":{signal}}}"
+                                )))
                             }
                             Err(_) => Err("the pty is gone".to_string()),
                         }
@@ -176,7 +185,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__pty_resize",
                 3,
-                move |scope: &mut Scope<'_>, id: f64, cols: f64, rows: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      cols: f64,
+                      rows: f64|
+                      -> Result<Value, RuntimeError> {
                     let cols = cols.clamp(1.0, u16::MAX as f64) as u16;
                     let rows = rows.clamp(1.0, u16::MAX as f64) as u16;
                     if let Some(pty) = state.ptys.borrow().get(&(id as u64)) {
@@ -196,13 +209,17 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__pty_kill",
                 2,
-                move |scope: &mut Scope<'_>, id: f64, signal: Value| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      id: f64,
+                      signal: Value|
+                      -> Result<Value, RuntimeError> {
                     let sig = match signal {
                         Value::Undefined | Value::Null => None,
                         Value::Int(n) => Some(n),
                         Value::Float(n) => Some(n as i32),
-                        Value::String(s) => parse_signal(Some(&s.to_utf8_lossy()))
-                            .map_err(|e| throw(scope, &e))?,
+                        Value::String(s) => {
+                            parse_signal(Some(&s.to_utf8_lossy())).map_err(|e| throw(scope, &e))?
+                        }
                         _ => return Err(throw(scope, "signal must be a string or number")),
                     };
                     if let Some(pty) = state.ptys.borrow().get(&(id as u64)) {

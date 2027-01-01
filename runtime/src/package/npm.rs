@@ -1,6 +1,6 @@
 use color_eyre::{
-    eyre::{eyre, ContextCompat, Result},
     Report,
+    eyre::{ContextCompat, Result, eyre},
 };
 use compact_str::{CompactString, ToCompactString};
 use indexmap::IndexMap;
@@ -9,13 +9,13 @@ use node_semver::Version;
 use owo_colors::OwoColorize;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
+use std::future::Future;
+use std::pin::Pin;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::MAIN_SEPARATOR,
     sync::{Arc, LazyLock},
 };
-use std::future::Future;
-use std::pin::Pin;
 use std::{fmt::Debug, io::Read};
 
 use flate2::read::GzDecoder;
@@ -23,11 +23,11 @@ use tar::Archive;
 
 use crate::package::{
     cache::Cache,
-    config::{read_config, Registry},
-    net,
+    config::{Registry, read_config},
     metadata::{Dist, PackageInfo, PackageMetadata, PackageSpecifier},
+    net,
     progress::{log_progress, log_verbose},
-    util::{decode_json, retry_async, ArcResult, VersionSpecifier},
+    util::{ArcResult, VersionSpecifier, decode_json, retry_async},
 };
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -104,13 +104,14 @@ pub async fn fetch_package(name: &str) -> Result<Arc<RegistryResponse>> {
     static CACHE: LazyLock<Cache<CompactString, ArcResult<Arc<RegistryResponse>>>> =
         LazyLock::new(|| {
             Cache::new(|key: CompactString| {
-                Box::pin(async move {
-                    fetch_package(&key).await.map(Arc::new).map_err(Arc::new)
-                })
+                Box::pin(async move { fetch_package(&key).await.map(Arc::new).map_err(Arc::new) })
             })
         });
 
-    CACHE.get(name.to_compact_string()).await.map_err(Report::msg)
+    CACHE
+        .get(name.to_compact_string())
+        .await
+        .map_err(Report::msg)
 }
 
 /// The version a requirement resolved to, and the package that version belongs to.
@@ -127,9 +128,7 @@ pub fn fetch_versioned_package(
 }
 
 #[tracing::instrument]
-async fn fetch_versioned_package_inner(
-    d: PackageSpecifier,
-) -> Result<(Version, Arc<PackageInfo>)> {
+async fn fetch_versioned_package_inner(d: PackageSpecifier) -> Result<(Version, Arc<PackageInfo>)> {
     log_progress(&format!("Fetched {}", d.name.bright_blue()));
 
     match &d.version {

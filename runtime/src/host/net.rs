@@ -21,7 +21,8 @@ impl Net {
 
     /// Connections with a timeout.
     pub async fn connect_timeout(&self, addr: &str, after: Duration) -> io::Result<TcpStream> {
-        tokio::time::timeout(after, TcpStream::connect(addr)).await
+        tokio::time::timeout(after, TcpStream::connect(addr))
+            .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "connect timed out"))?
     }
 

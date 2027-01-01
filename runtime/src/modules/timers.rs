@@ -73,7 +73,15 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                       repeat: bool,
                       reuse: f64| {
                     set(
-                        &timers, &console, &state, scope, &invoke, callback, ms, args, repeat,
+                        &timers,
+                        &console,
+                        &state,
+                        scope,
+                        &invoke,
+                        callback,
+                        ms,
+                        args,
+                        repeat,
                         reuse as i64,
                     )
                 },

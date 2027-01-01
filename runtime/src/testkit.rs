@@ -200,7 +200,9 @@ impl Harness {
             .execute_module(&bytecode)
             .map_err(|error| format!("failed to execute {name}: {error}"))?;
         // Drain jobs/timers until idle so top-level await resolves before we read exports.
-        self.driver.run_until_idle_blocking().map_err(|e| format!("idle after execute: {e}"))?;
+        self.driver
+            .run_until_idle_blocking()
+            .map_err(|e| format!("idle after execute: {e}"))?;
         self.driver.eval("globalThis.__xmas_ns")
     }
 
@@ -362,8 +364,6 @@ pub fn given_file(content: &str) -> PathBuf {
 }
 
 /// A minimal Rust module function, used as a fixture for define_module.
-pub fn constant(
-    _scope: &mut Scope<'_>,
-) -> Result<Value, tachyon::engine::api::core::RuntimeError> {
+pub fn constant(_scope: &mut Scope<'_>) -> Result<Value, tachyon::engine::api::core::RuntimeError> {
     Ok(Value::Int(42))
 }

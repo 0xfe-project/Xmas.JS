@@ -206,9 +206,10 @@ impl MemorySlot {
         // still holds the instance, so it must not touch the engine, and it is
         // Send + Sync because a memory can be grown from any thread.
         let flag = Arc::clone(&slot.stale);
-        slot.handle.set_grow_listener(Some(Box::new(move |_id, _len| {
-            flag.store(true, Ordering::Release);
-        })));
+        slot.handle
+            .set_grow_listener(Some(Box::new(move |_id, _len| {
+                flag.store(true, Ordering::Release);
+            })));
         slot
     }
 
@@ -303,7 +304,11 @@ fn export_of(
     name: &str,
 ) -> Result<Option<Extern>, RuntimeError> {
     let inst = instance.instance().ok_or_else(|| {
-        wasm_error(scope, "RuntimeError", "instantiated module missing from runtime world")
+        wasm_error(
+            scope,
+            "RuntimeError",
+            "instantiated module missing from runtime world",
+        )
     })?;
     inst.get_export(name)
         .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))
@@ -348,17 +353,11 @@ fn wasm_error(scope: &mut Scope<'_>, class: &str, message: &str) -> RuntimeError
 }
 
 /// `WebAssembly.<class>`, read off the global by name.
-fn wasm_error_constructor(
-    scope: &mut Scope<'_>,
-    class: &str,
-) -> Result<CallableRef, RuntimeError> {
+fn wasm_error_constructor(scope: &mut Scope<'_>, class: &str) -> Result<CallableRef, RuntimeError> {
     let global = scope.global_object()?;
     let key = PropertyKey::from_js_string(JsString::from_static("WebAssembly"));
     let Value::Object(namespace) = scope.get_property(&global, &key)? else {
-        return Err(scope.throw_error(
-            NativeErrorKind::Internal,
-            "WebAssembly is not installed",
-        ));
+        return Err(scope.throw_error(NativeErrorKind::Internal, "WebAssembly is not installed"));
     };
     let key = PropertyKey::from_js_string(JsString::try_from_utf8(class)?);
     let Value::Object(constructor) = scope.get_property(&namespace, &key)? else {
@@ -396,83 +395,105 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
     driver
         .context()
-        .define_function(&global, "__wasm_validate", 1, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let bytes = bytes_of(scope, &value)?.ok_or_else(|| {
-                type_error(scope, "expected a BufferSource of WebAssembly bytes")
-            })?;
-            // validate answers, it never throws: bad bytes are `false`.
-            match WasmModule::new("", &bytes) {
-                Ok(_) => Ok(Value::Bool(true)),
-                Err(_) => Ok(Value::Bool(false)),
-            }
-        })
+        .define_function(
+            &global,
+            "__wasm_validate",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let bytes = bytes_of(scope, &value)?.ok_or_else(|| {
+                    type_error(scope, "expected a BufferSource of WebAssembly bytes")
+                })?;
+                // validate answers, it never throws: bad bytes are `false`.
+                match WasmModule::new("", &bytes) {
+                    Ok(_) => Ok(Value::Bool(true)),
+                    Err(_) => Ok(Value::Bool(false)),
+                }
+            },
+        )
         .map_err(|error| format!("__wasm_validate: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_compile", 1, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let bytes = bytes_of(scope, &value)?.ok_or_else(|| {
-                type_error(scope, "expected a BufferSource of WebAssembly bytes")
-            })?;
-            let module = WasmModule::new("", &bytes).map_err(|error| compile_error(scope, error))?;
-            let signatures = parse_module_signatures(&bytes);
-            let prototype = prototype_of(scope, "Module")?;
-            let slot = Slot::Module(Rc::new(ModuleSlot { module, signatures }));
-            Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
-        })
+        .define_function(
+            &global,
+            "__wasm_compile",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let bytes = bytes_of(scope, &value)?.ok_or_else(|| {
+                    type_error(scope, "expected a BufferSource of WebAssembly bytes")
+                })?;
+                let module =
+                    WasmModule::new("", &bytes).map_err(|error| compile_error(scope, error))?;
+                let signatures = parse_module_signatures(&bytes);
+                let prototype = prototype_of(scope, "Module")?;
+                let slot = Slot::Module(Rc::new(ModuleSlot { module, signatures }));
+                Ok(Value::Object(
+                    scope.new_host_object(slot, Some(&prototype))?,
+                ))
+            },
+        )
         .map_err(|error| format!("__wasm_compile: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_instantiate", 2, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let import_object = scope.arg(1);
-            let slot = match want(scope, &value, "Module") {
-                Ok(slot) => slot,
-                Err(error) => return Err(error),
-            };
-            let slot = match slot {
-                Slot::Module(slot) => slot,
-                _ => {
-                    return Err(type_error(
-                        scope,
-                        "expected a WebAssembly.Module (the slot is not one)",
-                    ))
-                }
-            };
-            let imports = imports_from(scope, &import_object, &slot.module, &slot.signatures)?;
-            let engine = wasm_engine();
-            let mut world = RuntimeWorld::new();
-            let access = world.handle();
-            let id = with_scope(scope, || world.instantiate(&engine, slot.module.clone(), &imports))
+        .define_function(
+            &global,
+            "__wasm_instantiate",
+            2,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let import_object = scope.arg(1);
+                let slot = match want(scope, &value, "Module") {
+                    Ok(slot) => slot,
+                    Err(error) => return Err(error),
+                };
+                let slot = match slot {
+                    Slot::Module(slot) => slot,
+                    _ => {
+                        return Err(type_error(
+                            scope,
+                            "expected a WebAssembly.Module (the slot is not one)",
+                        ));
+                    }
+                };
+                let imports = imports_from(scope, &import_object, &slot.module, &slot.signatures)?;
+                let engine = wasm_engine();
+                let mut world = RuntimeWorld::new();
+                let access = world.handle();
+                let id = with_scope(scope, || {
+                    world.instantiate(&engine, slot.module.clone(), &imports)
+                })
                 .map_err(|error| match take_thrown() {
                     Some(thrown) => thrown,
                     None => link_error(scope, &error.into_parts().1.to_string()),
                 })?;
-            let inst = world.instance(id).ok_or_else(|| {
-                link_error(scope, "instantiated module missing from runtime world")
-            })?;
-            let mut func_refs = HashMap::new();
-            for (index, sig) in slot.signatures.func_types.iter().enumerate() {
-                if let Some(func) = inst.get_func_by_index(index)
-                    && let wnjr_core::Value::Ref(reference, _) = func.to_value()
-                {
-                    func_refs.insert(reference, (index, sig.clone()));
+                let inst = world.instance(id).ok_or_else(|| {
+                    link_error(scope, "instantiated module missing from runtime world")
+                })?;
+                let mut func_refs = HashMap::new();
+                for (index, sig) in slot.signatures.func_types.iter().enumerate() {
+                    if let Some(func) = inst.get_func_by_index(index)
+                        && let wnjr_core::Value::Ref(reference, _) = func.to_value()
+                    {
+                        func_refs.insert(reference, (index, sig.clone()));
+                    }
                 }
-            }
-            let slot = Slot::Instance(Rc::new(InstanceSlot {
-                world,
-                id,
-                access,
-                memories: RefCell::new(Vec::new()),
-                signatures: slot.signatures.clone(),
-                func_refs,
-            }));
-            let prototype = prototype_of(scope, "Instance")?;
-            Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
-        })
+                let slot = Slot::Instance(Rc::new(InstanceSlot {
+                    world,
+                    id,
+                    access,
+                    memories: RefCell::new(Vec::new()),
+                    signatures: slot.signatures.clone(),
+                    func_refs,
+                }));
+                let prototype = prototype_of(scope, "Instance")?;
+                Ok(Value::Object(
+                    scope.new_host_object(slot, Some(&prototype))?,
+                ))
+            },
+        )
         .map_err(|error| format!("__wasm_instantiate: {error}"))?;
 
     driver
@@ -515,31 +536,38 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
 
     driver
         .context()
-        .define_function(&global, "__wasm_new_memory", 3, move |scope: &mut Scope<'_>| {
-            let initial = scope.arg(0);
-            let maximum = scope.arg(1);
-            let shared = scope.arg(2);
-            let Value::Int(initial) = initial else {
-                return Err(type_error(scope, "expected an initial page count"));
-            };
-            let maximum = match maximum {
-                Value::Int(pages) if pages >= 0 => Some(pages as usize),
-                _ => None,
-            };
-            let shared = matches!(shared, Value::Bool(true));
-            let handle = if shared {
-                let Some(maximum) = maximum else {
-                    return Err(type_error(scope, "a shared memory needs a maximum"));
+        .define_function(
+            &global,
+            "__wasm_new_memory",
+            3,
+            move |scope: &mut Scope<'_>| {
+                let initial = scope.arg(0);
+                let maximum = scope.arg(1);
+                let shared = scope.arg(2);
+                let Value::Int(initial) = initial else {
+                    return Err(type_error(scope, "expected an initial page count"));
                 };
-                wnjr_core::MemHandle::new_shared(initial as usize, maximum)
-            } else {
-                wnjr_core::MemHandle::new(initial as usize, maximum)
-            }
-            .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
-            let slot = Slot::Memory(MemorySlot::new(String::new(), handle));
-            let prototype = prototype_of(scope, "Memory")?;
-            Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
-        })
+                let maximum = match maximum {
+                    Value::Int(pages) if pages >= 0 => Some(pages as usize),
+                    _ => None,
+                };
+                let shared = matches!(shared, Value::Bool(true));
+                let handle = if shared {
+                    let Some(maximum) = maximum else {
+                        return Err(type_error(scope, "a shared memory needs a maximum"));
+                    };
+                    wnjr_core::MemHandle::new_shared(initial as usize, maximum)
+                } else {
+                    wnjr_core::MemHandle::new(initial as usize, maximum)
+                }
+                .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
+                let slot = Slot::Memory(MemorySlot::new(String::new(), handle));
+                let prototype = prototype_of(scope, "Memory")?;
+                Ok(Value::Object(
+                    scope.new_host_object(slot, Some(&prototype))?,
+                ))
+            },
+        )
         .map_err(|error| format!("__wasm_new_memory: {error}"))?;
 
     driver
@@ -562,64 +590,81 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             };
             let prototype = prototype_of(scope, "Memory")?;
             let slot = Slot::Memory(slot);
-            Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
+            Ok(Value::Object(
+                scope.new_host_object(slot, Some(&prototype))?,
+            ))
         })
         .map_err(|error| format!("__wasm_memory: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_memory_length", 1, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let Slot::Memory(slot) = want(scope, &value, "Memory")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Memory"));
-            };
-            if !slot.shared {
-                slot.refresh_buffer(scope)?;
-            }
-            Ok(Value::Int((slot.handle.len() / PAGE_SIZE) as i32))
-        })
+        .define_function(
+            &global,
+            "__wasm_memory_length",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let Slot::Memory(slot) = want(scope, &value, "Memory")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Memory"));
+                };
+                if !slot.shared {
+                    slot.refresh_buffer(scope)?;
+                }
+                Ok(Value::Int((slot.handle.len() / PAGE_SIZE) as i32))
+            },
+        )
         .map_err(|error| format!("__wasm_memory_length: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_memory_grow", 2, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let delta = scope.arg(1);
-            let Slot::Memory(slot) = want(scope, &value, "Memory")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Memory"));
-            };
-            let Value::Int(delta) = delta else {
-                return Err(type_error(scope, "expected a number of pages"));
-            };
-            if delta < 0 {
-                return Ok(Value::Int(-1));
-            }
-            match slot.handle.grow(delta as usize) {
-                Ok(previous) => {
-                    // The listener marked it stale; the flush detaches the old
-                    // buffer and makes one over the new length.
-                    slot.refresh_buffer(scope)?;
-                    Ok(Value::Int(previous as i32))
+        .define_function(
+            &global,
+            "__wasm_memory_grow",
+            2,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let delta = scope.arg(1);
+                let Slot::Memory(slot) = want(scope, &value, "Memory")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Memory"));
+                };
+                let Value::Int(delta) = delta else {
+                    return Err(type_error(scope, "expected a number of pages"));
+                };
+                if delta < 0 {
+                    return Ok(Value::Int(-1));
                 }
-                // A grow past the maximum is -1, not an error, as the spec says.
-                Err(_) => Ok(Value::Int(-1)),
-            }
-        })
+                match slot.handle.grow(delta as usize) {
+                    Ok(previous) => {
+                        // The listener marked it stale; the flush detaches the old
+                        // buffer and makes one over the new length.
+                        slot.refresh_buffer(scope)?;
+                        Ok(Value::Int(previous as i32))
+                    }
+                    // A grow past the maximum is -1, not an error, as the spec says.
+                    Err(_) => Ok(Value::Int(-1)),
+                }
+            },
+        )
         .map_err(|error| format!("__wasm_memory_grow: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_memory_buffer", 1, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let Slot::Memory(slot) = want(scope, &value, "Memory")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Memory"));
-            };
-            if !slot.shared {
-                slot.refresh_buffer(scope)?;
-            }
-            let buffer = slot.buffer.borrow().clone();
-            Ok(buffer.unwrap_or(Value::Undefined))
-        })
+        .define_function(
+            &global,
+            "__wasm_memory_buffer",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let Slot::Memory(slot) = want(scope, &value, "Memory")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Memory"));
+                };
+                if !slot.shared {
+                    slot.refresh_buffer(scope)?;
+                }
+                let buffer = slot.buffer.borrow().clone();
+                Ok(buffer.unwrap_or(Value::Undefined))
+            },
+        )
         .map_err(|error| format!("__wasm_memory_buffer: {error}"))?;
 
     // A table and a global are an Extern and nothing else: every operation
@@ -647,7 +692,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 export,
                 instance: Rc::clone(&slot),
             }));
-            Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
+            Ok(Value::Object(
+                scope.new_host_object(slot, Some(&prototype))?,
+            ))
         })
         .map_err(|error| format!("__wasm_table: {error}"))?;
 
@@ -674,229 +721,274 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 export,
                 instance: Rc::clone(&slot),
             }));
-            Ok(Value::Object(scope.new_host_object(slot, Some(&prototype))?))
+            Ok(Value::Object(
+                scope.new_host_object(slot, Some(&prototype))?,
+            ))
         })
         .map_err(|error| format!("__wasm_global: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_table_length", 1, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let Slot::Table(slot) = want(scope, &value, "Table")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Table"));
-            };
-            Ok(Value::Int(slot.export.table_size().unwrap_or(0) as i32))
-        })
+        .define_function(
+            &global,
+            "__wasm_table_length",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let Slot::Table(slot) = want(scope, &value, "Table")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Table"));
+                };
+                Ok(Value::Int(slot.export.table_size().unwrap_or(0) as i32))
+            },
+        )
         .map_err(|error| format!("__wasm_table_length: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_table_get", 2, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let index = scope.arg(1);
-            let Slot::Table(slot) = want(scope, &value, "Table")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Table"));
-            };
-            let Value::Int(index) = index else {
-                return Err(type_error(scope, "expected an element index"));
-            };
-            let Some(size) = slot.export.table_size() else {
-                return Err(type_error(scope, "expected a WebAssembly.Table"));
-            };
-            // Out of range is a RangeError, as the spec says; a table has no
-            // element there to hand back.
-            if index < 0 || index as usize >= size {
-                return Err(match scope.new_native_error(
-                    NativeErrorKind::Range,
-                    &format!("{index} is outside a table of {size} elements"),
-                ) {
-                    Ok(value) => RuntimeError::Exception(value),
-                    Err(error) => error,
+        .define_function(
+            &global,
+            "__wasm_table_get",
+            2,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let index = scope.arg(1);
+                let Slot::Table(slot) = want(scope, &value, "Table")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Table"));
+                };
+                let Value::Int(index) = index else {
+                    return Err(type_error(scope, "expected an element index"));
+                };
+                let Some(size) = slot.export.table_size() else {
+                    return Err(type_error(scope, "expected a WebAssembly.Table"));
+                };
+                // Out of range is a RangeError, as the spec says; a table has no
+                // element there to hand back.
+                if index < 0 || index as usize >= size {
+                    return Err(
+                        match scope.new_native_error(
+                            NativeErrorKind::Range,
+                            &format!("{index} is outside a table of {size} elements"),
+                        ) {
+                            Ok(value) => RuntimeError::Exception(value),
+                            Err(error) => error,
+                        },
+                    );
+                }
+                let Some(element) = slot.export.table_get(index as usize) else {
+                    return Err(type_error(scope, "expected a WebAssembly.Table"));
+                };
+                let element = element
+                    .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
+                if matches!(element, wnjr_core::Value::Ref(reference, _) if reference.is_null()) {
+                    return Ok(Value::Null);
+                }
+                // A funcref is only callable through the instance that owns it, and
+                // the only thing that can call is a JS function closing over it.
+                let reference = Rc::new(RefSlot {
+                    instance: Rc::clone(&slot.instance),
+                    value: element,
                 });
-            }
-            let Some(element) = slot.export.table_get(index as usize) else {
-                return Err(type_error(scope, "expected a WebAssembly.Table"));
-            };
-            let element =
-                element.map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
-            if matches!(element, wnjr_core::Value::Ref(reference, _) if reference.is_null()) {
-                return Ok(Value::Null);
-            }
-            // A funcref is only callable through the instance that owns it, and
-            // the only thing that can call is a JS function closing over it.
-            let reference = Rc::new(RefSlot {
-                instance: Rc::clone(&slot.instance),
-                value: element,
-            });
-            Ok(Value::Object(scope.new_host_object(reference, None)?))
-        })
+                Ok(Value::Object(scope.new_host_object(reference, None)?))
+            },
+        )
         .map_err(|error| format!("__wasm_table_get: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_table_set", 3, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let index = scope.arg(1);
-            let element = scope.arg(2);
-            let Slot::Table(slot) = want(scope, &value, "Table")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Table"));
-            };
-            let Value::Int(index) = index else {
-                return Err(type_error(scope, "expected an element index"));
-            };
-            let Some(size) = slot.export.table_size() else {
-                return Err(type_error(scope, "expected a WebAssembly.Table"));
-            };
-            if index < 0 || index as usize >= size {
-                return Err(match scope.new_native_error(
-                    NativeErrorKind::Range,
-                    &format!("{index} is outside a table of {size} elements"),
-                ) {
-                    Ok(value) => RuntimeError::Exception(value),
-                    Err(error) => error,
-                });
-            }
-            // The only element this version can put in a table is "nothing there": a funcref
-            // needs a closure over this instance's function index, and there is no way to make
-            // one from JS yet. Saying so beats writing a slot that is wrong.
-            // A funcref cannot be made from JS yet: it names a function of one instance, and
-            // storing one means going back through that instance to get its index.
-            let element = match element {
-                Value::Null | Value::Undefined => wnjr_core::Value::Ref(
-                    wnjr_core::RefValue::null(),
-                    wnjr_core::value_type::RefType::nullfuncref(),
-                ),
-                other => wnjr_core::Value::Ref(
-                    wnjr_core::RefValue::externref(intern_externref(other)),
-                    wnjr_core::value_type::RefType::externref(),
-                ),
-            };
-            slot.export
-                .table_set(index as usize, element)
-                .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
-            Ok(Value::Undefined)
-        })
+        .define_function(
+            &global,
+            "__wasm_table_set",
+            3,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let index = scope.arg(1);
+                let element = scope.arg(2);
+                let Slot::Table(slot) = want(scope, &value, "Table")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Table"));
+                };
+                let Value::Int(index) = index else {
+                    return Err(type_error(scope, "expected an element index"));
+                };
+                let Some(size) = slot.export.table_size() else {
+                    return Err(type_error(scope, "expected a WebAssembly.Table"));
+                };
+                if index < 0 || index as usize >= size {
+                    return Err(
+                        match scope.new_native_error(
+                            NativeErrorKind::Range,
+                            &format!("{index} is outside a table of {size} elements"),
+                        ) {
+                            Ok(value) => RuntimeError::Exception(value),
+                            Err(error) => error,
+                        },
+                    );
+                }
+                // The only element this version can put in a table is "nothing there": a funcref
+                // needs a closure over this instance's function index, and there is no way to make
+                // one from JS yet. Saying so beats writing a slot that is wrong.
+                // A funcref cannot be made from JS yet: it names a function of one instance, and
+                // storing one means going back through that instance to get its index.
+                let element = match element {
+                    Value::Null | Value::Undefined => wnjr_core::Value::Ref(
+                        wnjr_core::RefValue::null(),
+                        wnjr_core::value_type::RefType::nullfuncref(),
+                    ),
+                    other => wnjr_core::Value::Ref(
+                        wnjr_core::RefValue::externref(intern_externref(other)),
+                        wnjr_core::value_type::RefType::externref(),
+                    ),
+                };
+                slot.export
+                    .table_set(index as usize, element)
+                    .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
+                Ok(Value::Undefined)
+            },
+        )
         .map_err(|error| format!("__wasm_table_set: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_global_value", 1, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let Slot::Global(slot) = want(scope, &value, "Global")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Global"));
-            };
-            let Some(value) = slot.export.global_value() else {
-                return Err(type_error(scope, "expected a WebAssembly.Global"));
-            };
-            // A global holding a funcref reads back as something callable, the
-            // same way a table element does.
-            if let wnjr_core::Value::Ref(reference, _) = value {
-                if reference.is_null() {
-                    return Ok(Value::Null);
+        .define_function(
+            &global,
+            "__wasm_global_value",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let Slot::Global(slot) = want(scope, &value, "Global")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Global"));
+                };
+                let Some(value) = slot.export.global_value() else {
+                    return Err(type_error(scope, "expected a WebAssembly.Global"));
+                };
+                // A global holding a funcref reads back as something callable, the
+                // same way a table element does.
+                if let wnjr_core::Value::Ref(reference, _) = value {
+                    if reference.is_null() {
+                        return Ok(Value::Null);
+                    }
+                    let reference = Rc::new(RefSlot {
+                        instance: Rc::clone(&slot.instance),
+                        value,
+                    });
+                    return Ok(Value::Object(scope.new_host_object(reference, None)?));
                 }
-                let reference = Rc::new(RefSlot {
-                    instance: Rc::clone(&slot.instance),
-                    value,
-                });
-                return Ok(Value::Object(scope.new_host_object(reference, None)?));
-            }
-            from_wasm_value(scope, &value)
-        })
+                from_wasm_value(scope, &value)
+            },
+        )
         .map_err(|error| format!("__wasm_global_value: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_global_set", 2, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let incoming = scope.arg(1);
-            let Slot::Global(slot) = want(scope, &value, "Global")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Global"));
-            };
-            if slot.export.is_mutable() != Some(true) {
-                return Err(type_error(scope, "this global is not mutable"));
-            }
-            let incoming = match slot.export.global_value() {
-                Some(wnjr_core::Value::I32(_)) => to_wasm_typed(scope, incoming, ValKind::I32)?,
-                Some(wnjr_core::Value::I64(_)) => to_wasm_typed(scope, incoming, ValKind::I64)?,
-                Some(wnjr_core::Value::F32(_)) => to_wasm_typed(scope, incoming, ValKind::F32)?,
-                Some(wnjr_core::Value::F64(_)) => to_wasm_typed(scope, incoming, ValKind::F64)?,
-                _ => to_wasm_value(scope, incoming, 0)?,
-            };
-            slot.export
-                .set_global_value(incoming)
-                .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
-            Ok(Value::Undefined)
-        })
+        .define_function(
+            &global,
+            "__wasm_global_set",
+            2,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let incoming = scope.arg(1);
+                let Slot::Global(slot) = want(scope, &value, "Global")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Global"));
+                };
+                if slot.export.is_mutable() != Some(true) {
+                    return Err(type_error(scope, "this global is not mutable"));
+                }
+                let incoming = match slot.export.global_value() {
+                    Some(wnjr_core::Value::I32(_)) => to_wasm_typed(scope, incoming, ValKind::I32)?,
+                    Some(wnjr_core::Value::I64(_)) => to_wasm_typed(scope, incoming, ValKind::I64)?,
+                    Some(wnjr_core::Value::F32(_)) => to_wasm_typed(scope, incoming, ValKind::F32)?,
+                    Some(wnjr_core::Value::F64(_)) => to_wasm_typed(scope, incoming, ValKind::F64)?,
+                    _ => to_wasm_value(scope, incoming, 0)?,
+                };
+                slot.export
+                    .set_global_value(incoming)
+                    .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
+                Ok(Value::Undefined)
+            },
+        )
         .map_err(|error| format!("__wasm_global_set: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_ref_call", 2, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let Value::Object(object) = value else {
-                return Err(type_error(scope, "expected a function reference"));
-            };
-            let Some(reference) = scope.host_data::<Rc<RefSlot>>(&object)? else {
-                return Err(type_error(scope, "expected a function reference"));
-            };
-            let args = scope.arg(1);
-            let Some(&(func_idx, ref sig)) = (match &reference.value {
-                wnjr_core::Value::Ref(rv, _) => reference.instance.func_refs.get(rv),
-                _ => None,
-            }) else {
-                return Err(wasm_error(
-                    scope,
-                    "RuntimeError",
-                    "the reference is not callable",
-                ));
-            };
-            let args = match sig.as_ref() {
-                Some(sig) => to_wasm_args_typed(scope, &args, &sig.params)?,
-                None => to_wasm_args(scope, &args)?,
-            };
-            let outcome = with_scope(scope, || {
-                reference
-                    .instance
-                    .access
-                    .invoke(reference.instance.id, func_idx, &args)
-            });
-            let results = match outcome {
-                Ok(out) => out,
-                Err(error) => match take_thrown() {
-                    Some(thrown) => return Err(thrown),
-                    None => return Err(wasm_error(scope, "RuntimeError", &error.to_string())),
-                },
-            };
-            from_wasm_results(scope, &results)
-        })
+        .define_function(
+            &global,
+            "__wasm_ref_call",
+            2,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let Value::Object(object) = value else {
+                    return Err(type_error(scope, "expected a function reference"));
+                };
+                let Some(reference) = scope.host_data::<Rc<RefSlot>>(&object)? else {
+                    return Err(type_error(scope, "expected a function reference"));
+                };
+                let args = scope.arg(1);
+                let Some(&(func_idx, ref sig)) = (match &reference.value {
+                    wnjr_core::Value::Ref(rv, _) => reference.instance.func_refs.get(rv),
+                    _ => None,
+                }) else {
+                    return Err(wasm_error(
+                        scope,
+                        "RuntimeError",
+                        "the reference is not callable",
+                    ));
+                };
+                let args = match sig.as_ref() {
+                    Some(sig) => to_wasm_args_typed(scope, &args, &sig.params)?,
+                    None => to_wasm_args(scope, &args)?,
+                };
+                let outcome = with_scope(scope, || {
+                    reference
+                        .instance
+                        .access
+                        .invoke(reference.instance.id, func_idx, &args)
+                });
+                let results = match outcome {
+                    Ok(out) => out,
+                    Err(error) => match take_thrown() {
+                        Some(thrown) => return Err(thrown),
+                        None => return Err(wasm_error(scope, "RuntimeError", &error.to_string())),
+                    },
+                };
+                from_wasm_results(scope, &results)
+            },
+        )
         .map_err(|error| format!("__wasm_ref_call: {error}"))?;
 
     driver
         .context()
-        .define_function(&global, "__wasm_exports", 1, move |scope: &mut Scope<'_>| {
-            let value = scope.arg(0);
-            let Slot::Instance(slot) = want(scope, &value, "Instance")? else {
-                return Err(type_error(scope, "expected a WebAssembly.Instance"));
-            };
-            let inst = slot.instance().ok_or_else(|| {
-                wasm_error(scope, "RuntimeError", "instantiated module missing from runtime world")
-            })?;
-            let names = inst
-                .exports()
-                .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
-            let mut pairs = Vec::with_capacity(names.len());
-            for (name, export) in names {
-                let kind = match export.kind() {
-                    ExternKind::Func => "function",
-                    ExternKind::Memory => "memory",
-                    ExternKind::Table => "table",
-                    ExternKind::Global => "global",
-                    ExternKind::Tag => "tag",
+        .define_function(
+            &global,
+            "__wasm_exports",
+            1,
+            move |scope: &mut Scope<'_>| {
+                let value = scope.arg(0);
+                let Slot::Instance(slot) = want(scope, &value, "Instance")? else {
+                    return Err(type_error(scope, "expected a WebAssembly.Instance"));
                 };
-                pairs.push((name, kind));
-            }
-            pairs_to_array(scope, &pairs)
-        })
+                let inst = slot.instance().ok_or_else(|| {
+                    wasm_error(
+                        scope,
+                        "RuntimeError",
+                        "instantiated module missing from runtime world",
+                    )
+                })?;
+                let names = inst
+                    .exports()
+                    .map_err(|error| wasm_error(scope, "RuntimeError", &error.to_string()))?;
+                let mut pairs = Vec::with_capacity(names.len());
+                for (name, export) in names {
+                    let kind = match export.kind() {
+                        ExternKind::Func => "function",
+                        ExternKind::Memory => "memory",
+                        ExternKind::Table => "table",
+                        ExternKind::Global => "global",
+                        ExternKind::Tag => "tag",
+                    };
+                    pairs.push((name, kind));
+                }
+                pairs_to_array(scope, &pairs)
+            },
+        )
         .map_err(|error| format!("__wasm_exports: {error}"))?;
 
     driver
@@ -991,27 +1083,31 @@ fn imports_from(
                     .get(&(module_name.clone(), field.clone()))
                     .map(|sig| sig.results.clone())
                     .unwrap_or_default();
-                imports.push(Import::func(&module_name, &field, move |_caller, args, results| {
-                    // A trap carries only a fixed message, so the JS exception itself is parked
-                    // for the host function that started this run to pick up afterwards.
-                    let Some(outcome) = running_scope(|scope| {
-                        call_imported(scope, &callable, args, &expected_results)
-                    }) else {
-                        return Err(WasmError::trap("an import was called outside a wasm run"));
-                    };
-                    match outcome {
-                        Ok(values) => {
-                            for (slot, value) in results.iter_mut().zip(values) {
-                                *slot = value;
+                imports.push(Import::func(
+                    &module_name,
+                    &field,
+                    move |_caller, args, results| {
+                        // A trap carries only a fixed message, so the JS exception itself is parked
+                        // for the host function that started this run to pick up afterwards.
+                        let Some(outcome) = running_scope(|scope| {
+                            call_imported(scope, &callable, args, &expected_results)
+                        }) else {
+                            return Err(WasmError::trap("an import was called outside a wasm run"));
+                        };
+                        match outcome {
+                            Ok(values) => {
+                                for (slot, value) in results.iter_mut().zip(values) {
+                                    *slot = value;
+                                }
+                                Ok(())
                             }
-                            Ok(())
+                            Err(error) => {
+                                park_thrown(error);
+                                Err(WasmError::trap("an imported function threw"))
+                            }
                         }
-                        Err(error) => {
-                            park_thrown(error);
-                            Err(WasmError::trap("an imported function threw"))
-                        }
-                    }
-                }));
+                    },
+                ));
             }
             kind => {
                 return Err(link_error(
@@ -1076,7 +1172,11 @@ fn pairs_to_array(scope: &mut Scope<'_>, pairs: &[(String, &str)]) -> Result<Val
         scope.set_property(&pair, &PropertyKey::index(0), text.clone())?;
         let kind = Value::String(JsString::try_from_utf8(kind)?);
         scope.set_property(&pair, &PropertyKey::index(1), kind)?;
-        scope.set_property(&array, &PropertyKey::index(index as u32), Value::Object(pair))?;
+        scope.set_property(
+            &array,
+            &PropertyKey::index(index as u32),
+            Value::Object(pair),
+        )?;
     }
     Ok(Value::Object(array))
 }
@@ -1217,7 +1317,10 @@ fn from_wasm_results(
     }
 }
 
-fn to_wasm_args(scope: &mut Scope<'_>, args: &Value) -> Result<Vec<wnjr_core::Value>, RuntimeError> {
+fn to_wasm_args(
+    scope: &mut Scope<'_>,
+    args: &Value,
+) -> Result<Vec<wnjr_core::Value>, RuntimeError> {
     let Value::Object(array) = args else {
         return Err(type_error(scope, "expected an array of arguments"));
     };
@@ -1279,10 +1382,7 @@ fn prototype_of(scope: &mut Scope<'_>, name: &str) -> Result<ObjectRef, RuntimeE
     let global = scope.global_object()?;
     let key = PropertyKey::from_js_string(JsString::from_static("WebAssembly"));
     let Value::Object(namespace) = scope.get_property(&global, &key)? else {
-        return Err(scope.throw_error(
-            NativeErrorKind::Internal,
-            "WebAssembly is not installed",
-        ));
+        return Err(scope.throw_error(NativeErrorKind::Internal, "WebAssembly is not installed"));
     };
     let key = PropertyKey::from_js_string(JsString::try_from_utf8(name)?);
     let Value::Object(constructor) = scope.get_property(&namespace, &key)? else {
@@ -1379,7 +1479,8 @@ fn parse_module_signatures(bytes: &[u8]) -> ModuleSignatures {
                             };
                             let sig = types.get(type_idx as usize).cloned().flatten();
                             if let Some(ref s) = sig {
-                                out.import_funcs.insert((module_name, field_name), s.clone());
+                                out.import_funcs
+                                    .insert((module_name, field_name), s.clone());
                             }
                             out.func_types.push(sig);
                         }

@@ -1,8 +1,8 @@
 //! t11: Can the test harness replace the old test_async_with / call_test / ModuleEvaluator?
 //! Each test case corresponds to one style in the old harness, with the shape aligned to modules/src/utils/test.rs.
 
-use tachyon::engine::api::core::{RuntimeError, Scope, Value};
 use libxmasrt::testkit::{Harness, given_file, number_of, text_of};
+use tachyon::engine::api::core::{RuntimeError, Scope, Value};
 
 #[test]
 fn eval_number() {

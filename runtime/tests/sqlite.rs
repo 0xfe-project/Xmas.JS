@@ -5,9 +5,8 @@ use libxmasrt::testkit::{Harness, text_of};
 
 fn run(h: &mut Harness, body: &str) -> String {
     // Modules are evaluated as scripts here, so the module comes in through a global.
-    let source = format!(
-        "(function(){{ const {{ Database }} = globalThis.__sqlite_module; {body} }})()"
-    );
+    let source =
+        format!("(function(){{ const {{ Database }} = globalThis.__sqlite_module; {body} }})()");
     match h.eval(&source) {
         Ok(value) => text_of(&value).unwrap_or_else(|| format!("{value:?}")),
         Err(error) => panic!("{body} failed: {error}"),
@@ -154,7 +153,6 @@ fn the_module_is_importable_by_name() {
     let value = h.property(&ns, "out").unwrap();
     assert_eq!(text_of(&value).unwrap(), r#"[{"v":"hi"}]true"#);
 }
-
 
 #[test]
 fn sqlite_error_has_code() {

@@ -11,11 +11,11 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tachyon::engine::api::core::{
     Context, Js, JsString, NativeErrorKind, ObjectRef, PromiseCapability, RuntimeError, Scope,
     Value,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::driver::Driver;
 use crate::host::Payload;
@@ -46,7 +46,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
                         if let Some(read) = crate::vfs::read(&path) {
-                            return read.map(Payload::Bytes).map_err(|error| describe_path(&error, "open", &path));
+                            return read
+                                .map(Payload::Bytes)
+                                .map_err(|error| describe_path(&error, "open", &path));
                         }
                         tokio::fs::read(&path)
                             .await
@@ -142,7 +144,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             Err(error) => Err(describe_path(&error, "stat", &path)),
                             Ok(meta) if meta.is_dir() => {
                                 if !recursive {
-                                    return Err(format!("EISDIR: target is a directory, rm '{path}'"));
+                                    return Err(format!(
+                                        "EISDIR: target is a directory, rm '{path}'"
+                                    ));
                                 }
                                 tokio::fs::remove_dir_all(&target)
                                     .await
@@ -198,7 +202,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 2,
                 move |scope: &mut Scope<'_>, from: String, to: String| {
                     start(scope, &pending, async move {
-                        if let Some(error) = crate::vfs::deny_write(&from).or_else(|| crate::vfs::deny_write(&to)) {
+                        if let Some(error) =
+                            crate::vfs::deny_write(&from).or_else(|| crate::vfs::deny_write(&to))
+                        {
                             return Err(describe_path(&error, "rename", &from));
                         }
                         tokio::fs::rename(&from, &to)
@@ -226,7 +232,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         }
                         // Out of the embedded file system is a copy like any other.
                         if let Some(read) = crate::vfs::read(&from) {
-                            let bytes = read.map_err(|error| describe_path(&error, "copyfile", &from))?;
+                            let bytes =
+                                read.map_err(|error| describe_path(&error, "copyfile", &from))?;
                             tokio::fs::write(&to, bytes)
                                 .await
                                 .map_err(|error| describe_path(&error, "copyfile", &to))?;
@@ -290,7 +297,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             .map_err(|error| describe_path(&error, "scandir", &path))?;
                         let mut out = String::from("[");
                         let mut first = true;
-                        while let Some(entry) = dir.next_entry().await.map_err(|error| describe_path(&error, "scandir", &path))? {
+                        while let Some(entry) = dir
+                            .next_entry()
+                            .await
+                            .map_err(|error| describe_path(&error, "scandir", &path))?
+                        {
                             let name = entry.file_name().to_string_lossy().into_owned();
                             let kind = entry.file_type().await.ok();
                             let is_dir = kind.map(|kind| kind.is_dir()).unwrap_or(false);
@@ -325,7 +336,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
                         if let Some(meta) = crate::vfs::metadata(&path) {
-                            return meta.map(|meta| Payload::Text(vfs_stat_json(&meta))).map_err(|error| describe_path(&error, "stat", &path));
+                            return meta
+                                .map(|meta| Payload::Text(vfs_stat_json(&meta)))
+                                .map_err(|error| describe_path(&error, "stat", &path));
                         }
                         let meta = tokio::fs::metadata(&path)
                             .await
@@ -352,7 +365,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| {
                     start(scope, &pending, async move {
                         if let Some(meta) = crate::vfs::metadata(&path) {
-                            return meta.map(|meta| Payload::Text(vfs_stat_json(&meta))).map_err(|error| describe_path(&error, "lstat", &path));
+                            return meta
+                                .map(|meta| Payload::Text(vfs_stat_json(&meta)))
+                                .map_err(|error| describe_path(&error, "lstat", &path));
                         }
                         let meta = tokio::fs::symlink_metadata(&path)
                             .await
@@ -387,7 +402,6 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             .map_err(|error| format!("__fs_access: {error}"))?;
     }
 
-
     // ---------- the synchronous half ----------
     //
     // Node's *Sync calls, and what zx's helpers are built on (glob.sync, tmpfile). They block the
@@ -403,7 +417,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_access_sync",
                 2,
-                move |scope: &mut Scope<'_>, path: String, mode: u32| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      mode: u32|
+                      -> Result<Value, RuntimeError> {
                     match access_check(&path, mode) {
                         Ok(()) => Ok(Value::Bool(true)),
                         Err(message) => Err(throw(scope, &message)),
@@ -440,7 +457,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_rmdir_sync",
                 2,
-                move |scope: &mut Scope<'_>, path: String, recursive: bool| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      recursive: bool|
+                      -> Result<Value, RuntimeError> {
                     if let Some(error) = crate::vfs::deny_write(&path) {
                         return Err(throw(scope, &describe_path(&error, "rmdir", &path)));
                     }
@@ -465,14 +485,21 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_copy_sync",
                 2,
-                move |scope: &mut Scope<'_>, from: String, to: String| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      from: String,
+                      to: String|
+                      -> Result<Value, RuntimeError> {
                     if let Some(error) = crate::vfs::deny_write(&to) {
                         return Err(throw(scope, &describe_path(&error, "copyfile", &to)));
                     }
                     if let Some(read) = crate::vfs::read(&from) {
-                        return match read.and_then(|bytes| std::fs::write(&to, &bytes).map(|()| bytes.len())) {
+                        return match read
+                            .and_then(|bytes| std::fs::write(&to, &bytes).map(|()| bytes.len()))
+                        {
                             Ok(bytes) => Ok(text_value(&bytes.to_string())),
-                            Err(error) => Err(throw(scope, &describe_path(&error, "copyfile", &from))),
+                            Err(error) => {
+                                Err(throw(scope, &describe_path(&error, "copyfile", &from)))
+                            }
                         };
                     }
                     match std::fs::copy(&from, &to) {
@@ -491,7 +518,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_truncate_sync",
                 2,
-                move |scope: &mut Scope<'_>, path: String, length: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      length: f64|
+                      -> Result<Value, RuntimeError> {
                     if let Some(error) = crate::vfs::deny_write(&path) {
                         return Err(throw(scope, &describe_path(&error, "truncate", &path)));
                     }
@@ -512,7 +542,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_utimes_sync",
                 3,
-                move |scope: &mut Scope<'_>, path: String, atime: f64, mtime: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      atime: f64,
+                      mtime: f64|
+                      -> Result<Value, RuntimeError> {
                     // Milliseconds since the epoch, which is what the prelude hands over after it
                     // has turned whatever the caller passed (seconds, Date, string) into one unit.
                     let time = |ms: f64| -> std::time::SystemTime {
@@ -546,7 +580,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                         .or_else(|_| std::fs::OpenOptions::new().write(true).open(&path));
                     let file = match file {
                         Ok(file) => file,
-                        Err(error) => return Err(throw(scope, &describe_path(&error, "utimes", &path))),
+                        Err(error) => {
+                            return Err(throw(scope, &describe_path(&error, "utimes", &path)));
+                        }
                     };
                     let times = std::fs::FileTimes::new()
                         .set_accessed(time(atime))
@@ -571,19 +607,25 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     if let Some(entries) = crate::vfs::read_dir(&path) {
                         return match entries {
                             Ok(entries) => Ok(text_value(&vfs_dirents(&entries))),
-                            Err(error) => Err(throw(scope, &describe_path(&error, "scandir", &path))),
+                            Err(error) => {
+                                Err(throw(scope, &describe_path(&error, "scandir", &path)))
+                            }
                         };
                     }
                     let entries = match std::fs::read_dir(&path) {
                         Ok(entries) => entries,
-                        Err(error) => return Err(throw(scope, &describe_path(&error, "scandir", &path))),
+                        Err(error) => {
+                            return Err(throw(scope, &describe_path(&error, "scandir", &path)));
+                        }
                     };
                     let mut out = String::from("[");
                     let mut first = true;
                     for entry in entries {
                         let entry = match entry {
                             Ok(entry) => entry,
-                            Err(error) => return Err(throw(scope, &describe_path(&error, "scandir", &path))),
+                            Err(error) => {
+                                return Err(throw(scope, &describe_path(&error, "scandir", &path)));
+                            }
                         };
                         let name = entry.file_name().to_string_lossy().into_owned();
                         let kind = entry.file_type().ok();
@@ -614,16 +656,33 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_stat_sync",
                 2,
-                move |scope: &mut Scope<'_>, path: String, follow: bool| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      follow: bool|
+                      -> Result<Value, RuntimeError> {
                     if let Some(meta) = crate::vfs::metadata(&path) {
                         return match meta {
                             Ok(meta) => Ok(text_value(&vfs_stat_json(&meta))),
-                            Err(error) => Err(throw(scope, &describe_path(&error, if follow { "stat" } else { "lstat" }, &path))),
+                            Err(error) => Err(throw(
+                                scope,
+                                &describe_path(
+                                    &error,
+                                    if follow { "stat" } else { "lstat" },
+                                    &path,
+                                ),
+                            )),
                         };
                     }
-                    let meta = if follow { std::fs::metadata(&path) } else { std::fs::symlink_metadata(&path) };
+                    let meta = if follow {
+                        std::fs::metadata(&path)
+                    } else {
+                        std::fs::symlink_metadata(&path)
+                    };
                     match meta {
-                        Ok(meta) => Ok(text_value(&stat_json_with_id(&meta, windows_path_id(&path, follow)))),
+                        Ok(meta) => Ok(text_value(&stat_json_with_id(
+                            &meta,
+                            windows_path_id(&path, follow),
+                        ))),
                         Err(error) => Err(throw(
                             scope,
                             &describe_path(&error, if follow { "stat" } else { "lstat" }, &path),
@@ -648,7 +707,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                             Err(error) => Err(throw(scope, &describe(&error))),
                         };
                     }
-                    match with_fd(fd as i32, |file| Ok((file.metadata()?, windows_file_id(file)))) {
+                    match with_fd(fd as i32, |file| {
+                        Ok((file.metadata()?, windows_file_id(file)))
+                    }) {
                         Ok((meta, id)) => Ok(text_value(&stat_json_with_id(&meta, id))),
                         Err(error) => Err(throw(scope, &describe(&error))),
                     }
@@ -681,10 +742,16 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_open_sync",
                 3,
-                move |scope: &mut Scope<'_>, path: String, flags: String, mode: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      flags: String,
+                      mode: f64|
+                      -> Result<Value, RuntimeError> {
                     let bits = match flag_bits(&flags) {
                         Ok(bits) => bits,
-                        Err(error) => return Err(throw(scope, &describe_path(&error, "open", &path))),
+                        Err(error) => {
+                            return Err(throw(scope, &describe_path(&error, "open", &path)));
+                        }
                     };
                     if let Some(opened) = crate::vfs::open(&path, !is_read_only(bits)) {
                         return match opened {
@@ -708,7 +775,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_fsync_sync",
                 2,
-                move |scope: &mut Scope<'_>, fd: f64, data_only: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      fd: f64,
+                      data_only: f64|
+                      -> Result<Value, RuntimeError> {
                     if crate::vfs::fstat(fd as i32).is_some() {
                         return Ok(Value::Undefined);
                     }
@@ -750,7 +820,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 1,
                 move |scope: &mut Scope<'_>, fd: f64| -> Result<Value, RuntimeError> {
                     if let Some(closed) = crate::vfs::close(fd as i32) {
-                        return closed.map(|()| Value::Undefined).map_err(|error| throw(scope, &describe(&error)));
+                        return closed
+                            .map(|()| Value::Undefined)
+                            .map_err(|error| throw(scope, &describe(&error)));
                     }
                     match close_fd(fd as i32) {
                         Ok(()) => Ok(Value::Undefined),
@@ -768,7 +840,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_read_sync",
                 3,
-                move |scope: &mut Scope<'_>, fd: f64, length: f64, position: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      fd: f64,
+                      length: f64,
+                      position: f64|
+                      -> Result<Value, RuntimeError> {
                     if let Some(read) = crate::vfs::read_fd(fd as i32, length as usize, position) {
                         return match read {
                             Ok(bytes) => bytes::give(scope, &bytes),
@@ -791,7 +867,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_write_fd_sync",
                 3,
-                move |scope: &mut Scope<'_>, fd: f64, data: Value, position: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      fd: f64,
+                      data: Value,
+                      position: f64|
+                      -> Result<Value, RuntimeError> {
                     let bytes = bytes::take(scope, &data)?;
                     if let Some(error) = crate::vfs::deny_fd(fd as i32) {
                         return Err(throw(scope, &describe(&error)));
@@ -804,7 +884,6 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
             )
             .map_err(|error| format!("__fs_write_fd_sync: {error}"))?;
     }
-
 
     {
         driver
@@ -850,7 +929,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_mkdir_sync",
                 3,
-                move |scope: &mut Scope<'_>, path: String, recursive: bool, mode: f64| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      recursive: bool,
+                      mode: f64|
+                      -> Result<Value, RuntimeError> {
                     match mkdir_checked(&path, recursive, mode) {
                         Ok(()) => Ok(Value::Undefined),
                         Err(error) => Err(throw(scope, &describe_path(&error, "mkdir", &path))),
@@ -867,7 +950,11 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_write_file_sync",
                 3,
-                move |scope: &mut Scope<'_>, path: String, data: Value, append: bool| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      data: Value,
+                      append: bool|
+                      -> Result<Value, RuntimeError> {
                     let bytes = bytes::take(scope, &data)?;
                     if let Some(error) = crate::vfs::deny_write(&path) {
                         return Err(throw(scope, &describe_path(&error, "open", &path)));
@@ -897,8 +984,12 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_chmod_sync",
                 2,
-                move |scope: &mut Scope<'_>, path: String, mode: String| -> Result<Value, RuntimeError> {
-                    let bits = u32::from_str_radix(&mode, 8).map_err(|_| throw(scope, "invalid mode"))?;
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      mode: String|
+                      -> Result<Value, RuntimeError> {
+                    let bits =
+                        u32::from_str_radix(&mode, 8).map_err(|_| throw(scope, "invalid mode"))?;
                     if let Some(error) = crate::vfs::deny_write(&path) {
                         return Err(throw(scope, &describe_path(&error, "chmod", &path)));
                     }
@@ -930,18 +1021,31 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_rm_sync",
                 2,
-                move |scope: &mut Scope<'_>, path: String, flags: String| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      path: String,
+                      flags: String|
+                      -> Result<Value, RuntimeError> {
                     if let Some(error) = crate::vfs::deny_write(&path) {
                         return Err(throw(scope, &describe_path(&error, "rm", &path)));
                     }
-                    let outcome: std::io::Result<Value> = (|| { let meta = std::fs::symlink_metadata(&path);
+                    let outcome: std::io::Result<Value> = (|| {
+                        let meta = std::fs::symlink_metadata(&path);
                         match meta {
-                            Ok(m) if m.is_dir() => { if flags.contains('r') { std::fs::remove_dir_all(&path)? } else { std::fs::remove_dir(&path)? } }
+                            Ok(m) if m.is_dir() => {
+                                if flags.contains('r') {
+                                    std::fs::remove_dir_all(&path)?
+                                } else {
+                                    std::fs::remove_dir(&path)?
+                                }
+                            }
                             Ok(_) => std::fs::remove_file(&path)?,
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound && flags.contains('f') => {}
+                            Err(e)
+                                if e.kind() == std::io::ErrorKind::NotFound
+                                    && flags.contains('f') => {}
                             Err(e) => return Err(e),
                         }
-                        Ok(Value::Undefined) })();
+                        Ok(Value::Undefined)
+                    })();
                     match outcome {
                         Ok(value) => Ok(value),
                         Err(error) => Err(throw(scope, &describe_path(&error, "rm", &path))),
@@ -958,11 +1062,19 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_rename_sync",
                 2,
-                move |scope: &mut Scope<'_>, from: String, to: String| -> Result<Value, RuntimeError> {
-                    if let Some(error) = crate::vfs::deny_write(&from).or_else(|| crate::vfs::deny_write(&to)) {
+                move |scope: &mut Scope<'_>,
+                      from: String,
+                      to: String|
+                      -> Result<Value, RuntimeError> {
+                    if let Some(error) =
+                        crate::vfs::deny_write(&from).or_else(|| crate::vfs::deny_write(&to))
+                    {
                         return Err(throw(scope, &describe_path(&error, "rename", &from)));
                     }
-                    let outcome: std::io::Result<Value> = (|| { std::fs::rename(&from, &to)?; Ok(Value::Undefined) })();
+                    let outcome: std::io::Result<Value> = (|| {
+                        std::fs::rename(&from, &to)?;
+                        Ok(Value::Undefined)
+                    })();
                     match outcome {
                         Ok(value) => Ok(value),
                         Err(error) => Err(throw(scope, &describe_path(&error, "rename", &from))),
@@ -979,11 +1091,17 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_link_sync",
                 2,
-                move |scope: &mut Scope<'_>, from: String, to: String| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      from: String,
+                      to: String|
+                      -> Result<Value, RuntimeError> {
                     if let Some(error) = crate::vfs::deny_write(&to) {
                         return Err(throw(scope, &describe_path(&error, "link", &to)));
                     }
-                    let outcome: std::io::Result<Value> = (|| { std::fs::hard_link(&from, &to)?; Ok(Value::Undefined) })();
+                    let outcome: std::io::Result<Value> = (|| {
+                        std::fs::hard_link(&from, &to)?;
+                        Ok(Value::Undefined)
+                    })();
                     match outcome {
                         Ok(value) => Ok(value),
                         Err(error) => Err(throw(scope, &describe_path(&error, "link", &from))),
@@ -1000,7 +1118,10 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 &global,
                 "__fs_symlink_sync",
                 2,
-                move |scope: &mut Scope<'_>, target: String, path: String| -> Result<Value, RuntimeError> {
+                move |scope: &mut Scope<'_>,
+                      target: String,
+                      path: String|
+                      -> Result<Value, RuntimeError> {
                     if let Some(error) = crate::vfs::deny_write(&path) {
                         return Err(throw(scope, &describe_path(&error, "symlink", &path)));
                     }
@@ -1031,7 +1152,9 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                 move |scope: &mut Scope<'_>, path: String| -> Result<Value, RuntimeError> {
                     if let Some(meta) = crate::vfs::metadata(&path) {
                         // Nothing under the root is a link.
-                        let error = meta.err().unwrap_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput));
+                        let error = meta.err().unwrap_or_else(|| {
+                            std::io::Error::from(std::io::ErrorKind::InvalidInput)
+                        });
                         return Err(throw(scope, &describe_path(&error, "readlink", &path)));
                     }
                     match std::fs::read_link(&path) {
@@ -1046,7 +1169,14 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
     {
         driver
             .context()
-            .define_function(&global, "__fs_constants", 0, |_: &mut Scope<'_>| -> Result<Value, RuntimeError> { Ok(text_value(&constants_json())) })
+            .define_function(
+                &global,
+                "__fs_constants",
+                0,
+                |_: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+                    Ok(text_value(&constants_json()))
+                },
+            )
             .map_err(|error| format!("__fs_constants: {error}"))?;
     }
 
@@ -1218,7 +1348,9 @@ fn access_check(path: &str, mode: u32) -> Result<(), String> {
         return match meta {
             Err(error) => Err(describe_path(&error, "access", path)),
             Ok(_) if mode & 2 != 0 => Err(describe_path(&crate::vfs::read_only(), "access", path)),
-            Ok(meta) if mode & 1 != 0 && !meta.exec => Err(format!("EACCES: permission denied, access '{path}'")),
+            Ok(meta) if mode & 1 != 0 && !meta.exec => {
+                Err(format!("EACCES: permission denied, access '{path}'"))
+            }
             Ok(_) => Ok(()),
         };
     }
@@ -1255,10 +1387,17 @@ fn describe_parts(error: &std::io::Error) -> (&'static str, String) {
         std::io::ErrorKind::AlreadyExists => ("EEXIST", format!("file already exists, {error}")),
         std::io::ErrorKind::InvalidInput => ("EINVAL", format!("invalid argument, {error}")),
         std::io::ErrorKind::UnexpectedEof => ("EOF", format!("unexpected end of file, {error}")),
-        std::io::ErrorKind::DirectoryNotEmpty => ("ENOTEMPTY", format!("directory not empty, {error}")),
-        std::io::ErrorKind::IsADirectory => ("EISDIR", format!("illegal operation on a directory, {error}")),
+        std::io::ErrorKind::DirectoryNotEmpty => {
+            ("ENOTEMPTY", format!("directory not empty, {error}"))
+        }
+        std::io::ErrorKind::IsADirectory => (
+            "EISDIR",
+            format!("illegal operation on a directory, {error}"),
+        ),
         std::io::ErrorKind::NotADirectory => ("ENOTDIR", format!("not a directory, {error}")),
-        std::io::ErrorKind::ReadOnlyFilesystem => ("EROFS", format!("read-only file system, {error}")),
+        std::io::ErrorKind::ReadOnlyFilesystem => {
+            ("EROFS", format!("read-only file system, {error}"))
+        }
         _ => {
             let code = os_error_code(error.raw_os_error());
             (code, error.to_string())
@@ -1349,7 +1488,13 @@ fn vfs_dirents(entries: &[(String, bool)]) -> String {
 /// Stats for a path of the embedded file system: read-only, owned by nobody in particular, as old
 /// as the epoch.
 fn vfs_stat_json(meta: &crate::vfs::Meta) -> String {
-    let mode = if meta.is_dir { 0o040555 } else if meta.exec { 0o100555 } else { 0o100444 };
+    let mode = if meta.is_dir {
+        0o040555
+    } else if meta.exec {
+        0o100555
+    } else {
+        0o100444
+    };
     let blocks = meta.size.div_ceil(512);
     format!(
         "{{\"dev\":0,\"ino\":0,\"mode\":{mode},\"nlink\":1,\"uid\":0,\"gid\":0,\"rdev\":0,\"size\":{},\"blksize\":4096,\"blocks\":{blocks},\"atimeMs\":0,\"mtimeMs\":0,\"ctimeMs\":0,\"birthtimeMs\":0}}",
@@ -1418,7 +1563,11 @@ fn windows_file_id(file: &std::fs::File) -> Option<(u64, u64, u64)> {
     }
     let info = unsafe { info.assume_init() };
     let ino = (u64::from(info.file_index_high) << 32) | u64::from(info.file_index_low);
-    Some((u64::from(info.volume_serial_number), ino, u64::from(info.number_of_links)))
+    Some((
+        u64::from(info.volume_serial_number),
+        ino,
+        u64::from(info.number_of_links),
+    ))
 }
 
 #[cfg(windows)]
@@ -1426,7 +1575,12 @@ fn windows_path_id(path: &str, follow: bool) -> Option<(u64, u64, u64)> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    let flags = FILE_FLAG_BACKUP_SEMANTICS | if follow { 0 } else { FILE_FLAG_OPEN_REPARSE_POINT };
+    let flags = FILE_FLAG_BACKUP_SEMANTICS
+        | if follow {
+            0
+        } else {
+            FILE_FLAG_OPEN_REPARSE_POINT
+        };
     let file = std::fs::OpenOptions::new()
         .access_mode(0)
         .custom_flags(flags)
@@ -1512,19 +1666,37 @@ fn last_error() -> std::io::Error {
 fn open_fd(path: &str, flags: i32, mode: u32) -> std::io::Result<i32> {
     let c_path = std::ffi::CString::new(path)
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-    let fd = unsafe { libc::open(c_path.as_ptr(), flags | libc::O_CLOEXEC, mode as libc::c_uint) };
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            flags | libc::O_CLOEXEC,
+            mode as libc::c_uint,
+        )
+    };
     if fd < 0 { Err(last_error()) } else { Ok(fd) }
 }
 
 #[cfg(all(unix, feature = "libc"))]
 fn close_fd(fd: i32) -> std::io::Result<()> {
-    if unsafe { libc::close(fd) } < 0 { Err(last_error()) } else { Ok(()) }
+    if unsafe { libc::close(fd) } < 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(all(unix, feature = "libc"))]
 fn sync_fd(fd: i32, data_only: bool) -> std::io::Result<()> {
-    let result = if data_only { datasync(fd) } else { unsafe { libc::fsync(fd) } };
-    if result < 0 { Err(last_error()) } else { Ok(()) }
+    let result = if data_only {
+        datasync(fd)
+    } else {
+        unsafe { libc::fsync(fd) }
+    };
+    if result < 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(all(unix, feature = "libc", not(target_vendor = "apple")))]
@@ -1536,16 +1708,29 @@ fn datasync(fd: i32) -> i32 {
 /// that does not support it gets a plain fsync, as libuv does.
 #[cfg(all(target_vendor = "apple", feature = "libc"))]
 fn datasync(fd: i32) -> i32 {
-    unsafe { if libc::fcntl(fd, libc::F_FULLFSYNC) == 0 { 0 } else { libc::fsync(fd) } }
+    unsafe {
+        if libc::fcntl(fd, libc::F_FULLFSYNC) == 0 {
+            0
+        } else {
+            libc::fsync(fd)
+        }
+    }
 }
 
 #[cfg(all(unix, feature = "libc"))]
 fn truncate_fd(fd: i32, length: u64) -> std::io::Result<()> {
-    if unsafe { libc::ftruncate(fd, length as libc::off_t) } < 0 { Err(last_error()) } else { Ok(()) }
+    if unsafe { libc::ftruncate(fd, length as libc::off_t) } < 0 {
+        Err(last_error())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(all(unix, feature = "libc"))]
-fn with_fd<T>(fd: i32, job: impl FnOnce(&std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> {
+fn with_fd<T>(
+    fd: i32,
+    job: impl FnOnce(&std::fs::File) -> std::io::Result<T>,
+) -> std::io::Result<T> {
     use std::os::unix::io::FromRawFd;
     let file = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
     job(&file)
@@ -1556,7 +1741,12 @@ fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> {
     let mut buffer = vec![0u8; length];
     let count = unsafe {
         if position >= 0.0 {
-            libc::pread(fd, buffer.as_mut_ptr() as *mut libc::c_void, length, position as libc::off_t)
+            libc::pread(
+                fd,
+                buffer.as_mut_ptr() as *mut libc::c_void,
+                length,
+                position as libc::off_t,
+            )
         } else {
             libc::read(fd, buffer.as_mut_ptr() as *mut libc::c_void, length)
         }
@@ -1572,12 +1762,21 @@ fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> {
 fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> {
     let count = unsafe {
         if position >= 0.0 {
-            libc::pwrite(fd, data.as_ptr() as *const libc::c_void, data.len(), position as libc::off_t)
+            libc::pwrite(
+                fd,
+                data.as_ptr() as *const libc::c_void,
+                data.len(),
+                position as libc::off_t,
+            )
         } else {
             libc::write(fd, data.as_ptr() as *const libc::c_void, data.len())
         }
     };
-    if count < 0 { Err(last_error()) } else { Ok(count as usize) }
+    if count < 0 {
+        Err(last_error())
+    } else {
+        Ok(count as usize)
+    }
 }
 
 /// Windows has no small-integer descriptors to hand JS, so this process keeps its own table: an
@@ -1606,7 +1805,12 @@ mod descriptors {
 
     fn table() -> &'static Mutex<Table> {
         static TABLE: OnceLock<Mutex<Table>> = OnceLock::new();
-        TABLE.get_or_init(|| Mutex::new(Table { next: 3, open: HashMap::new() }))
+        TABLE.get_or_init(|| {
+            Mutex::new(Table {
+                next: 3,
+                open: HashMap::new(),
+            })
+        })
     }
 
     fn bad() -> std::io::Error {
@@ -1716,7 +1920,11 @@ mod descriptors {
 
     pub fn sync(fd: i32, data_only: bool) -> std::io::Result<()> {
         let file = file(fd)?;
-        if data_only { file.sync_data() } else { file.sync_all() }
+        if data_only {
+            file.sync_data()
+        } else {
+            file.sync_all()
+        }
     }
 
     pub fn truncate(fd: i32, length: u64) -> std::io::Result<()> {
@@ -1725,19 +1933,36 @@ mod descriptors {
 }
 
 #[cfg(not(all(unix, feature = "libc")))]
-fn open_fd(path: &str, flags: i32, mode: u32) -> std::io::Result<i32> { descriptors::open(path, flags, mode) }
+fn open_fd(path: &str, flags: i32, mode: u32) -> std::io::Result<i32> {
+    descriptors::open(path, flags, mode)
+}
 #[cfg(not(all(unix, feature = "libc")))]
-fn close_fd(fd: i32) -> std::io::Result<()> { descriptors::close(fd) }
+fn close_fd(fd: i32) -> std::io::Result<()> {
+    descriptors::close(fd)
+}
 #[cfg(not(all(unix, feature = "libc")))]
-fn with_fd<T>(fd: i32, job: impl FnOnce(&std::fs::File) -> std::io::Result<T>) -> std::io::Result<T> { descriptors::with(fd, job) }
+fn with_fd<T>(
+    fd: i32,
+    job: impl FnOnce(&std::fs::File) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    descriptors::with(fd, job)
+}
 #[cfg(not(all(unix, feature = "libc")))]
-fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> { descriptors::read(fd, length, position) }
+fn read_fd(fd: i32, length: usize, position: f64) -> std::io::Result<Vec<u8>> {
+    descriptors::read(fd, length, position)
+}
 #[cfg(not(all(unix, feature = "libc")))]
-fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> { descriptors::write(fd, data, position) }
+fn write_fd(fd: i32, data: &[u8], position: f64) -> std::io::Result<usize> {
+    descriptors::write(fd, data, position)
+}
 #[cfg(not(all(unix, feature = "libc")))]
-fn sync_fd(fd: i32, data_only: bool) -> std::io::Result<()> { descriptors::sync(fd, data_only) }
+fn sync_fd(fd: i32, data_only: bool) -> std::io::Result<()> {
+    descriptors::sync(fd, data_only)
+}
 #[cfg(not(all(unix, feature = "libc")))]
-fn truncate_fd(fd: i32, length: u64) -> std::io::Result<()> { descriptors::truncate(fd, length) }
+fn truncate_fd(fd: i32, length: u64) -> std::io::Result<()> {
+    descriptors::truncate(fd, length)
+}
 
 /// Node's flag strings ('r', 'w+', 'ax', ...) or a number, as the platform's open(2) bits.
 #[cfg(all(unix, feature = "libc"))]
@@ -1787,9 +2012,23 @@ fn flag_bits(flags: &str) -> std::io::Result<i32> {
 fn constants_json() -> String {
     format!(
         "{{\"F_OK\":{},\"R_OK\":{},\"W_OK\":{},\"X_OK\":{},\"O_RDONLY\":{},\"O_WRONLY\":{},\"O_RDWR\":{},\"O_CREAT\":{},\"O_EXCL\":{},\"O_TRUNC\":{},\"O_APPEND\":{},\"O_NOFOLLOW\":{},\"O_DIRECTORY\":{},\"S_IFMT\":{},\"S_IFREG\":{},\"S_IFDIR\":{},\"S_IFLNK\":{},\"COPYFILE_EXCL\":1}}",
-        libc::F_OK, libc::R_OK, libc::W_OK, libc::X_OK, libc::O_RDONLY, libc::O_WRONLY, libc::O_RDWR,
-        libc::O_CREAT, libc::O_EXCL, libc::O_TRUNC, libc::O_APPEND, libc::O_NOFOLLOW, libc::O_DIRECTORY,
-        libc::S_IFMT, libc::S_IFREG, libc::S_IFDIR, libc::S_IFLNK
+        libc::F_OK,
+        libc::R_OK,
+        libc::W_OK,
+        libc::X_OK,
+        libc::O_RDONLY,
+        libc::O_WRONLY,
+        libc::O_RDWR,
+        libc::O_CREAT,
+        libc::O_EXCL,
+        libc::O_TRUNC,
+        libc::O_APPEND,
+        libc::O_NOFOLLOW,
+        libc::O_DIRECTORY,
+        libc::S_IFMT,
+        libc::S_IFREG,
+        libc::S_IFDIR,
+        libc::S_IFLNK
     )
 }
 #[cfg(not(all(unix, feature = "libc")))]

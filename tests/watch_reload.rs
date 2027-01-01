@@ -107,8 +107,8 @@ fn wait_for_line(rx: &mpsc::Receiver<String>, needle: &str, timeout: Duration) -
 }
 
 fn http_get(port: u16, path: &str) -> Result<String, String> {
-    let mut stream = TcpStream::connect(format!("127.0.0.1:{port}"))
-        .map_err(|e| format!("connect: {e}"))?;
+    let mut stream =
+        TcpStream::connect(format!("127.0.0.1:{port}")).map_err(|e| format!("connect: {e}"))?;
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| format!("timeout: {e}"))?;
@@ -156,7 +156,10 @@ fn count_zombie_children(parent_pid: u32) -> usize {
         if let Some(after_comm) = stat.rsplit_once(')').map(|(_, rest)| rest.trim()) {
             let mut fields = after_comm.split_whitespace();
             let state = fields.next().unwrap_or("");
-            let ppid = fields.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+            let ppid = fields
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
             if ppid == parent_pid && state == "Z" {
                 zombies += 1;
             }
@@ -169,7 +172,11 @@ fn count_zombie_children(parent_pid: u32) -> usize {
 fn run_watch_entry_file_restarts_cleanly_without_zombies() {
     let dir = TempDir::new("case");
     let entry = dir.path().join("app.ts");
-    std::fs::write(&entry, "console.log('BOOT_V1'); setInterval(() => {}, 60_000);\n").unwrap();
+    std::fs::write(
+        &entry,
+        "console.log('BOOT_V1'); setInterval(() => {}, 60_000);\n",
+    )
+    .unwrap();
 
     let mut cmd = Command::new(xmas_bin());
     cmd.arg("run")
@@ -190,7 +197,11 @@ fn run_watch_entry_file_restarts_cleanly_without_zombies() {
     wait_for_line(&stdout_rx, "BOOT_V1", Duration::from_secs(10));
 
     // Edit 1: update running script
-    std::fs::write(&entry, "console.log('BOOT_V2'); setInterval(() => {}, 60_000);\n").unwrap();
+    std::fs::write(
+        &entry,
+        "console.log('BOOT_V2'); setInterval(() => {}, 60_000);\n",
+    )
+    .unwrap();
     wait_for_line(&stdout_rx, "BOOT_V2", Duration::from_secs(10));
 
     // Edit 2: introduce an error (watcher must stay alive)
@@ -198,7 +209,11 @@ fn run_watch_entry_file_restarts_cleanly_without_zombies() {
     std::thread::sleep(Duration::from_millis(300));
 
     // Edit 3: recover cleanly
-    std::fs::write(&entry, "console.log('BOOT_V3'); setInterval(() => {}, 60_000);\n").unwrap();
+    std::fs::write(
+        &entry,
+        "console.log('BOOT_V3'); setInterval(() => {}, 60_000);\n",
+    )
+    .unwrap();
     wait_for_line(&stdout_rx, "BOOT_V3", Duration::from_secs(10));
 
     #[cfg(target_os = "linux")]
@@ -284,7 +299,10 @@ export default {
     let _guard = ChildGuard::new(child);
 
     wait_for_line(&stderr_rx, "listening on", Duration::from_secs(10));
-    assert_eq!(wait_for_http_body(port, "v1:1", Duration::from_secs(5)), "v1:1");
+    assert_eq!(
+        wait_for_http_body(port, "v1:1", Duration::from_secs(5)),
+        "v1:1"
+    );
     assert_eq!(http_get(port, "/").unwrap(), "v1:2");
 
     // Edit 1: reload cleanly -> port reused without EADDRINUSE and hits resets to 1
@@ -301,7 +319,10 @@ export default {
     )
     .unwrap();
     wait_for_line(&stderr_rx, "restarted on", Duration::from_secs(10));
-    assert_eq!(wait_for_http_body(port, "v2:1", Duration::from_secs(5)), "v2:1");
+    assert_eq!(
+        wait_for_http_body(port, "v2:1", Duration::from_secs(5)),
+        "v2:1"
+    );
 
     // Edit 2: syntax error must not crash the watcher
     std::fs::write(&entry, "export default { fetch( { };\n").unwrap();
@@ -321,5 +342,8 @@ export default {
     )
     .unwrap();
     wait_for_line(&stderr_rx, "restarted on", Duration::from_secs(10));
-    assert_eq!(wait_for_http_body(port, "v3:1", Duration::from_secs(5)), "v3:1");
+    assert_eq!(
+        wait_for_http_body(port, "v3:1", Duration::from_secs(5)),
+        "v3:1"
+    );
 }

@@ -107,12 +107,16 @@ impl Default for Mailbox {
 
 impl Mailbox {
     pub fn new() -> Self {
-        Mailbox { shared: Arc::new(Mutex::new(MailboxState::default())) }
+        Mailbox {
+            shared: Arc::new(Mutex::new(MailboxState::default())),
+        }
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, MailboxState> {
         // A thread that panicked while holding the lock left the queue as it was; it is still usable.
-        self.shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.shared
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Posts a letter; false once the mailbox is closed. Never blocks beyond the lock.
@@ -183,7 +187,10 @@ impl Pending {
     pub fn park_with_keep_alive(&self, keep_alive: bool, settle: Settle) -> Job {
         let id = self.inner.next_id.get();
         self.inner.next_id.set(id + 1);
-        self.inner.slots.borrow_mut().insert(id, Slot { settle, keep_alive });
+        self.inner
+            .slots
+            .borrow_mut()
+            .insert(id, Slot { settle, keep_alive });
         Job {
             id,
             sender: self.inner.sender.clone(),
@@ -223,7 +230,11 @@ impl Pending {
         self.inner.next_listener.set(id + 1);
         self.inner.listeners.borrow_mut().insert(
             id,
-            Listener { deliver: Some(deliver), keep_alive, mailbox: mailbox.clone() },
+            Listener {
+                deliver: Some(deliver),
+                keep_alive,
+                mailbox: mailbox.clone(),
+            },
         );
         let mut state = mailbox.state();
         for letter in state.early.drain(..) {
@@ -347,10 +358,7 @@ pub fn start_handle<F>(
     pending: &Pending,
     keep_alive: bool,
     work: F,
-) -> Result<
-    (u64, tachyon::engine::api::core::Value),
-    tachyon::engine::api::core::RuntimeError,
->
+) -> Result<(u64, tachyon::engine::api::core::Value), tachyon::engine::api::core::RuntimeError>
 where
     F: std::future::Future<Output = Reply> + Send + 'static,
 {
@@ -368,7 +376,8 @@ where
                     Ok(text) => Value::String(text),
                     Err(_) => Value::Undefined,
                 },
-                Err(message) => match context.new_native_error(NativeErrorKind::Internal, &message) {
+                Err(message) => match context.new_native_error(NativeErrorKind::Internal, &message)
+                {
                     Ok(value) => value,
                     Err(_) => Value::Undefined,
                 },

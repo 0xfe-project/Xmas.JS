@@ -66,10 +66,9 @@ fn string_value(n: P<Node>) -> Option<String> {
 
 fn static_prop_name(key: P<Node>) -> Option<String> {
     match key.kind() {
-        K::Identifier
-        | K::StringLiteral
-        | K::NoSubstitutionTemplateLiteral
-        | K::NumericLiteral => Some(key.text().to_owned()),
+        K::Identifier | K::StringLiteral | K::NoSubstitutionTemplateLiteral | K::NumericLiteral => {
+            Some(key.text().to_owned())
+        }
         K::ComputedPropertyName => string_value(key.as_computed_property_name().expression),
         _ => None,
     }
@@ -124,10 +123,10 @@ fn is_identifier_reference(n: P<Node>) -> bool {
         | K::ImportAttribute => false,
         K::ExportSpecifier => {
             let spec = parent.as_export_specifier();
-            let from_other = parent
-                .parent()
-                .and_then(|p| p.parent())
-                .is_some_and(|p| p.kind() == K::ExportDeclaration && p.as_export_declaration().module_specifier.is_some());
+            let from_other = parent.parent().and_then(|p| p.parent()).is_some_and(|p| {
+                p.kind() == K::ExportDeclaration
+                    && p.as_export_declaration().module_specifier.is_some()
+            });
             if from_other {
                 return false;
             }
@@ -264,16 +263,19 @@ fn creates_require(expr: P<Node>) -> bool {
     let callee = unwrap_parens(call.expression);
     match callee.kind() {
         K::Identifier => callee.text() == "createRequire",
-        K::PropertyAccessExpression => callee.as_property_access_expression().name.text() == "createRequire",
+        K::PropertyAccessExpression => {
+            callee.as_property_access_expression().name.text() == "createRequire"
+        }
         K::ArrowFunction if call.arguments.nodes().is_empty() => {
             let Some(body) = callee.body() else {
                 return false;
             };
             if body.kind() == K::Block {
                 match body.as_block().statements.nodes() {
-                    [only] if only.kind() == K::ReturnStatement => {
-                        only.as_return_statement().expression().is_some_and(creates_require)
-                    }
+                    [only] if only.kind() == K::ReturnStatement => only
+                        .as_return_statement()
+                        .expression()
+                        .is_some_and(creates_require),
                     _ => false,
                 }
             } else {
@@ -286,9 +288,10 @@ fn creates_require(expr: P<Node>) -> bool {
             };
             if body.kind() == K::Block {
                 match body.as_block().statements.nodes() {
-                    [only] if only.kind() == K::ReturnStatement => {
-                        only.as_return_statement().expression().is_some_and(creates_require)
-                    }
+                    [only] if only.kind() == K::ReturnStatement => only
+                        .as_return_statement()
+                        .expression()
+                        .is_some_and(creates_require),
                     _ => false,
                 }
             } else {
@@ -515,7 +518,9 @@ impl Scan {
 
         let helper = match callee_raw.kind() {
             K::Identifier => Some(callee_raw.text()),
-            K::PropertyAccessExpression => Some(callee_raw.as_property_access_expression().name.text()),
+            K::PropertyAccessExpression => {
+                Some(callee_raw.as_property_access_expression().name.text())
+            }
             _ => None,
         };
         if matches!(helper, Some("__export" | "__exportStar"))
@@ -552,8 +557,7 @@ impl Scan {
                 _ => self.opaque = true,
             }
         }
-        if is_specific_member(callee_raw, "Object", "assign")
-            && arg_expr(0).is_some_and(is_exports)
+        if is_specific_member(callee_raw, "Object", "assign") && arg_expr(0).is_some_and(is_exports)
         {
             for &argument in args.iter().skip(1) {
                 if argument.kind() == K::SpreadElement {
@@ -648,7 +652,9 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
     let modified = if crate::vfs::contains(path) {
         None
     } else {
-        std::fs::metadata(path).and_then(|meta| meta.modified()).ok()
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
     };
     if let Some(cached) = SHAPES.with(|shapes| {
         shapes
@@ -690,7 +696,11 @@ fn shape_of(path: &str, seen: &mut Vec<String>) -> Option<Shape> {
         Some(followed(path, scan, seen))
     });
     seen.pop();
-    SHAPES.with(|shapes| shapes.borrow_mut().insert(path.to_owned(), (modified, shape.clone())));
+    SHAPES.with(|shapes| {
+        shapes
+            .borrow_mut()
+            .insert(path.to_owned(), (modified, shape.clone()))
+    });
     shape
 }
 
@@ -733,7 +743,8 @@ fn opaque(path: &str, spec: &str, keep: &dyn Fn(&str) -> bool) -> bool {
 /// Every specifier the text writes after a `from`, without parsing it.
 fn imported_from(code: &str) -> Option<Vec<&str>> {
     let bytes = code.as_bytes();
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
+    let ident =
+        |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte >= 0x80;
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(offset) = code[from..].find("from") {
@@ -771,7 +782,12 @@ fn module_export_name_text(node: P<Node>) -> String {
 
 /// An ES module's imports of CommonJS files the scan cannot read to the end, turned into reads off
 /// `module.exports` after it has run.
-fn interop(path: &str, code: &str, file: P<SourceFile>, keep: &dyn Fn(&str) -> bool) -> Option<String> {
+fn interop(
+    path: &str,
+    code: &str,
+    file: P<SourceFile>,
+    keep: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let mut edits: Vec<(u32, u32, String)> = Vec::new();
     let mut prelude = String::new();
     let mut count = 0;
@@ -841,9 +857,7 @@ fn interop(path: &str, code: &str, file: P<SourceFile>, keep: &dyn Fn(&str) -> b
                 if export.is_type_only {
                     continue;
                 }
-                let Some(clause) = export
-                    .export_clause
-                    .filter(|c| c.kind() == K::NamedExports)
+                let Some(clause) = export.export_clause.filter(|c| c.kind() == K::NamedExports)
                 else {
                     continue;
                 };
@@ -860,9 +874,8 @@ fn interop(path: &str, code: &str, file: P<SourceFile>, keep: &dyn Fn(&str) -> b
                     if specifier.is_type_only {
                         continue;
                     }
-                    let imported = module_export_name_text(
-                        specifier.property_name.unwrap_or(specifier.name),
-                    );
+                    let imported =
+                        module_export_name_text(specifier.property_name.unwrap_or(specifier.name));
                     let read = if imported == "default" {
                         local.clone()
                     } else {
@@ -929,7 +942,10 @@ fn created_requires(path: &str, scan: &Scan, keep: &dyn Fn(&str) -> bool) -> Str
                 Err(_) => continue,
             }
         };
-        if entries.iter().any(|(seen, _): &(String, usize)| seen == &key) {
+        if entries
+            .iter()
+            .any(|(seen, _): &(String, usize)| seen == &key)
+        {
             continue;
         }
         let index = entries.len();
@@ -1230,7 +1246,10 @@ mod tests {
             "xmas:nonexistent",
             "custom+proto:foo",
         ] {
-            assert!(is_local_or_unprovided_scheme(spec), "expected true for {spec}");
+            assert!(
+                is_local_or_unprovided_scheme(spec),
+                "expected true for {spec}"
+            );
         }
         for spec in [
             "lodash",
@@ -1243,7 +1262,10 @@ mod tests {
             "DATA:text/javascript,export default 1",
             "",
         ] {
-            assert!(!is_local_or_unprovided_scheme(spec), "expected false for {spec}");
+            assert!(
+                !is_local_or_unprovided_scheme(spec),
+                "expected false for {spec}"
+            );
         }
     }
 }

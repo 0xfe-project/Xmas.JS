@@ -181,7 +181,8 @@ fn tls() -> Arc<TlsClient> {
 }
 
 fn base_tls(options: &ClientOptions) -> Result<Arc<TlsClient>, String> {
-    if options.ca.is_none() && !options.insecure && options.cert.is_none() && options.key.is_none() {
+    if options.ca.is_none() && !options.insecure && options.cert.is_none() && options.key.is_none()
+    {
         Ok(tls())
     } else {
         tls::client_config(options)
@@ -273,38 +274,38 @@ pub async fn send(
             url::Url::parse(&url).map_err(|error| format!("Failed to parse URL: {error}"))?;
         let method_value =
             Method::try_from(method.as_str()).map_err(|_| format!("Invalid method {method}"))?;
-        let (connect_url, active_client, original_host_header) =
-            if let Some(sni) = request.tls.servername.as_deref()
-                && parsed.scheme() == "https"
-                && parsed.host_str() != Some(sni)
+        let (connect_url, active_client, original_host_header) = if let Some(sni) =
+            request.tls.servername.as_deref()
+            && parsed.scheme() == "https"
+            && parsed.host_str() != Some(sni)
+        {
+            let dial_host = parsed
+                .host_str()
+                .ok_or_else(|| format!("Failed to parse URL: missing host in {url}"))?
+                .to_string();
+            let mut sni_url = parsed.clone();
+            sni_url
+                .set_host(Some(sni))
+                .map_err(|error| format!("Invalid servername {sni:?}: {error}"))?;
+            let original_host = if headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("host"))
             {
-                let dial_host = parsed
-                    .host_str()
-                    .ok_or_else(|| format!("Failed to parse URL: missing host in {url}"))?
-                    .to_string();
-                let mut sni_url = parsed.clone();
-                sni_url
-                    .set_host(Some(sni))
-                    .map_err(|error| format!("Invalid servername {sni:?}: {error}"))?;
-                let original_host = if headers
-                    .iter()
-                    .any(|(name, _)| name.eq_ignore_ascii_case("host"))
-                {
-                    None
-                } else {
-                    Some(match parsed.port() {
-                        Some(port) => format!("{dial_host}:{port}"),
-                        None => dial_host.clone(),
-                    })
-                };
-                (
-                    sni_url,
-                    pinned_client(&request.tls, dial_host)?,
-                    original_host,
-                )
+                None
             } else {
-                (parsed.clone(), client(&request.tls)?, None)
+                Some(match parsed.port() {
+                    Some(port) => format!("{dial_host}:{port}"),
+                    None => dial_host.clone(),
+                })
             };
+            (
+                sni_url,
+                pinned_client(&request.tls, dial_host)?,
+                original_host,
+            )
+        } else {
+            (parsed.clone(), client(&request.tls)?, None)
+        };
         let mut conn = active_client.build_conn(method_value, connect_url);
         if let Some(host_value) = original_host_header {
             conn = conn.with_request_header("host", host_value);
@@ -342,7 +343,9 @@ pub async fn send(
                         .map_err(|error| format!("invalid redirect location: {error}"))?;
                     // 303 always turns into a GET; 301 and 302 do the same for a POST, which is
                     // what every browser does and what the fetch specification says.
-                    if code == 303 || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post")) {
+                    if code == 303
+                        || (matches!(code, 301 | 302) && method.eq_ignore_ascii_case("post"))
+                    {
                         method = "GET".to_string();
                         body = None;
                         headers.retain(|(name, _)| {
@@ -365,8 +368,7 @@ pub async fn send(
 
         let content_length = conn.response_headers().content_length();
         if content_length.is_none() || content_length.is_some_and(|len| len > 64 * 1024) {
-            ConnExt::response_headers_mut(&mut conn)
-                .insert(KnownHeaderName::Connection, "close");
+            ConnExt::response_headers_mut(&mut conn).insert(KnownHeaderName::Connection, "close");
         }
 
         let encoding = Encoding::of(&response_headers);
@@ -545,7 +547,9 @@ mod tests {
                 tls: Default::default(),
             };
             let cancel = Arc::new(AtomicBool::new(false));
-            let response = send(request, Redirect::Follow, cancel).await.expect("response");
+            let response = send(request, Redirect::Follow, cancel)
+                .await
+                .expect("response");
             let mut body = response.body;
             let mut buffer = vec![0u8; 16 * 1024];
             loop {
@@ -561,7 +565,9 @@ mod tests {
         let mut collected = Vec::new();
         loop {
             let next = crate::host::block_on(async {
-                tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await.expect("fetch body timed out")
+                tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+                    .await
+                    .expect("fetch body timed out")
             });
             match next {
                 Some(chunk) => collected.extend_from_slice(&chunk),
@@ -601,7 +607,9 @@ mod tests {
                     tls: Default::default(),
                 };
                 let cancel = Arc::new(AtomicBool::new(false));
-                let response = send(request, Redirect::Follow, cancel).await.expect("response");
+                let response = send(request, Redirect::Follow, cancel)
+                    .await
+                    .expect("response");
                 let mut body = response.body;
                 let mut buffer = vec![0u8; 16 * 1024];
                 loop {
@@ -658,7 +666,8 @@ mod tests {
             tls: Default::default(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let response = crate::host::block_on(send(request, Redirect::Follow, cancel)).expect("response");
+        let response =
+            crate::host::block_on(send(request, Redirect::Follow, cancel)).expect("response");
         assert_eq!(response.status, 200);
         let body = crate::host::block_on(async {
             let mut body = response.body;

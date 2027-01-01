@@ -3,7 +3,7 @@ mod common;
 
 use common::tree;
 use libxmasrt::host::Host;
-use libxmasrt::testrun::{find_tests, run_file, Options};
+use libxmasrt::testrun::{Options, find_tests, run_file};
 
 fn result(body: &str) -> libxmasrt::testrun::FileResult {
     let dir = tree(&[("a.test.ts", body)]);
@@ -21,7 +21,12 @@ fn finds_test_files_by_name_and_skips_node_modules() {
     ]);
     let names: Vec<String> = find_tests(&dir, &[])
         .iter()
-        .map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"))
+        .map(|p| {
+            p.strip_prefix(&dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
         .collect();
     assert_eq!(names, ["a.test.ts", "c.spec.tsx", "sub/b_test.js"]);
     assert_eq!(find_tests(&dir, &["sub".into()]).len(), 1);
@@ -141,8 +146,14 @@ fn only_and_the_name_pattern_select_tests() {
          test.only('b', () => {});",
     );
     assert_eq!((r.pass, r.fail), (1, 0));
-    let dir = tree(&[("a.test.ts", "import { test } from 'xmas:test'; test('keep me', () => {}); test('drop', () => { throw new Error('x'); });")]);
-    let options = Options { name_pattern: Some("keep".into()), ..Options::default() };
+    let dir = tree(&[(
+        "a.test.ts",
+        "import { test } from 'xmas:test'; test('keep me', () => {}); test('drop', () => { throw new Error('x'); });",
+    )]);
+    let options = Options {
+        name_pattern: Some("keep".into()),
+        ..Options::default()
+    };
     let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
     assert_eq!((r.pass, r.fail), (1, 0));
 }
@@ -252,7 +263,10 @@ fn serve_binds_its_own_port_outside_xmas_serve() {
 /// Run `body` as a test file with a one-second timeout, and say how long the whole file took.
 fn within_a_second(body: &str) -> (libxmasrt::testrun::FileResult, std::time::Duration) {
     let dir = tree(&[("a.test.ts", body)]);
-    let options = Options { timeout_ms: 1000, ..Options::default() };
+    let options = Options {
+        timeout_ms: 1000,
+        ..Options::default()
+    };
     let started = std::time::Instant::now();
     let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
     (r, started.elapsed())
@@ -406,14 +420,20 @@ fn slicing_arrays_past_65536_elements_keeps_every_element() {
 #[test]
 fn preload_modules_run_first_in_the_same_realm_and_in_order() {
     let dir = tree(&[
-        ("setup/one.ts", "globalThis.order = ['one']; await Promise.resolve(); globalThis.fixture = { ready: true };"),
+        (
+            "setup/one.ts",
+            "globalThis.order = ['one']; await Promise.resolve(); globalThis.fixture = { ready: true };",
+        ),
         ("setup/two.js", "globalThis.order.push('two');"),
-        ("a.test.ts", "
+        (
+            "a.test.ts",
+            "
             test('the preloads ran before this file', () => {
               expect((globalThis as any).order).toEqual(['one', 'two']);
               expect((globalThis as any).fixture).toEqual({ ready: true });
             });
-        "),
+        ",
+        ),
     ]);
     let options = Options {
         preload: vec![dir.join("setup/one.ts"), dir.join("setup/two.js")],
@@ -426,9 +446,16 @@ fn preload_modules_run_first_in_the_same_realm_and_in_order() {
 #[test]
 fn a_missing_preload_is_the_files_error() {
     let dir = tree(&[("a.test.ts", "test('x', () => {});")]);
-    let options = Options { preload: vec![dir.join("nope.ts")], ..Options::default() };
+    let options = Options {
+        preload: vec![dir.join("nope.ts")],
+        ..Options::default()
+    };
     let r = run_file(&dir.join("a.test.ts"), &options, Host::capture());
-    assert!(r.error.as_deref().unwrap_or("").contains("--preload"), "{:?}", r.error);
+    assert!(
+        r.error.as_deref().unwrap_or("").contains("--preload"),
+        "{:?}",
+        r.error
+    );
 }
 
 #[test]

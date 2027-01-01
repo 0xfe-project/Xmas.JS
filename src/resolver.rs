@@ -424,7 +424,7 @@ impl CachedResolver {
                 {
                     let matched = &specifier[prefix.len()..specifier.len() - suffix.len()];
                     let score = prefix.len();
-                    if best_wild.map_or(true, |(best_score, _, _)| score > best_score) {
+                    if best_wild.is_none_or(|(best_score, _, _)| score > best_score) {
                         best_wild = Some((score, matched, targets.as_slice()));
                     }
                 }
@@ -511,9 +511,7 @@ impl CachedResolver {
         };
         let matched = match exports {
             Value::String(_) | Value::Array(_) if subpath.is_empty() => Some((exports, None)),
-            Value::Object(map)
-                if subpath.is_empty() && !map.keys().any(|k| k.starts_with('.')) =>
-            {
+            Value::Object(map) if subpath.is_empty() && !map.keys().any(|k| k.starts_with('.')) => {
                 Some((exports, None))
             }
             Value::Object(map) => match_subpath_key(map, &key),
@@ -605,25 +603,23 @@ impl CachedResolver {
                 if let Some(patterns) = &pkg.workspaces {
                     for pattern in patterns {
                         let pat = pattern.trim_start_matches("./").trim_end_matches('/');
-                        let candidates: Vec<PathBuf> = match pat
-                            .strip_suffix("/**")
-                            .or_else(|| pat.strip_suffix("/*"))
-                        {
-                            Some(parent) => {
-                                let parent_dir = dir.join(parent);
-                                self.read_dir_cached(&parent_dir)
-                                    .map(|listing| {
-                                        listing
-                                            .entries
-                                            .iter()
-                                            .filter(|(_, k)| **k == EntryKind::Dir)
-                                            .map(|(n, _)| parent_dir.join(n))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default()
-                            }
-                            None => vec![dir.join(pat)],
-                        };
+                        let candidates: Vec<PathBuf> =
+                            match pat.strip_suffix("/**").or_else(|| pat.strip_suffix("/*")) {
+                                Some(parent) => {
+                                    let parent_dir = dir.join(parent);
+                                    self.read_dir_cached(&parent_dir)
+                                        .map(|listing| {
+                                            listing
+                                                .entries
+                                                .iter()
+                                                .filter(|(_, k)| **k == EntryKind::Dir)
+                                                .map(|(n, _)| parent_dir.join(n))
+                                                .collect()
+                                        })
+                                        .unwrap_or_default()
+                                }
+                                None => vec![dir.join(pat)],
+                            };
                         for cand in candidates {
                             if let Some(cp) = self.read_package_json(&cand) {
                                 if cp.name.as_deref() == Some(name) {
@@ -925,7 +921,7 @@ fn match_subpath_key<'a>(
         {
             let matched = &key[prefix.len()..key.len() - suffix.len()];
             let score = prefix.len();
-            if best.as_ref().map_or(true, |(s, _, _)| score > *s) {
+            if best.as_ref().is_none_or(|(s, _, _)| score > *s) {
                 best = Some((score, value, matched.to_owned()));
             }
         }
@@ -958,8 +954,7 @@ fn resolve_conditional_target(
         }
         Value::Array(items) => {
             for item in items {
-                if let Some(found) =
-                    resolve_conditional_target(item, wildcard, mode, allow_package)
+                if let Some(found) = resolve_conditional_target(item, wildcard, mode, allow_package)
                 {
                     return Some(found);
                 }
@@ -1189,14 +1184,29 @@ mod tests {
         let resolver = CachedResolver::new();
         let entry = dir.join("entry.ts");
 
-        let r1 = resolver.resolve(&entry, "./helper", ResolveMode::Import).unwrap();
-        assert_eq!(r1, ResolvedModule::File(resolver.canonicalize(&dir.join("helper.ts"))));
+        let r1 = resolver
+            .resolve(&entry, "./helper", ResolveMode::Import)
+            .unwrap();
+        assert_eq!(
+            r1,
+            ResolvedModule::File(resolver.canonicalize(&dir.join("helper.ts")))
+        );
 
-        let r2 = resolver.resolve(&entry, "./helper.js", ResolveMode::Import).unwrap();
-        assert_eq!(r2, ResolvedModule::File(resolver.canonicalize(&dir.join("helper.ts"))));
+        let r2 = resolver
+            .resolve(&entry, "./helper.js", ResolveMode::Import)
+            .unwrap();
+        assert_eq!(
+            r2,
+            ResolvedModule::File(resolver.canonicalize(&dir.join("helper.ts")))
+        );
 
-        let r3 = resolver.resolve(&entry, "./sub", ResolveMode::Import).unwrap();
-        assert_eq!(r3, ResolvedModule::File(resolver.canonicalize(&dir.join("sub/index.tsx"))));
+        let r3 = resolver
+            .resolve(&entry, "./sub", ResolveMode::Import)
+            .unwrap();
+        assert_eq!(
+            r3,
+            ResolvedModule::File(resolver.canonicalize(&dir.join("sub/index.tsx")))
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1235,14 +1245,20 @@ mod tests {
             ResolvedModule::File(resolver.canonicalize(&pkg.join("dist/esm/index.js")))
         );
         assert_eq!(
-            resolver.resolve(&app, "demo", ResolveMode::Require).unwrap(),
+            resolver
+                .resolve(&app, "demo", ResolveMode::Require)
+                .unwrap(),
             ResolvedModule::File(resolver.canonicalize(&pkg.join("dist/cjs/index.cjs")))
         );
         assert_eq!(
-            resolver.resolve(&app, "demo/utils", ResolveMode::Import).unwrap(),
+            resolver
+                .resolve(&app, "demo/utils", ResolveMode::Import)
+                .unwrap(),
             ResolvedModule::File(resolver.canonicalize(&pkg.join("dist/esm/utils.js")))
         );
-        assert!(resolver.resolve(&app, "demo/private", ResolveMode::Import).is_err());
+        assert!(resolver
+            .resolve(&app, "demo/private", ResolveMode::Import)
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1277,11 +1293,15 @@ mod tests {
         let expected = ResolvedModule::File(resolver.canonicalize(&dir.join("src/lib/math.ts")));
 
         assert_eq!(
-            resolver.resolve(&app, "#internal/math", ResolveMode::Import).unwrap(),
+            resolver
+                .resolve(&app, "#internal/math", ResolveMode::Import)
+                .unwrap(),
             expected
         );
         assert_eq!(
-            resolver.resolve(&app, "@lib/math", ResolveMode::Import).unwrap(),
+            resolver
+                .resolve(&app, "@lib/math", ResolveMode::Import)
+                .unwrap(),
             expected
         );
 

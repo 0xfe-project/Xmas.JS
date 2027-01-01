@@ -113,7 +113,10 @@ fn process_stdin_streams_utf8_and_buffer_and_ends_on_eof() {
         "stderr: {}",
         String::from_utf8_lossy(&raw_out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&raw_out.stdout).trim(), "true:raw-bytes");
+    assert_eq!(
+        String::from_utf8_lossy(&raw_out.stdout).trim(),
+        "true:raw-bytes"
+    );
 }
 
 #[test]
@@ -204,7 +207,11 @@ fn script_preload_runs_before_entry_and_strips_flag_from_argv() {
     std::fs::create_dir_all(&dir).unwrap();
     let preload = dir.join("pre.ts");
     let entry = dir.join("main.ts");
-    std::fs::write(&preload, "globalThis.__preOrder = (globalThis.__preOrder || '') + 'pre:';\n").unwrap();
+    std::fs::write(
+        &preload,
+        "globalThis.__preOrder = (globalThis.__preOrder || '') + 'pre:';\n",
+    )
+    .unwrap();
     std::fs::write(
         &entry,
         "import process from 'node:process'; console.log(globalThis.__preOrder + JSON.stringify(process.argv.slice(2)));\n",
@@ -224,7 +231,10 @@ fn script_preload_runs_before_entry_and_strips_flag_from_argv() {
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), r#"pre:["--port","0"]"#);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        r#"pre:["--port","0"]"#
+    );
 }
 
 #[test]

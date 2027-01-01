@@ -166,7 +166,11 @@ impl Running {
             .child
             .lock()
             .map_err(|_| "the child's lock is poisoned".to_string())?;
-        if child.try_wait().map_err(|error| error.to_string())?.is_some() {
+        if child
+            .try_wait()
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
             return Ok(false);
         }
         #[cfg(all(unix, feature = "libc"))]
@@ -223,7 +227,10 @@ impl Running {
             // still holds it and the kernel cannot reuse this pgid as a PID in another session, or
             // wait: sending SIGKILL to `-group` only while a pipe stays open ends orphaned
             // grandchildren such as `sleep 30 &` after `sh` exited!).
-            let exited = child.try_wait().map_err(|error| error.to_string())?.is_some();
+            let exited = child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_some();
             if exited && self.stdout.is_closed() && self.stderr.is_closed() {
                 return Ok(());
             }
@@ -240,7 +247,12 @@ impl Running {
         // The same on windows: TerminateProcess on cmd.exe leaves the command it started running,
         // holding the pipes open, so the tree goes.
         #[cfg(windows)]
-        if self.group && child.try_wait().map_err(|error| error.to_string())?.is_none() {
+        if self.group
+            && child
+                .try_wait()
+                .map_err(|error| error.to_string())?
+                .is_none()
+        {
             let _ = Command::new("taskkill")
                 .args(["/T", "/F", "/PID", &child.id().to_string()])
                 .stdin(Stdio::null())
@@ -345,7 +357,8 @@ fn launch(
     options: SpawnOptions,
 ) -> Result<Running, String> {
     // On windows there are no process groups; `group` there means `kill` takes the whole tree.
-    let group = group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_) | Recipe::ShellWith(_, _)));
+    let group =
+        group && (cfg!(unix) || matches!(recipe, Recipe::Shell(_) | Recipe::ShellWith(_, _)));
     let mut child = start(recipe, cwd, env, stdio, group, options)?;
     let pid = child.id();
 
@@ -519,7 +532,10 @@ pub(crate) fn resolve_program(
     let has_exec_ext = std::path::Path::new(program)
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| exts.iter().any(|p| p.trim_start_matches('.').eq_ignore_ascii_case(e)));
+        .is_some_and(|e| {
+            exts.iter()
+                .any(|p| p.trim_start_matches('.').eq_ignore_ascii_case(e))
+        });
     let mut dirs: Vec<std::path::PathBuf> = path_val
         .split(';')
         .map(|s| s.trim().trim_matches('"'))
@@ -533,7 +549,10 @@ pub(crate) fn resolve_program(
         let system_root = env
             .iter()
             .find(|(k, v)| k.eq_ignore_ascii_case("SystemRoot") && !v.is_empty())
-            .or_else(|| env.iter().find(|(k, v)| k.eq_ignore_ascii_case("windir") && !v.is_empty()))
+            .or_else(|| {
+                env.iter()
+                    .find(|(k, v)| k.eq_ignore_ascii_case("windir") && !v.is_empty())
+            })
             .map(|(_, v)| v.clone())
             .or_else(|| std::env::var("SystemRoot").ok().filter(|v| !v.is_empty()))
             .or_else(|| std::env::var("windir").ok().filter(|v| !v.is_empty()))
@@ -562,7 +581,9 @@ pub(crate) fn resolve_program(
             }
         }
     }
-    Err(format!("ENOENT: no such file or directory, spawn '{program}'"))
+    Err(format!(
+        "ENOENT: no such file or directory, spawn '{program}'"
+    ))
 }
 
 fn start(
@@ -579,7 +600,9 @@ fn start(
         _ => crate::vfs::for_spawn("", &[], cwd)?,
     };
     let recipe = match (&real, recipe) {
-        (Some((program, arguments, _)), Recipe::Argv(..)) => Recipe::Argv(program.as_str(), arguments.as_slice()),
+        (Some((program, arguments, _)), Recipe::Argv(..)) => {
+            Recipe::Argv(program.as_str(), arguments.as_slice())
+        }
         (_, recipe) => recipe,
     };
     let cwd = match &real {
@@ -692,16 +715,14 @@ fn start(
     #[cfg(not(any(unix, windows)))]
     let _ = (group, options);
 
-    builder
-        .spawn()
-        .map_err(|error| {
-            let prefix = match error.kind() {
-                ErrorKind::NotFound => "ENOENT",
-                ErrorKind::PermissionDenied => "EACCES",
-                _ => "EIO",
-            };
-            format!("{prefix}: {}: {error}", describe_recipe(&recipe))
-        })
+    builder.spawn().map_err(|error| {
+        let prefix = match error.kind() {
+            ErrorKind::NotFound => "ENOENT",
+            ErrorKind::PermissionDenied => "EACCES",
+            _ => "EIO",
+        };
+        format!("{prefix}: {}: {error}", describe_recipe(&recipe))
+    })
 }
 
 fn describe_recipe(recipe: &Recipe<'_>) -> String {
@@ -736,7 +757,11 @@ fn shell(command: &str, custom: Option<&std::path::Path>) -> Command {
                 let mut cmd = Command::new(path);
                 if name == "cmd" || name == "cmd.exe" {
                     cmd.raw_arg(format!("/d /s /c \"{command}\""));
-                } else if name == "powershell" || name == "powershell.exe" || name == "pwsh" || name == "pwsh.exe" {
+                } else if name == "powershell"
+                    || name == "powershell.exe"
+                    || name == "pwsh"
+                    || name == "pwsh.exe"
+                {
                     cmd.args(["-NoProfile", "-Command", command]);
                 } else {
                     cmd.arg("-c").arg(command);
@@ -801,24 +826,26 @@ fn feed(mut pipe: std::process::ChildStdin) -> mpsc::Sender<Vec<u8>> {
 
 /// Poll the child until it is gone, then say how it went.
 fn watch(child: Arc<Mutex<Child>>, signaled: Arc<AtomicI32>, into: mpsc::Sender<String>) {
-    std::thread::spawn(move || loop {
-        let status = {
-            let mut child = match child.lock() {
-                Ok(child) => child,
-                Err(_) => return,
-            };
-            match child.try_wait() {
-                Ok(Some(status)) => status,
-                Ok(None) => {
-                    drop(child);
-                    std::thread::sleep(WATCH_EVERY);
-                    continue;
+    std::thread::spawn(move || {
+        loop {
+            let status = {
+                let mut child = match child.lock() {
+                    Ok(child) => child,
+                    Err(_) => return,
+                };
+                match child.try_wait() {
+                    Ok(Some(status)) => status,
+                    Ok(None) => {
+                        drop(child);
+                        std::thread::sleep(WATCH_EVERY);
+                        continue;
+                    }
+                    Err(_) => return,
                 }
-                Err(_) => return,
-            }
-        };
-        let _ = into.blocking_send(describe(status, signaled.load(Ordering::SeqCst)));
-        return;
+            };
+            let _ = into.blocking_send(describe(status, signaled.load(Ordering::SeqCst)));
+            return;
+        }
     });
 }
 

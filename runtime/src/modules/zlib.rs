@@ -641,7 +641,8 @@ pub fn install(driver: &mut Driver) -> Result<(), String> {
                     let source = bytes::take(scope, &data)?;
                     pending::start(scope, &pending, async move {
                         // The blocking pool, so a slow gzip does not hold the realm.
-                        let outcome = crate::host::unblock(move || run(parsed, &source, level, max)).await;
+                        let outcome =
+                            crate::host::unblock(move || run(parsed, &source, level, max)).await;
                         outcome.map(crate::host::Payload::Bytes)
                     })
                 },

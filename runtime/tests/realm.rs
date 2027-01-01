@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use tachyon::engine::api::core::Value;
 use libxmasrt::testkit::{Harness, text_of};
+use tachyon::engine::api::core::Value;
 
 mod common;
 
@@ -13,9 +13,8 @@ mod common;
 /// module: `Harness::module` runs a module to completion but cannot wait for what the module
 /// started, and `realm.evaluate` answers a promise.
 fn run(h: &mut Harness, body: &str) -> String {
-    let source = format!(
-        "(function(){{ const {{ createRealm }} = globalThis.__realm_module; {body} }})()"
-    );
+    let source =
+        format!("(function(){{ const {{ createRealm }} = globalThis.__realm_module; {body} }})()");
     match h.eval(&source) {
         Ok(value) => text_of(&value).unwrap_or_else(|| format!("{value:?}")),
         Err(error) => panic!("{body} failed: {error}"),
@@ -32,7 +31,8 @@ fn settle(h: &mut Harness) {
             .driver()
             .slice()
             .unwrap_or_else(|error| panic!("slice: {error}"));
-        if h.eval("globalThis.__settled !== undefined").unwrap_or(Value::Undefined)
+        if h.eval("globalThis.__settled !== undefined")
+            .unwrap_or(Value::Undefined)
             == Value::Bool(true)
         {
             return;
@@ -63,7 +63,10 @@ fn settled(h: &mut Harness, promise: &str) -> String {
 }
 
 fn realm(h: &mut Harness) {
-    run(h, "globalThis.__r = createRealm({ name: 'agent' }); return 'ok';");
+    run(
+        h,
+        "globalThis.__r = createRealm({ name: 'agent' }); return 'ok';",
+    );
 }
 
 #[test]
@@ -151,7 +154,10 @@ fn a_syntax_error_reaches_the_caller() {
 fn a_throw_reaches_the_caller() {
     let mut h = Harness::with_modules();
     realm(&mut h);
-    let out = settled(&mut h, "globalThis.__r.evaluate('throw new Error(\\'boom\\');')");
+    let out = settled(
+        &mut h,
+        "globalThis.__r.evaluate('throw new Error(\\'boom\\');')",
+    );
     assert!(out.starts_with("error:"), "{out}");
     assert!(out.contains("boom"), "{out}");
 }
@@ -205,7 +211,10 @@ fn kill_rejects_a_waiting_evaluation() {
         h.driver().slice().unwrap();
     }
     let state = run(&mut h, "return String(globalThis.__state);");
-    assert!(state.contains("rejected"), "the evaluation was not rejected: {state}");
+    assert!(
+        state.contains("rejected"),
+        "the evaluation was not rejected: {state}"
+    );
 }
 
 /// A loop the realm is running is interrupted by its kill switch, from another thread -- which is
@@ -231,8 +240,7 @@ fn kill_stops_a_running_loop() {
 
     let mut stopped = false;
     for _ in 0..50 {
-        if h
-            .driver()
+        if h.driver()
             .timed(Duration::from_millis(400), |d| d.slice())
             .is_err()
         {
@@ -246,17 +254,25 @@ fn kill_stops_a_running_loop() {
 
     assert!(stopped, "the loop was never interrupted");
     let state = run(&mut h, "return String(globalThis.__state);");
-    assert!(state.contains("rejected"), "the evaluation was not rejected: {state}");
+    assert!(
+        state.contains("rejected"),
+        "the evaluation was not rejected: {state}"
+    );
     assert_eq!(run(&mut h, "return String(globalThis.__r.killed);"), "true");
     // The driver is not left poisoned by the kill: a later loop still runs.
-    assert_eq!(run(&mut h, "for (let i = 0; i < 1000; i++) {} return String(1 + 1);"), "2");
+    assert_eq!(
+        run(
+            &mut h,
+            "for (let i = 0; i < 1000; i++) {} return String(1 + 1);"
+        ),
+        "2"
+    );
     let out = run(
         &mut h,
         "try { globalThis.__r.evaluate('1'); return 'no throw'; } catch (e) { return e.message; }",
     );
     assert!(out.contains("was killed"), "{out}");
 }
-
 
 #[test]
 fn provide_makes_a_name_importable() {
@@ -399,12 +415,16 @@ fn a_specifier_inside_a_comment_or_a_string_is_not_an_import() {
     // The scan is a token stream, not a regular expression, so what is quoted or commented out is
     // not a specifier. A linker that is asked about one would be asked about text that never
     // reaches the loader.
-    let source = "// import 'from:comment';\nconst s = \"import x from 'from:string'\";\nexport default 3;";
+    let source =
+        "// import 'from:comment';\nconst s = \"import x from 'from:string'\";\nexport default 3;";
     let body = format!(
         r#"globalThis.__r.evaluate({source:?}, {{ identifier: "main.js", linker: function (specifier) {{ globalThis.__asked = (globalThis.__asked || []).concat([specifier]); return undefined; }} }})"#
     );
     assert_eq!(settled(&mut h, &body), "value:3");
-    assert_eq!(run(&mut h, "return String(globalThis.__asked);"), "undefined");
+    assert_eq!(
+        run(&mut h, "return String(globalThis.__asked);"),
+        "undefined"
+    );
 }
 
 #[test]
@@ -413,10 +433,25 @@ fn parses_answers_whether_a_source_is_a_module() {
     realm(&mut h);
     // A question, not an evaluation: nothing runs, so an expression that would loop forever is
     // still parseable, and asking twice costs nothing.
-    assert_eq!(run(&mut h, "return String(globalThis.__r.parses('export default 1;'));"), "true");
-    assert_eq!(run(&mut h, "return String(globalThis.__r.parses('export default ;'));"), "false");
     assert_eq!(
-        run(&mut h, "return String(globalThis.__r.parses('while (true) {}'));"),
+        run(
+            &mut h,
+            "return String(globalThis.__r.parses('export default 1;'));"
+        ),
+        "true"
+    );
+    assert_eq!(
+        run(
+            &mut h,
+            "return String(globalThis.__r.parses('export default ;'));"
+        ),
+        "false"
+    );
+    assert_eq!(
+        run(
+            &mut h,
+            "return String(globalThis.__r.parses('while (true) {}'));"
+        ),
         "true"
     );
     // The identifier picks the language, as it does everywhere else: a type annotation is a
@@ -444,8 +479,14 @@ fn parses_registers_nothing() {
     // A probe that left a module in the table would be a module the next import of the same
     // identifier answers with; asking the same question twice must not be two modules.
     let before = h.driver().host.modules.len();
-    run(&mut h, "globalThis.__r.parses('export default 1;'); return 'ok';");
-    run(&mut h, "globalThis.__r.parses('export default 1;'); return 'ok';");
+    run(
+        &mut h,
+        "globalThis.__r.parses('export default 1;'); return 'ok';",
+    );
+    run(
+        &mut h,
+        "globalThis.__r.parses('export default 1;'); return 'ok';",
+    );
     assert_eq!(h.driver().host.modules.len(), before);
 }
 
@@ -473,7 +514,10 @@ fn two_realms_providing_one_name_each_import_their_own() {
     assert_eq!(settled(&mut h, body), r#"value:["A","B"]"#);
     // And one after the other, the first realm again after the second provided.
     assert_eq!(
-        settled(&mut h, "globalThis.__a.evaluate(\"import who from 'host:who'; export default who;\")"),
+        settled(
+            &mut h,
+            "globalThis.__a.evaluate(\"import who from 'host:who'; export default who;\")"
+        ),
         r#"value:"A""#
     );
 }
@@ -542,16 +586,26 @@ fn kill_releases_what_the_table_held_for_the_realm() {
          return 'ok';",
     );
     assert_eq!(
-        settled(&mut h, "globalThis.__a.evaluate(\"import x from 'host:x'; export default x;\")"),
+        settled(
+            &mut h,
+            "globalThis.__a.evaluate(\"import x from 'host:x'; export default x;\")"
+        ),
         "value:1"
     );
     let modules = h.driver().host.modules.clone();
     assert!(modules.owned_by(0) > 0);
     run(&mut h, "globalThis.__a.kill(); return 'ok';");
-    assert_eq!(modules.owned_by(0), 0, "realm a's modules were kept after kill");
+    assert_eq!(
+        modules.owned_by(0),
+        0,
+        "realm a's modules were kept after kill"
+    );
     // The other realm keeps its own.
     assert_eq!(
-        settled(&mut h, "globalThis.__b.evaluate(\"import x from 'host:x'; export default x;\")"),
+        settled(
+            &mut h,
+            "globalThis.__b.evaluate(\"import x from 'host:x'; export default x;\")"
+        ),
         "value:2"
     );
 }
@@ -566,7 +620,10 @@ fn one_evaluation_settling_leaves_the_other_realms_watched() {
          globalThis.__slow = globalThis.__b.evaluate('await new Promise(function () {});');
          return 'ok';",
     );
-    assert_eq!(settled(&mut h, "globalThis.__a.evaluate('export default 1;')"), "value:1");
+    assert_eq!(
+        settled(&mut h, "globalThis.__a.evaluate('export default 1;')"),
+        "value:1"
+    );
     // b is still in flight: a's evaluation finishing must not have stopped watching it.
     assert_eq!(h.driver().host.realms.watching(), vec![1]);
 }
@@ -591,7 +648,10 @@ fn settled_through_the_loop(h: &mut Harness, promise: &str) -> (String, Duration
     h.driver()
         .run_until_idle_blocking()
         .unwrap_or_else(|error| panic!("loop: {error}"));
-    (run(h, "return String(globalThis.__settled);"), started.elapsed())
+    (
+        run(h, "return String(globalThis.__settled);"),
+        started.elapsed(),
+    )
 }
 
 const ASYNC_CASE: &str = r#"
@@ -659,7 +719,10 @@ fn the_kill_switch_alone_stops_a_running_loop() {
     let started = std::time::Instant::now();
     let mut stopped = false;
     for _ in 0..50 {
-        if h.driver().timed(Duration::from_secs(3), |d| d.slice()).is_err() {
+        if h.driver()
+            .timed(Duration::from_secs(3), |d| d.slice())
+            .is_err()
+        {
             stopped = true;
             break;
         }
@@ -705,7 +768,10 @@ fn parses_accepts_top_level_await_in_js() {
     let mut h = Harness::with_modules();
     realm(&mut h);
     assert_eq!(
-        run(&mut h, "return String(globalThis.__r.parses('export default (await Promise.resolve(1));', { identifier: 'eval.js' }));"),
+        run(
+            &mut h,
+            "return String(globalThis.__r.parses('export default (await Promise.resolve(1));', { identifier: 'eval.js' }));"
+        ),
         "true"
     );
 }

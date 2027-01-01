@@ -16,14 +16,14 @@ use std::env;
 use std::path::Path;
 use std::sync::Mutex;
 
-use color_eyre::eyre::{eyre, Result};
+use color_eyre::eyre::{Result, eyre};
 use compact_str::ToCompactString;
 
 use crate::package::commands::{exec_install_scripts, init_storage, link_workspaces};
-use crate::package::npm::fetch_package;
 use crate::package::metadata::PackageSpecifier;
-use crate::package::plan::{execute_plan, setup_bins, Plan};
-use crate::package::util::{load_graph_from_lockfile, read_json, write_json, VersionSpecifier};
+use crate::package::npm::fetch_package;
+use crate::package::plan::{Plan, execute_plan, setup_bins};
+use crate::package::util::{VersionSpecifier, load_graph_from_lockfile, read_json, write_json};
 
 /// One install at a time: everything below reads and writes paths relative to the working directory.
 static ONCE: Mutex<()> = Mutex::new(());

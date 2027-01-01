@@ -138,31 +138,31 @@ impl XmasRuntime {
         modules.alias("<aot-entry>", "__xmas_entry__", &entry_spec);
 
         let manifest_path = root.join(".xmas-aot-manifest.json");
-        if let Ok(text) = vfs::fs_read_to_string(&manifest_path) {
-            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
-                if let Some(aliases) = json.get("aliases").and_then(|v| v.as_object()) {
-                    for (ref_rel, map_val) in aliases {
-                        let referrer = if ref_rel == "<aot-entry>" {
-                            "<aot-entry>".to_owned()
-                        } else {
-                            paths::specifier(&root.join(ref_rel))
-                        };
-                        if let Some(map) = map_val.as_object() {
-                            for (spec, tgt_val) in map {
-                                if let Some(tgt_rel) = tgt_val.as_str() {
-                                    let target = paths::specifier(&root.join(tgt_rel));
-                                    modules.alias(&referrer, spec, &target);
-                                }
+        if let Ok(text) = vfs::fs_read_to_string(&manifest_path)
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            if let Some(aliases) = json.get("aliases").and_then(|v| v.as_object()) {
+                for (ref_rel, map_val) in aliases {
+                    let referrer = if ref_rel == "<aot-entry>" {
+                        "<aot-entry>".to_owned()
+                    } else {
+                        paths::specifier(&root.join(ref_rel))
+                    };
+                    if let Some(map) = map_val.as_object() {
+                        for (spec, tgt_val) in map {
+                            if let Some(tgt_rel) = tgt_val.as_str() {
+                                let target = paths::specifier(&root.join(tgt_rel));
+                                modules.alias(&referrer, spec, &target);
                             }
                         }
                     }
                 }
-                if let Some(chunks) = json.get("dynamic_chunks").and_then(|v| v.as_object()) {
-                    for (spec, tgt_val) in chunks {
-                        if let Some(tgt_rel) = tgt_val.as_str() {
-                            let target = paths::specifier(&root.join(tgt_rel));
-                            modules.alias("<aot-entry>", spec, &target);
-                        }
+            }
+            if let Some(chunks) = json.get("dynamic_chunks").and_then(|v| v.as_object()) {
+                for (spec, tgt_val) in chunks {
+                    if let Some(tgt_rel) = tgt_val.as_str() {
+                        let target = paths::specifier(&root.join(tgt_rel));
+                        modules.alias("<aot-entry>", spec, &target);
                     }
                 }
             }

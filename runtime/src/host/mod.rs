@@ -122,8 +122,11 @@ impl EngineHostTrait for Engine {
 /// Shared I/O workers. Realm values never enter these Send tasks.
 pub(crate) fn io_runtime() -> &'static tokio::runtime::Runtime {
     static IO: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
-        tokio::runtime::Builder::new_multi_thread().worker_threads(2)
-            .enable_all().build().expect("start Tokio I/O workers")
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("start Tokio I/O workers")
     });
     &IO
 }
@@ -140,5 +143,8 @@ where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    io_runtime().spawn_blocking(work).await.expect("blocking host task failed")
+    io_runtime()
+        .spawn_blocking(work)
+        .await
+        .expect("blocking host task failed")
 }
